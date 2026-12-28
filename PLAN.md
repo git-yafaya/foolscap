@@ -42,6 +42,7 @@ frontend/
   src/languages.js    后缀与语言的对应关系（新增后缀改这里）
   src/editor.js       CodeMirror 封装
   src/search.js       查找替换面板
+  src/fences.js       编辑模式下代码块的复制按钮
   src/reader.js       Markdown 阅读模式：转换、安全过滤、代码块上色
   src/ui.js           图标、菜单、确认框、提示条
   src/platform.js     页面与系统之间唯一的接口（接入 Go 改这里）

@@ -118,6 +118,9 @@ main { position: relative; flex: 1; min-height: 0; }
 .cm-editor .cm-panels { border: 0; background: var(--paper); color: inherit; }
 .cm-editor .cm-panels-top { border-bottom: 1px solid var(--line); }
 
+/* 代码块首行的复制按钮：高度跟着行高，不撑开行；关闭自动换行时始终停在可见区右侧。 */
+.cm-editor .copy-button { position: sticky; right: 14px; float: right; height: 1lh; margin-right: -10px; }
+
 ::-webkit-scrollbar { width: 12px; height: 12px; }
 ::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 6px; background: color-mix(in oklab, transparent, var(--ink) 24%) content-box; }
 ::-webkit-scrollbar-thumb:hover { background-color: color-mix(in oklab, transparent, var(--ink) 40%); }

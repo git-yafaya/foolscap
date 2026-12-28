@@ -11,6 +11,7 @@ import {
   rectangularSelection,
 } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
+import { fenceCopyButtons } from './fences.js'
 import { findLanguage } from './languages.js'
 import { searchPanel } from './search.js'
 
@@ -54,8 +55,8 @@ function detectIndent(content) {
   return '    '
 }
 
-/** onUpdate(doc) 在内容或光标变化后调用；编辑状态存放在 doc.state。 */
-export function createEditor(parent, onUpdate) {
+/** onUpdate(doc) 在内容或光标变化后调用，copy(text) 写入剪贴板；编辑状态存放在 doc.state。 */
+export function createEditor(parent, { onUpdate, copy }) {
   const languageSlot = new Compartment()
   const wrapSlot = new Compartment()
   const gutterSlot = new Compartment()
@@ -84,6 +85,7 @@ export function createEditor(parent, onUpdate) {
     highlightSelectionMatches(),
     syntaxHighlighting(highlightStyle),
     searchPanel(),
+    fenceCopyButtons(copy),
     EditorView.contentAttributes.of({ 'aria-label': '正文' }),
     keymap.of([
       { key: 'Tab', run: insertIndent, shift: indentLess },

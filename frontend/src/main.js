@@ -26,12 +26,6 @@ let active = null
 let draftTimer
 let draftFailed = false
 
-const editor = createEditor($('editor'), (doc) => {
-  renderTab(doc)
-  renderStatus()
-  scheduleDrafts()
-})
-
 /** 界面触发的异步操作统一在这里报错，不让失败悄悄过去。 */
 const attempt = (action) => async (...args) => {
   try {
@@ -41,6 +35,24 @@ const attempt = (action) => async (...args) => {
     toast(error.message)
   }
 }
+
+const copyCode = attempt(async (text) => {
+  try {
+    await platform.copyText(text)
+  } catch (cause) {
+    throw new Error('无法写入剪贴板，请选中代码后按 Ctrl+C 复制。', { cause })
+  }
+  return true
+})
+
+const editor = createEditor($('editor'), {
+  copy: copyCode,
+  onUpdate: (doc) => {
+    renderTab(doc)
+    renderStatus()
+    scheduleDrafts()
+  },
+})
 
 // —— 标签页 ——
 
@@ -180,15 +192,6 @@ const renderMode = attempt(async () => {
   const { scrollTop, scrollHeight, clientHeight } = editor.view.scrollDOM
   const progress = scrollTop / Math.max(1, scrollHeight - clientHeight)
   reader.scrollTop = doc.readerScroll ?? progress * (reader.scrollHeight - reader.clientHeight)
-})
-
-const copyCode = attempt(async (text) => {
-  try {
-    await platform.copyText(text)
-  } catch (cause) {
-    throw new Error('无法写入剪贴板，请选中代码后按 Ctrl+C 复制。', { cause })
-  }
-  return true
 })
 
 const openReaderLink = attempt(async (event) => {
