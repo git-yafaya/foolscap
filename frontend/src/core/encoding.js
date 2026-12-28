@@ -14,6 +14,9 @@ export const LINE_ENDINGS = [
   { id: '\r', label: 'CR', hint: '旧版 Mac' },
 ]
 
+/** 取编码或换行符的显示名称。 */
+export const labelOf = (list, id) => list.find((item) => item.id === id).label
+
 const BOMS = {
   'utf-8-bom': [0xef, 0xbb, 0xbf],
   'utf-16le': [0xff, 0xfe],

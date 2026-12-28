@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { decode, detectAndDecode, detectLineEnding, encode, ENCODINGS } from '../src/encoding.js'
+import { decode, detectAndDecode, detectLineEnding, encode, ENCODINGS } from '../src/core/encoding.js'
 
 const SAMPLE = '稿纸 Foolscap\n第二行，€ ①\n'
 

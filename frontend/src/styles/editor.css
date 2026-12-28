@@ -1,0 +1,43 @@
+/* 编辑区 */
+main { position: relative; flex: 1; min-height: 0; }
+#editor { height: 100%; }
+.cm-editor { height: 100%; font-size: var(--font-size); }
+.cm-editor.cm-focused { outline: none; }
+.cm-editor .cm-scroller { font-family: var(--font-text); line-height: 1.65; }
+.cm-editor .cm-content { padding: 12px 0 96px; caret-color: var(--accent); }
+.cm-editor .cm-line { padding: 0 24px 0 20px; }
+.cm-editor .cm-gutters { border: 0; background: var(--paper); color: color-mix(in oklab, var(--paper), var(--ink) 48%); }
+.cm-editor .cm-lineNumbers .cm-gutterElement { min-width: 44px; padding: 0 4px 0 12px; }
+.cm-editor .cm-activeLineGutter { background: none; color: var(--ink); }
+.cm-editor .cm-activeLine { background: color-mix(in oklab, transparent, var(--ink) 4%); }
+.cm-editor .cm-cursor { border-left: 2px solid var(--accent); }
+.cm-editor .cm-selectionLayer .cm-selectionBackground,
+.cm-editor.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground { background: var(--selection); }
+.cm-editor .cm-content ::selection { background: transparent; }
+.cm-editor .cm-selectionMatch { background: color-mix(in oklab, transparent, var(--accent) 16%); }
+.cm-editor.cm-focused .cm-matchingBracket { background: none; box-shadow: 0 0 0 1px var(--line-strong); border-radius: 2px; }
+.cm-editor.cm-focused .cm-nonmatchingBracket { background: none; color: var(--danger); }
+.cm-editor .cm-searchMatch { border-radius: 2px; background: var(--match); }
+.cm-editor .cm-searchMatch-selected { background: var(--match); box-shadow: 0 0 0 1.5px var(--ink); }
+.cm-editor .cm-panels { border: 0; background: var(--paper); color: inherit; }
+.cm-editor .cm-panels-top { border-bottom: 1px solid var(--line); }
+
+/* Markdown 代码块的底色；选区画在文字下层，这里必须半透明才不会盖住它 */
+.cm-editor .code-line { background: color-mix(in oklab, transparent, var(--ink) 4%); }
+.cm-editor .code-line.cm-activeLine { background: color-mix(in oklab, transparent, var(--ink) 8%); }
+/* 代码块首行的复制按钮：高度跟着行高，不撑开行；关闭自动换行时始终停在可见区右侧。 */
+.cm-editor .copy-button { position: sticky; right: 14px; float: right; height: 1lh; margin-right: -10px; }
+
+/* 查找替换 */
+.search { display: grid; gap: 6px; max-width: 620px; margin-left: auto; padding: 8px 12px; font: 13px/1.4 var(--font-ui); }
+.search-row { display: flex; align-items: center; gap: 4px; }
+.search-field { display: flex; flex: 1; align-items: center; gap: 2px; min-width: 0; height: 32px; padding-right: 3px; }
+.search-field input { flex: 1; min-width: 0; height: 100%; padding: 0 10px; border: 0; background: none; }
+.search-count { flex: none; padding: 0 6px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.search-toggle { flex: none; min-width: 26px; height: 24px; border-radius: 4px; color: var(--muted); font: 12px var(--font-text); }
+.search-toggle:hover { background: var(--hover); }
+.search-toggle[aria-pressed='true'] { background: var(--selection); color: var(--ink); }
+
+@media (max-width: 560px) {
+  .search { max-width: none; }
+}

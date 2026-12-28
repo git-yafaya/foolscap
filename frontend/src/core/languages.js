@@ -21,9 +21,11 @@ const batch = StreamLanguage.define({
   languageData: { commentTokens: { line: 'rem ' } },
 })
 
+export const MARKDOWN = 'Markdown'
+
 // 自带的 Markdown 不认任务清单和表格，代码块也不上色，这里换成完整配置。
 const markdown = LanguageDescription.of({
-  name: 'Markdown',
+  name: MARKDOWN,
   extensions: ['md', 'markdown', 'mkd', 'mdx'],
   async load() {
     const { markdown, markdownLanguage } = await import('@codemirror/lang-markdown')
@@ -32,7 +34,7 @@ const markdown = LanguageDescription.of({
 })
 
 export const languages = [
-  ...bundled.filter((language) => language.name !== 'Markdown'),
+  ...bundled.filter((language) => language.name !== MARKDOWN),
   markdown,
   LanguageDescription.of({
     name: 'Batch',

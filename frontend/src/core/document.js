@@ -1,7 +1,7 @@
-// 本模块负责单个文档的数据：打开、是否有改动、转成字节、存成草稿。
+// 本模块负责单个文档的数据和规则，不涉及界面；修改文档一律经过 workspace.update。
 import { Text } from '@codemirror/state'
 import { decode, detectAndDecode, detectLineEnding, encode } from './encoding.js'
-import { matchLanguage } from './languages.js'
+import { MARKDOWN, matchLanguage } from './languages.js'
 
 const toText = (string) => Text.of(string.split(/\r\n?|\n/))
 
@@ -22,11 +22,9 @@ function createDocument({ name, path = null, bytes = null, content, encoding, eo
   }
 }
 
-// 新文档没有后缀可判断，按最适合随手记的 Markdown 上色。
-const BLANK_LANGUAGE = 'Markdown'
-
+/** 新文档没有后缀可判断，按最适合随手记的 Markdown 上色。 */
 export const createBlank = (name) =>
-  createDocument({ name, content: Text.empty, encoding: 'utf-8', eol: '\r\n', language: BLANK_LANGUAGE })
+  createDocument({ name, content: Text.empty, encoding: 'utf-8', eol: '\r\n', language: MARKDOWN })
 
 /** 从文件字节建文档；mixedEol 表示原文件混用了多种换行符。 */
 export function openDocument({ name, path, bytes }) {
@@ -35,13 +33,8 @@ export function openDocument({ name, path, bytes }) {
   return { doc: createDocument({ name, path, bytes, content: toText(text), encoding, eol, lossy }), mixedEol: mixed }
 }
 
-/** 换一种编码重新读取原始字节，用于识别错误时手动纠正。 */
-export function reopenWithEncoding(doc, encoding) {
-  const { text, lossy } = decode(doc.bytes, encoding)
-  const content = toText(text)
-  const { eol } = detectLineEnding(text)
-  Object.assign(doc, { content, encoding, eol, lossy, saved: { content, encoding, eol } })
-}
+/** 只有 Markdown 能进入阅读模式。 */
+export const canRead = (doc) => doc.language === MARKDOWN
 
 export function isDirty({ content, encoding, eol, saved }) {
   return !saved || encoding !== saved.encoding || eol !== saved.eol || !content.eq(saved.content)
@@ -49,15 +42,32 @@ export function isDirty({ content, encoding, eol, saved }) {
 
 export const isPristine = (doc) => !doc.path && !doc.bytes && !doc.content.length && !isDirty(doc)
 
-/** 生成当前内容的快照；保存成功后交给 markSaved，保存期间的新输入仍算未保存。 */
+/** 写入改动并维持文档规则，返回真正变化的字段。 */
+export function applyChange(doc, change) {
+  const before = { ...doc }
+  Object.assign(doc, change)
+  if (!canRead(doc)) doc.reading = false
+  return Object.fromEntries(Object.entries(doc).filter(([key, value]) => value !== before[key]))
+}
+
+/** 换一种编码重新读取原始字节，返回需要写入的改动。 */
+export function decodeAgain(doc, encoding) {
+  const { text, lossy } = decode(doc.bytes, encoding)
+  const content = toText(text)
+  const { eol } = detectLineEnding(text)
+  return { content, encoding, eol, lossy, saved: { content, encoding, eol } }
+}
+
+/** 生成当前内容的快照；保存成功后交给 savedChange，保存期间的新输入仍算未保存。 */
 export function snapshot({ content, encoding, eol }) {
   return { saved: { content, encoding, eol }, bytes: encode(content.toString(), encoding, eol) }
 }
 
-export function markSaved(doc, { saved, bytes }, { name, path }) {
-  Object.assign(doc, { saved, bytes, name, path })
+/** 保存成功后需要写入的改动。 */
+export function savedChange(doc, { saved, bytes }, { name, path }) {
   // 存成 .txt 这类认不出的后缀时保留当前高亮，避免一保存颜色就消失。
-  if (!doc.languagePinned) doc.language = matchLanguage(name)?.name ?? doc.language
+  const language = doc.languagePinned ? doc.language : matchLanguage(name)?.name ?? doc.language
+  return { saved, bytes, name, path, language }
 }
 
 export function toDraft(doc) {

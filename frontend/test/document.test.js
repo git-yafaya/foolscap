@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Text } from '@codemirror/state'
-import { createBlank, fromDraft, isDirty, isPristine, markSaved, openDocument, reopenWithEncoding, snapshot, toDraft } from '../src/document.js'
-import { encode } from '../src/encoding.js'
-import { matchCodeLanguage, matchLanguage } from '../src/languages.js'
+import {
+  applyChange, createBlank, decodeAgain, fromDraft, isDirty, isPristine, openDocument, savedChange, snapshot, toDraft,
+} from '../src/core/document.js'
+import { encode } from '../src/core/encoding.js'
+import { matchCodeLanguage, matchLanguage } from '../src/core/languages.js'
 
 const open = (text, encoding = 'utf-8', eol = '\r\n') =>
   openDocument({ name: 'a.txt', path: 'C:\\a.txt', bytes: encode(text, encoding, eol) }).doc
@@ -37,7 +39,7 @@ test('保存期间的新输入仍算未保存', () => {
   const doc = open('旧')
   const pending = snapshot(doc)
   doc.content = Text.of(['新'])
-  markSaved(doc, pending, { name: 'b.py', path: 'C:\\b.py' })
+  applyChange(doc, savedChange(doc, pending, { name: 'b.py', path: 'C:\\b.py' }))
   assert.equal(isDirty(doc), true)
   assert.equal(doc.language, 'Python')
 })
@@ -57,16 +59,23 @@ test('草稿往返后保留内容和未保存状态', () => {
 test('新文档默认 Markdown，存成 .txt 后保留，存成 .py 后改用 Python', () => {
   const doc = createBlank('未命名')
   assert.equal(doc.language, 'Markdown')
-  markSaved(doc, snapshot(doc), { name: '笔记.txt', path: null })
+  applyChange(doc, savedChange(doc, snapshot(doc), { name: '笔记.txt', path: null }))
   assert.equal(doc.language, 'Markdown')
-  markSaved(doc, snapshot(doc), { name: 'a.py', path: null })
+  applyChange(doc, savedChange(doc, snapshot(doc), { name: 'a.py', path: null }))
   assert.equal(doc.language, 'Python')
 })
 
 test('可以换编码重新读取', () => {
   const doc = open('中文', 'gbk')
-  reopenWithEncoding(doc, 'utf-8')
+  applyChange(doc, decodeAgain(doc, 'utf-8'))
   assert.equal(doc.lossy, true)
-  reopenWithEncoding(doc, 'gbk')
+  applyChange(doc, decodeAgain(doc, 'gbk'))
   assert.deepEqual([doc.content.toString(), doc.lossy, isDirty(doc)], ['中文', false, false])
+})
+
+test('改成非 Markdown 语言时自动退出阅读模式，并报告变化的字段', () => {
+  const doc = createBlank('未命名')
+  assert.deepEqual(applyChange(doc, { reading: true }), { reading: true })
+  assert.deepEqual(applyChange(doc, { language: 'Python' }), { language: 'Python', reading: false })
+  assert.deepEqual(applyChange(doc, { reading: true }), {})
 })

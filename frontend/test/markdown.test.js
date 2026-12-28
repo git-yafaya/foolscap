@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { slugOf, toHtml } from '../src/reader.js'
+import { slugOf, toHtml } from '../src/views/markdown.js'
 
 test('支持任务清单和表格，不显示开头的 YAML', () => {
   const html = toHtml('---\ntitle: 甲\n---\n- [x] 订票\n\n| 名 |\n| - |\n| 乙 |\n')

@@ -35,28 +35,56 @@
 
 ```text
 frontend/
-  index.html          页面骨架
-  src/main.js         入口：标签页、菜单、状态栏、快捷键
-  src/document.js     单个文档的数据：打开、是否有改动、草稿
-  src/encoding.js     字节与文本互转
-  src/languages.js    后缀与语言的对应关系（新增后缀改这里）
-  src/editor.js       CodeMirror 封装
-  src/search.js       查找替换面板
-  src/fences.js       编辑模式下代码块的底色与复制按钮
-  src/reader.js       Markdown 阅读模式：转换、安全过滤、代码块上色
-  src/ui.js           图标、菜单、确认框、提示条
-  src/platform.js     页面与系统之间唯一的接口（接入 Go 改这里）
-  src/style.css       样式，主题只有 3 个种子色
-  test/               编码、换行符、后缀和文档状态的测试
+  index.html       页面骨架
+  src/
+    main.js        入口，只创建各模块并接在一起
+    platform.js    页面与系统之间唯一的接口（接入 Go 改这里）
+    core/          数据和规则，不涉及界面
+      workspace.js   打开了哪些文档；修改文档的唯一入口，改动后发出事件
+      document.js    单个文档：打开、是否有改动、草稿
+      encoding.js    字节与文本互转
+      languages.js   后缀与语言的对应关系
+      highlight.js   代码配色，编辑和阅读共用
+    app/           操作流程：命令表、打开保存关闭、草稿、偏好
+    editor/        CodeMirror 封装、查找替换、代码块
+    views/         界面区域：标签页、状态栏、主菜单、正文与阅读页、快捷键、窗口
+    ui/            通用部件：菜单、确认框、提示条、分段选择、复制按钮
+    styles/        样式，与 views 和 ui 对应；种子色在 tokens.css
+  test/            单元测试和架构测试
 ```
+
+依赖方向（`test/architecture.test.js` 会检查，违反即失败）：
+
+| 目录 | 可以依赖 |
+| --- | --- |
+| `core` | 只有自己 |
+| `app` | `core` |
+| `ui` | 只有自己 |
+| `editor`、`views` | `core`、`ui` |
+| `platform.js` | 无 |
+| `main.js` | 全部 |
+
+文档变化时，`workspace` 发出事件，标签页、状态栏、编辑区和草稿各自更新，彼此不直接调用。
+
+### 新增功能改哪里
+
+| 要做的事 | 改动位置 |
+| --- | --- |
+| 新增命令或快捷键 | `app/commands.js`；要放进主菜单，再加到 `views/main-menu.js` 的 `LAYOUT` |
+| 新增后缀 | `core/languages.js` |
+| 新增系统功能 | `platform.js` |
+| 新增偏好 | `app/preferences.js` 的 `DEFAULTS` |
+| 新增界面区域 | `views/` 新建模块，订阅 `workspace` 事件，在 `main.js` 接入 |
+| 修改主题 | `styles/tokens.css` |
 
 ### 必须守住的约定
 
-1. **编码只在 `encoding.js` 处理。** Go 只读写原始字节，不转换文本。
+1. **编码只在 `core/encoding.js` 处理。** Go 只读写原始字节，不转换文本。
 2. **宁可报错，也不写坏文件。** 编码无法识别时只读；字符存不下时中止保存。
 3. **页面不直接调用系统功能**，一律经过 `platform.js`。
 4. **Markdown 必须先过滤再显示。** 页面能调用 Go 读写文件，未经过滤的脚本等于拿到了这些权限；不得绕过 `renderMarkdown`。
 5. **颜色从 `--paper`、`--ink`、`--accent` 推导**，不逐个手调；正文与代码颜色的对比度不低于 4.5。
+6. **修改文档一律经过 `workspace.update`**，不直接给文档赋值，否则界面和草稿不会更新。
 
 ## 搬到 Windows
 

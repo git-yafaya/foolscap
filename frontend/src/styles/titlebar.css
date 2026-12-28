@@ -1,0 +1,28 @@
+/* 标题栏与标签页；空白处可拖动窗口（Wails 识别 --wails-draggable） */
+.titlebar { display: flex; flex: none; align-items: center; gap: 4px; height: 42px; padding-left: 6px; background: var(--chrome); --wails-draggable: drag; }
+.titlebar button { --wails-draggable: no-drag; }
+/* 与标签文字对齐：标签贴着底边，图标跟着下移。 */
+.titlebar > .icon-button { margin-top: 6px; }
+.titlebar .spacer { min-width: 24px; }
+
+.tabs { position: relative; display: flex; align-self: stretch; align-items: flex-end; min-width: 0; overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(to right, transparent, #000 var(--fade-left, 0px), #000 calc(100% - var(--fade-right, 0px)), transparent); }
+.indicator { position: absolute; left: 0; }
+.indicator.sliding { transition: transform var(--ease), width var(--ease); }
+.tabs .indicator { bottom: 0; height: 36px; border-radius: 8px 8px 0 0; background: var(--paper); }
+
+.tab { position: relative; display: flex; flex: 0 0 auto; align-items: center; height: 36px; max-width: 220px; padding-right: 6px; color: var(--muted); }
+.tab:hover, .tab:has([aria-current]) { color: var(--ink); }
+.tab-label { height: 100%; min-width: 64px; overflow: hidden; padding: 0 6px 0 14px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.tab-close { position: relative; display: grid; flex: none; place-items: center; width: 22px; height: 22px; }
+.tab-close svg { width: 12px; height: 12px; opacity: 0; }
+.tab-close:hover { background: var(--hover); }
+.tab:hover .tab-close svg, .tab:has([aria-current]) .tab-close svg, .tab-close:focus-visible svg { opacity: 1; }
+/* 未保存时用圆点代替关闭图标，悬停时换回来。 */
+.tab.dirty .tab-close::after { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); content: ''; }
+.tab.dirty .tab-close:not(:hover, :focus-visible) svg { opacity: 0; }
+.tab.dirty .tab-close:is(:hover, :focus-visible)::after { display: none; }
+
+.window-controls { display: flex; align-self: stretch; margin-left: 4px; }
+.window-controls button { display: grid; place-items: center; width: 46px; border-radius: 0; }
+.window-controls button:hover { background: var(--hover); }
+.window-controls [data-action='close']:hover { background: #b5402f; color: #fbf4f1; }

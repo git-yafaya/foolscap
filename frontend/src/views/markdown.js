@@ -1,10 +1,11 @@
-// 本模块负责 Markdown 阅读模式：转成网页、过滤危险内容、给代码块上色。
+// 本模块负责显示 Markdown：转成网页、过滤危险内容、给代码块上色。
 import { highlightCode } from '@lezer/highlight'
 import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
-import { highlightStyle } from './editor.js'
-import { matchCodeLanguage } from './languages.js'
-import { copyButton, el } from './ui.js'
+import { highlightStyle } from '../core/highlight.js'
+import { matchCodeLanguage } from '../core/languages.js'
+import { copyButton } from '../ui/copy-button.js'
+import { el } from '../ui/dom.js'
 
 const escapeHtml = (text) =>
   text.replace(/[&<>"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char])

@@ -1,7 +1,7 @@
 // 本模块负责编辑模式下的 Markdown 代码块：铺一层底色，并在首行最右侧放复制按钮。
 import { syntaxTree } from '@codemirror/language'
 import { Decoration, ViewPlugin, WidgetType } from '@codemirror/view'
-import { copyButton } from './ui.js'
+import { copyButton } from '../ui/copy-button.js'
 
 /** 找出范围内写完整的代码块，code 不含围栏和引用符号。 */
 export function findFences(state, from, to, tree = syntaxTree(state)) {

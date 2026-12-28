@@ -2,8 +2,8 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { ensureSyntaxTree } from '@codemirror/language'
 import { EditorState } from '@codemirror/state'
-import { findFences } from '../src/fences.js'
-import { findLanguage } from '../src/languages.js'
+import { findFences } from '../src/editor/fences.js'
+import { findLanguage } from '../src/core/languages.js'
 
 const support = await findLanguage('Markdown').load()
 

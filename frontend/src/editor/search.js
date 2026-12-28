@@ -4,7 +4,7 @@ import {
   replaceAll, replaceNext, search, setSearchQuery,
 } from '@codemirror/search'
 import { runScopeHandlers } from '@codemirror/view'
-import { el, icon } from './ui.js'
+import { el, icon } from '../ui/dom.js'
 
 const MAX_COUNT = 999
 let replaceVisible = false
