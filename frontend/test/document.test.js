@@ -1,0 +1,56 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { Text } from '@codemirror/state'
+import { createBlank, fromDraft, isDirty, isPristine, markSaved, openDocument, reopenWithEncoding, snapshot, toDraft } from '../src/document.js'
+import { encode } from '../src/encoding.js'
+import { matchLanguage } from '../src/languages.js'
+
+const open = (text, encoding = 'utf-8', eol = '\r\n') =>
+  openDocument({ name: 'a.txt', path: 'C:\\a.txt', bytes: encode(text, encoding, eol) }).doc
+
+test('后缀匹配：常见、大写、补充和未知', () => {
+  const expected = {
+    'a.py': 'Python', 'A.JSON': 'JSON', 'run.bat': 'Batch', 'App.xaml': 'XML', 'x.ps1': 'PowerShell',
+    'nginx.conf': 'Nginx', 'app.conf': 'Properties files', config: undefined, '.env': 'Properties files', 'a.ini': 'Properties files',
+    Dockerfile: 'Dockerfile', 'a.md': 'Markdown', 'a.cs': 'C#', 'a.txt': undefined, 'a.unknown': undefined, README: undefined,
+  }
+  for (const [file, name] of Object.entries(expected)) assert.equal(matchLanguage(file)?.name, name, file)
+})
+
+test('改动后撤回原样就不算未保存', () => {
+  const doc = open('一\n二')
+  assert.equal(isDirty(doc), false)
+  doc.content = Text.of(['一'])
+  assert.equal(isDirty(doc), true)
+  doc.content = Text.of(['一', '二'])
+  assert.equal(isDirty(doc), false)
+  doc.eol = '\n'
+  assert.equal(isDirty(doc), true)
+})
+
+test('保存期间的新输入仍算未保存', () => {
+  const doc = open('旧')
+  const pending = snapshot(doc)
+  doc.content = Text.of(['新'])
+  markSaved(doc, pending, { name: 'b.py', path: 'C:\\b.py' })
+  assert.equal(isDirty(doc), true)
+  assert.equal(doc.language, 'Python')
+})
+
+test('草稿往返后保留内容和未保存状态', () => {
+  const doc = createBlank('未命名')
+  assert.equal(isPristine(doc), true)
+  doc.content = Text.of(['草稿', ''])
+  const restored = fromDraft(JSON.parse(JSON.stringify(toDraft(doc))))
+  assert.equal(restored.content.toString(), '草稿\n')
+  assert.equal(isDirty(restored), true)
+  assert.equal(isPristine(restored), false)
+})
+
+test('可以换编码重新读取', () => {
+  const doc = open('中文', 'gbk')
+  reopenWithEncoding(doc, 'utf-8')
+  assert.equal(doc.lossy, true)
+  reopenWithEncoding(doc, 'gbk')
+  assert.deepEqual([doc.content.toString(), doc.lossy, isDirty(doc)], ['中文', false, false])
+})

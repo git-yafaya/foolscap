@@ -1,0 +1,34 @@
+<div align="center">
+
+<img src="frontend/public/icon.svg" width="96" alt="稿纸图标">
+
+# 稿纸 Foolscap
+
+中文 | [English](README_en.md)
+
+</div>
+
+面向 Windows 的简洁文本编辑器，支持语法高亮、多标签、草稿保留，以及 UTF-8、UTF-16、GBK 编码。
+
+目前只完成了界面，可在浏览器中预览，还没有 Windows 安装包。后续步骤见 [PLAN.md](PLAN.md)。
+
+## 运行
+
+需要 Node.js 24。
+
+```sh
+cd frontend
+npm install
+npm run dev
+```
+
+打开终端里显示的网址即可使用。网址末尾加 `?frame` 可查看带窗口按钮的样子。
+
+浏览器预览版的「保存」会下载文件，不会改动原文件。
+
+## 测试与打包
+
+```sh
+npm test
+npm run build
+```
