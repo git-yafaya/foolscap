@@ -13,6 +13,7 @@ const DRAFT_DELAY = 600
 const FONT = { min: 10, max: 32, default: 15 }
 const UNTITLED = '未命名'
 const PLAIN_TEXT = '纯文本'
+const MARKDOWN = 'Markdown'
 
 const $ = (id) => document.getElementById(id)
 const labelOf = (list, id) => list.find((item) => item.id === id).label
@@ -30,6 +31,16 @@ const editor = createEditor($('editor'), (doc) => {
   renderStatus()
   scheduleDrafts()
 })
+
+/** 界面触发的异步操作统一在这里报错，不让失败悄悄过去。 */
+const attempt = (action) => async (...args) => {
+  try {
+    return await action(...args)
+  } catch (error) {
+    console.error(error)
+    toast(error.message)
+  }
+}
 
 // —— 标签页 ——
 
@@ -77,17 +88,19 @@ function renderTabFades() {
 function activate(doc, animate = false) {
   closeMenu()
   if (doc !== active) {
+    if (active?.reading) active.readerScroll = $('reader').scrollTop
     active?.tab.firstChild.removeAttribute('aria-current')
     active = doc
     doc.tab.firstChild.setAttribute('aria-current', 'true')
     editor.show(doc)
+    renderMode()
     doc.tab.scrollIntoView({ block: 'nearest', inline: 'nearest' })
     placeTabIndicator(animate)
     renderTab(doc)
     renderStatus()
     scheduleDrafts()
   }
-  editor.view.focus()
+  focusContent()
 }
 
 function newDocument() {
@@ -111,7 +124,7 @@ async function closeDocument(doc) {
         { id: 'save', label: '保存', kind: 'primary' },
       ],
     })
-    if (choice === 'cancel' || (choice === 'save' && !(await save(doc)))) return editor.view.focus()
+    if (choice === 'cancel' || (choice === 'save' && !(await save(doc)))) return focusContent()
   }
   const index = docs.indexOf(doc)
   if (index < 0) return
@@ -127,17 +140,66 @@ function cycleTabs(step) {
   activate(docs.at((docs.indexOf(active) + step) % docs.length), true)
 }
 
-// —— 文件 ——
+// —— Markdown 阅读模式 ——
 
-/** 界面触发的异步操作统一在这里报错，不让失败悄悄过去。 */
-const attempt = (action) => async (...args) => {
-  try {
-    return await action(...args)
-  } catch (error) {
-    console.error(error)
-    toast(error.message)
-  }
+const modeSwitch = segmented({
+  label: '显示方式',
+  value: 'edit',
+  options: [{ id: 'edit', label: '编辑' }, { id: 'read', label: '阅读' }],
+  onChange: (mode) => setReading(mode === 'read'),
+})
+modeSwitch.title = 'Ctrl+E'
+
+const canRead = (doc) => doc.language === MARKDOWN
+
+const focusContent = () => (active.reading ? $('reader') : editor.view).focus()
+
+function setReading(reading) {
+  if (reading === active.reading || !canRead(active)) return
+  Object.assign(active, { reading, readerScroll: null })
+  renderMode()
+  scheduleDrafts()
+  focusContent()
 }
+
+/** 让切换按钮、阅读页与当前文档一致。阅读页盖在编辑区上面，编辑位置因此不会丢。 */
+const renderMode = attempt(async () => {
+  const doc = active
+  if (!canRead(doc)) doc.reading = false
+  $('mode').hidden = !canRead(doc)
+  if (canRead(doc)) modeSwitch.setValue(doc.reading ? 'read' : 'edit')
+  $('editor').inert = doc.reading
+  $('reader').hidden = !doc.reading
+  renderStatus()
+  if (!doc.reading) return
+  const { renderMarkdown } = await import('./reader.js')
+  // 加载期间可能已换到别的标签页或切回编辑。
+  if (doc !== active || !doc.reading) return
+  const reader = $('reader')
+  renderMarkdown(reader, doc.content.toString())
+  const { scrollTop, scrollHeight, clientHeight } = editor.view.scrollDOM
+  const progress = scrollTop / Math.max(1, scrollHeight - clientHeight)
+  reader.scrollTop = doc.readerScroll ?? progress * (reader.scrollHeight - reader.clientHeight)
+})
+
+const openReaderLink = attempt(async (event) => {
+  const href = event.target.closest('a')?.getAttribute('href')
+  if (href == null) return
+  // 不能让链接把软件自己的页面换掉。
+  event.preventDefault()
+  if (/^(https?:|mailto:)/i.test(href)) return platform.openLink(href)
+  if (!href.startsWith('#')) throw new Error('暂不支持打开指向本地文件的链接。')
+  const { scrollToHeading } = await import('./reader.js')
+  scrollToHeading($('reader'), href)
+})
+
+/** 查找在原文里进行，阅读时先切回编辑。 */
+function startSearch(withReplace) {
+  setReading(false)
+  openSearch(editor.view, withReplace)
+}
+
+// —— 文件 ——
 
 const loadLanguage = attempt(async (doc, name) => {
   try {
@@ -180,6 +242,7 @@ const save = attempt(async (doc, saveAs = false) => {
   const language = doc.language
   markSaved(doc, pending, target)
   if (doc.language !== language) loadLanguage(doc, doc.language)
+  if (doc === active) renderMode()
   renderTab(doc)
   renderStatus()
   scheduleDrafts()
@@ -238,6 +301,7 @@ function renderStatus() {
   const { doc, selection } = active.state
   const line = doc.lineAt(selection.main.head)
   const selected = selection.ranges.reduce((sum, range) => sum + range.to - range.from, 0)
+  $('position').hidden = active.reading
   $('position').textContent = `第 ${line.number} 行，第 ${selection.main.head - line.from + 1} 列`
   $('count').textContent = selected ? `已选 ${selected} 个字符` : `${doc.length} 个字符`
   setStatusButton('language', '语言', active.language ?? PLAIN_TEXT)
@@ -255,7 +319,7 @@ function openLanguageMenu({ currentTarget }) {
   const choose = (name) => {
     doc.languagePinned = true
     loadLanguage(doc, name)
-    renderStatus()
+    renderMode()
     scheduleDrafts()
   }
   const items = [{ label: PLAIN_TEXT, checked: !doc.language, run: () => choose(null) }]
@@ -277,6 +341,7 @@ function openEncodingMenu({ currentTarget }) {
     reopenWithEncoding(doc, encoding)
     editor.load(doc)
     loadLanguage(doc, doc.language)
+    renderMode()
     changeFormat(doc, {})
     if (doc.lossy) toast('这种编码也无法正确读取，文件仍为只读。')
   }
@@ -326,9 +391,10 @@ function openMainMenu({ currentTarget }) {
     { label: '保存', hint: 'Ctrl+S', run: () => save(active) },
     { label: '另存为…', hint: 'Ctrl+Shift+S', run: () => save(active, true) },
     'separator',
-    { label: '查找', hint: 'Ctrl+F', run: () => openSearch(editor.view, false) },
-    { label: '替换', hint: 'Ctrl+H', run: () => openSearch(editor.view, true) },
+    { label: '查找', hint: 'Ctrl+F', run: () => startSearch(false) },
+    { label: '替换', hint: 'Ctrl+H', run: () => startSearch(true) },
     'separator',
+    { label: '阅读模式', hint: 'Ctrl+E', checked: active.reading, disabled: !canRead(active), run: () => setReading(!active.reading) },
     { label: '自动换行', checked: preferences.wrap, run: () => setPreference('wrap', !preferences.wrap) },
     { label: '显示行号', checked: preferences.lineNumbers, run: () => setPreference('lineNumbers', !preferences.lineNumbers) },
     'separator',
@@ -351,8 +417,9 @@ const SHORTCUTS = {
   s: () => save(active),
   'shift+s': () => save(active, true),
   w: () => closeDocument(active),
-  f: () => openSearch(editor.view, false),
-  h: () => openSearch(editor.view, true),
+  e: () => setReading(!active.reading),
+  f: () => startSearch(false),
+  h: () => startSearch(true),
   tab: () => cycleTabs(1),
   'shift+tab': () => cycleTabs(-1),
   '=': () => zoom(1),
@@ -402,6 +469,10 @@ $('encoding').onclick = openEncodingMenu
 $('eol').onclick = openEolMenu
 $('window-controls').hidden = !platform.windowControls.visible
 $('window-controls').onclick = ({ target }) => platform.windowControls[target.closest('button')?.dataset.action]?.()
+
+$('mode').append(modeSwitch)
+$('reader').onclick = openReaderLink
+$('reader').onauxclick = openReaderLink
 
 applyPreferences()
 await restoreDrafts()

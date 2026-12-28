@@ -8,7 +8,7 @@
 
 </div>
 
-面向 Windows 的简洁文本编辑器，支持语法高亮、多标签、草稿保留，以及 UTF-8、UTF-16、GBK 编码。
+面向 Windows 的简洁文本编辑器，支持语法高亮、Markdown 阅读模式、多标签、草稿保留，以及 UTF-8、UTF-16、GBK 编码。
 
 目前只完成了界面，可在浏览器中预览，还没有 Windows 安装包。后续步骤见 [PLAN.md](PLAN.md)。
 

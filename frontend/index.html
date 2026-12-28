@@ -13,6 +13,7 @@
       <nav class="tabs" id="tabs" aria-label="已打开的文件"><span class="indicator"></span></nav>
       <button class="icon-button" id="new" data-icon="plus" aria-label="新建标签页"></button>
       <div class="spacer"></div>
+      <div id="mode" hidden></div>
       <button class="icon-button" id="menu" data-icon="menu" aria-label="菜单" aria-haspopup="menu"></button>
       <div class="window-controls" id="window-controls" hidden>
         <button data-icon="minimise" data-action="minimise" aria-label="最小化"></button>
@@ -20,7 +21,10 @@
         <button data-icon="close" data-action="close" aria-label="关闭"></button>
       </div>
     </header>
-    <main id="editor"></main>
+    <main>
+      <div id="editor"></div>
+      <article id="reader" tabindex="0" aria-label="阅读模式" hidden></article>
+    </main>
     <footer class="statusbar">
       <span id="position"></span>
       <span id="count"></span>

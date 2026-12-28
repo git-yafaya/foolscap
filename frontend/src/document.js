@@ -16,6 +16,7 @@ function createDocument({ name, path = null, bytes = null, content, encoding, eo
     lossy,
     language: language === undefined ? matchLanguage(name)?.name ?? null : language,
     languagePinned: false,
+    reading: false,
     content,
     saved: { content, encoding, eol },
   }
@@ -60,13 +61,13 @@ export function markSaved(doc, { saved, bytes }, { name, path }) {
 }
 
 export function toDraft(doc) {
-  const { name, path, encoding, eol, language, languagePinned } = doc
-  return { name, path, encoding, eol, language, languagePinned, text: doc.content.toString(), dirty: isDirty(doc) }
+  const { name, path, encoding, eol, language, languagePinned, reading } = doc
+  return { name, path, encoding, eol, language, languagePinned, reading, text: doc.content.toString(), dirty: isDirty(doc) }
 }
 
-export function fromDraft({ text, dirty, languagePinned, ...fields }) {
+export function fromDraft({ text, dirty, languagePinned, reading = false, ...fields }) {
   const doc = createDocument({ ...fields, content: toText(text) })
-  doc.languagePinned = languagePinned
+  Object.assign(doc, { languagePinned, reading })
   if (dirty) doc.saved = null
   return doc
 }

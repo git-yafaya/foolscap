@@ -8,7 +8,7 @@
 
 </div>
 
-A quiet text editor for Windows with syntax highlighting, tabs, draft recovery, and support for UTF-8, UTF-16 and GBK.
+A quiet text editor for Windows with syntax highlighting, a Markdown reading view, tabs, draft recovery, and support for UTF-8, UTF-16 and GBK.
 
 Only the interface is finished so far. It runs in a browser; there is no Windows installer yet, and the interface is in Chinese. See [PLAN.md](PLAN.md) (Chinese) for the next steps.
 

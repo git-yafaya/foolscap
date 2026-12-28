@@ -14,7 +14,7 @@ import { tags } from '@lezer/highlight'
 import { findLanguage } from './languages.js'
 import { searchPanel } from './search.js'
 
-const highlightStyle = HighlightStyle.define([
+export const highlightStyle = HighlightStyle.define([
   { tag: [tags.keyword, tags.modifier, tags.operatorKeyword], color: 'var(--syntax-keyword)' },
   { tag: [tags.string, tags.special(tags.string), tags.regexp, tags.monospace], color: 'var(--syntax-string)' },
   { tag: [tags.number, tags.bool, tags.null, tags.atom, tags.escape], color: 'var(--syntax-number)' },

@@ -41,10 +41,12 @@ test('草稿往返后保留内容和未保存状态', () => {
   const doc = createBlank('未命名')
   assert.equal(isPristine(doc), true)
   doc.content = Text.of(['草稿', ''])
+  doc.reading = true
   const restored = fromDraft(JSON.parse(JSON.stringify(toDraft(doc))))
   assert.equal(restored.content.toString(), '草稿\n')
   assert.equal(isDirty(restored), true)
   assert.equal(isPristine(restored), false)
+  assert.equal(restored.reading, true)
 })
 
 test('新文档默认 Markdown，存成 .txt 后保留，存成 .py 后改用 Python', () => {
