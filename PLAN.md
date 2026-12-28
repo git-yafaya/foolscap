@@ -88,8 +88,14 @@ frontend/
 
 ## 搬到 Windows
 
-1. 复制项目文件夹，或推送到 GitHub 后克隆。`node_modules` 和 `dist` 不用带。
-2. 安装 Node.js 24、Go、Git。Windows 11 通常自带 WebView2。
+1. 安装 Node.js 24、Go、Git。Windows 11 通常自带 WebView2。
+2. 克隆仓库：
+
+   ```powershell
+   git clone https://github.com/git-yafaya/foolscap.git
+   cd foolscap
+   ```
+
 3. 确认页面能运行：
 
    ```powershell
@@ -165,6 +171,5 @@ frontend/
 
 ## 待定
 
-- 开源许可证与仓库地址。
 - 是否增加 Big5、Shift_JIS 等编码。
 - 开工前试用同类软件 [Notepads](https://github.com/0x7c13/Notepads)，确认差异足够明显。
