@@ -14,26 +14,45 @@
 
 A quiet text editor for Windows with syntax highlighting, a Markdown reading view, tabs, draft recovery, and support for UTF-8, UTF-16 and GBK.
 
-Only the interface is finished so far. It runs in a browser; there is no Windows installer yet, and the interface is in Chinese. See [PLAN.md](PLAN.md) for the next steps and [AGENTS.md](AGENTS.md) before contributing (both in Chinese).
+The Windows desktop app is built on Wails v2 (atomic saves, external-modification prompts, `%AppData%\Foolscap` draft persistence, CLI & single-instance open, and relative local Markdown images), while keeping browser preview support. Prebuilt installers are not published yet, and the UI is in Chinese. See [PLAN.md](PLAN.md) for current progress and [AGENTS.md](AGENTS.md) before contributing (both in Chinese).
 
-## Run
+## Build on Windows
 
-Requires Node.js 24.
+Requires Go 1.26+, Node.js 24, WebView2 (preinstalled on Windows 11), and the Wails v2 CLI.
+
+```powershell
+git clone https://github.com/git-yafaya/foolscap.git
+cd foolscap
+go install github.com/wailsapp/wails/v2/cmd/wails@latest
+& "$(go env GOPATH)\bin\wails.exe" build
+```
+
+The built binary is written to `build/bin/foolscap.exe`; use `wails dev` for live desktop development. To build the Windows installer (registers Foolscap in "Open with" without changing default associations), install NSIS (`makensis`) and run:
+
+```powershell
+& "$(go env GOPATH)\bin\wails.exe" build -nsis
+```
+
+Unsigned binaries and installers may trigger a Windows SmartScreen warning.
+
+## Browser preview
+
+Requires Node.js 24 only.
 
 ```sh
-git clone https://github.com/git-yafaya/foolscap.git
-cd foolscap/frontend
+cd frontend
 npm install
 npm run dev
 ```
 
-Open the address shown in the terminal. Add `?frame` to the address to see the window buttons.
+Open the address shown in the terminal. Add `?frame` to the address to see the window buttons. In the browser preview, saving downloads a file and leaves the original untouched.
 
-In the browser preview, saving downloads a file and leaves the original untouched.
+## Test
 
-## Test and build
-
-```sh
+```powershell
+go vet ./...
+go test ./...
+cd frontend
 npm test
 npm run build
 ```

@@ -4,27 +4,36 @@
 
 ## 项目现状
 
-面向 Windows 的简洁文本编辑器。页面已完成，可在浏览器中运行；Windows 外壳（Wails v2）尚未开始。
+面向 Windows 的简洁文本编辑器。Wails v2（v2.17.5）桌面外壳、原子读写与冲突检测、`%AppData%\Foolscap` 草稿持久化、Markdown 相对路径本地图片、命令行与单实例转发、NSIS“打开方式”安装脚本以及大文件策略均已完成并在 Windows 11 上验证通过；浏览器预览模式继续保留可用。
 
-**下一步**：[PLAN.md](PLAN.md) 的“开发步骤 · 第 1 步：套上窗口”。
+**下一步**：[PLAN.md](PLAN.md) 的“开发步骤 · 第 4 步：真机检查与发布”剩余项（真机交互手测：标题栏拖动/Aero Snap、多屏 DPI 缩放、微软拼音候选框、资源管理器拖放，以及安装 NSIS 后用 `wails build -nsis` 构建并验证安装包）。
 
-技术路线已定为 Wails v2 + 现有页面。WinUI 3 只作备选：第 1 步完成后测量启动速度和内存，达不到验收线再与用户讨论，不要自行更换。
+技术路线已确定为 Wails v2 + 现有页面：第 1 步实测冷启动均值 263 ms（≤ 1.5 s）、空窗口专用工作集均值 96.7 MB（≤ 200 MB），均达验收线。
 
 ## 开工前
 
-1. 阅读 [PLAN.md](PLAN.md)：目标、代码结构、依赖方向、“新增功能改哪里”、约定、各步骤的验收标准和已知限制。
-2. 确认页面能运行、测试全部通过，再开始改动。
+1. 阅读 [PLAN.md](PLAN.md)：目标、代码结构、依赖方向、“新增功能改哪里”、约定、各步骤的验收标准、实测数据与已知限制。
+2. 确认后端和前端测试全部通过，再开始改动。
 
-```sh
+```powershell
+go vet ./...
+go test ./...
 cd frontend
 npm install
 npm test
 npm run dev
 ```
 
-打开终端里显示的网址，末尾加 `?frame` 可看到窗口按钮。不要直接双击 `index.html`，那样样式和脚本不会加载。
+浏览器预览打开终端里显示的网址，末尾加 `?frame` 可看到窗口按钮。不要直接双击 `index.html`，那样样式和脚本不会加载。
 
-PLAN.md 中涉及 Wails 和 Go 的命令均未在 Windows 上验证。以 Wails v2 官方文档为准，发现出入时同步修正 PLAN.md。
+在 Windows 上开发或打包桌面程序（仓库根目录执行）：
+
+```powershell
+& "$(go env GOPATH)\bin\wails.exe" dev
+& "$(go env GOPATH)\bin\wails.exe" build
+```
+
+需要打包安装程序时，安装 NSIS 后运行 `& "$(go env GOPATH)\bin\wails.exe" build -nsis`。
 
 ## 不可违反的规则
 
@@ -73,7 +82,7 @@ PLAN.md 中涉及 Wails 和 Go 的命令均未在 Windows 上验证。以 Wails 
 
 ## 完成的标准
 
-1. `npm test` 和 `npm run build` 通过。
+1. `go vet ./...`、`go test ./...`、前端 `npm test` 和 `npm run build` 全部通过；涉及桌面端改动时额外确认 `wails build` 通过。
 2. 对照 PLAN.md 中该步骤的验收标准逐条检查。
 3. 更新 PLAN.md 的进度；安装方式、命令或配置有变化时，同步更新 `README.md` 和 `README_en.md`。
 4. 如实说明验证了什么、没有验证什么；失败时附上报错。
