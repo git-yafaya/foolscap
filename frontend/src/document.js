@@ -21,8 +21,11 @@ function createDocument({ name, path = null, bytes = null, content, encoding, eo
   }
 }
 
+// 新文档没有后缀可判断，按最适合随手记的 Markdown 上色。
+const BLANK_LANGUAGE = 'Markdown'
+
 export const createBlank = (name) =>
-  createDocument({ name, content: Text.empty, encoding: 'utf-8', eol: '\r\n', language: null })
+  createDocument({ name, content: Text.empty, encoding: 'utf-8', eol: '\r\n', language: BLANK_LANGUAGE })
 
 /** 从文件字节建文档；mixedEol 表示原文件混用了多种换行符。 */
 export function openDocument({ name, path, bytes }) {
@@ -52,7 +55,8 @@ export function snapshot({ content, encoding, eol }) {
 
 export function markSaved(doc, { saved, bytes }, { name, path }) {
   Object.assign(doc, { saved, bytes, name, path })
-  if (!doc.languagePinned) doc.language = matchLanguage(name)?.name ?? null
+  // 存成 .txt 这类认不出的后缀时保留当前高亮，避免一保存颜色就消失。
+  if (!doc.languagePinned) doc.language = matchLanguage(name)?.name ?? doc.language
 }
 
 export function toDraft(doc) {

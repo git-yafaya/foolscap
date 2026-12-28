@@ -16,11 +16,10 @@ import { searchPanel } from './search.js'
 
 const highlightStyle = HighlightStyle.define([
   { tag: [tags.keyword, tags.modifier, tags.operatorKeyword], color: 'var(--syntax-keyword)' },
-  { tag: [tags.string, tags.special(tags.string), tags.regexp], color: 'var(--syntax-string)' },
+  { tag: [tags.string, tags.special(tags.string), tags.regexp, tags.monospace], color: 'var(--syntax-string)' },
   { tag: [tags.number, tags.bool, tags.null, tags.atom, tags.escape], color: 'var(--syntax-number)' },
-  { tag: [tags.function(tags.variableName), tags.function(tags.propertyName), tags.labelName], color: 'var(--syntax-function)' },
+  { tag: [tags.function(tags.variableName), tags.propertyName, tags.labelName, tags.attributeName], color: 'var(--syntax-function)' },
   { tag: [tags.typeName, tags.className, tags.namespace, tags.tagName, tags.special(tags.variableName)], color: 'var(--syntax-type)' },
-  { tag: [tags.attributeName, tags.definition(tags.propertyName)], color: 'var(--syntax-function)' },
   { tag: [tags.comment, tags.meta], color: 'var(--syntax-comment)' },
   { tag: tags.heading, color: 'var(--syntax-keyword)', fontWeight: '600' },
   { tag: tags.strong, fontWeight: '600' },

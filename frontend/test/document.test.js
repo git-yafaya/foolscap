@@ -47,6 +47,15 @@ test('草稿往返后保留内容和未保存状态', () => {
   assert.equal(isPristine(restored), false)
 })
 
+test('新文档默认 Markdown，存成 .txt 后保留，存成 .py 后改用 Python', () => {
+  const doc = createBlank('未命名')
+  assert.equal(doc.language, 'Markdown')
+  markSaved(doc, snapshot(doc), { name: '笔记.txt', path: null })
+  assert.equal(doc.language, 'Markdown')
+  markSaved(doc, snapshot(doc), { name: 'a.py', path: null })
+  assert.equal(doc.language, 'Python')
+})
+
 test('可以换编码重新读取', () => {
   const doc = open('中文', 'gbk')
   reopenWithEncoding(doc, 'utf-8')

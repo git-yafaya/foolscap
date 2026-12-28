@@ -61,6 +61,17 @@ function renderTab(doc) {
 
 function placeTabIndicator(animate) {
   if (active) moveIndicator($('tabs').querySelector('.indicator'), active.tab, animate)
+  renderTabFades()
+}
+
+const TAB_FADE = 28
+
+/** 标签放不下时，让还有内容的那一侧渐隐，提示可以滚动。 */
+function renderTabFades() {
+  const tabs = $('tabs')
+  const hiddenRight = tabs.scrollWidth - tabs.clientWidth - tabs.scrollLeft
+  tabs.style.setProperty('--fade-left', `${Math.min(TAB_FADE, tabs.scrollLeft)}px`)
+  tabs.style.setProperty('--fade-right', `${Math.min(TAB_FADE, Math.max(0, hiddenRight))}px`)
 }
 
 function activate(doc, animate = false) {
@@ -382,6 +393,9 @@ window.addEventListener('beforeunload', (event) => {
 for (const button of document.querySelectorAll('[data-icon]')) button.innerHTML = icon(button.dataset.icon)
 $('new').onclick = newDocument
 $('open').onclick = openFiles
+$('tabs').onscroll = renderTabFades
+$('tabs').onwheel = ({ deltaX, deltaY }) => $('tabs').scrollBy({ left: deltaX || deltaY })
+new ResizeObserver(renderTabFades).observe($('tabs'))
 $('menu').onclick = openMainMenu
 $('language').onclick = openLanguageMenu
 $('encoding').onclick = openEncodingMenu

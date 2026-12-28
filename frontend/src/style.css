@@ -11,10 +11,10 @@
   /* 状态色与代码配色全局共用，向墨色混合后自动适配深浅。 */
   --danger: color-mix(in oklab, #c0503f 82%, var(--ink));
   --syntax-keyword: color-mix(in oklab, var(--accent) 88%, var(--ink));
-  --syntax-string: color-mix(in oklab, #a8742a 68%, var(--ink));
-  --syntax-number: color-mix(in oklab, #b65440 72%, var(--ink));
-  --syntax-function: color-mix(in oklab, #3f7298 68%, var(--ink));
-  --syntax-type: color-mix(in oklab, #866a86 68%, var(--ink));
+  --syntax-string: color-mix(in oklab, #b0751f 78%, var(--ink));
+  --syntax-number: color-mix(in oklab, #c4502f 80%, var(--ink));
+  --syntax-function: color-mix(in oklab, #2f78b0 80%, var(--ink));
+  --syntax-type: color-mix(in oklab, #95598c 78%, var(--ink));
   --syntax-comment: color-mix(in oklab, var(--ink) 62%, var(--paper));
 
   --chrome: color-mix(in oklab, var(--paper), var(--ink) 7%);
@@ -68,9 +68,11 @@ button:focus-visible { outline: 1.5px solid color-mix(in oklab, transparent, var
 /* 标题栏与标签页；空白处可拖动窗口（Wails 识别 --wails-draggable） */
 .titlebar { display: flex; flex: none; align-items: center; gap: 4px; height: 42px; padding-left: 6px; background: var(--chrome); --wails-draggable: drag; }
 .titlebar button { --wails-draggable: no-drag; }
+/* 与标签文字对齐：标签贴着底边，图标跟着下移。 */
+.titlebar > .icon-button { margin-top: 6px; }
 .titlebar .spacer { min-width: 24px; }
 
-.tabs { position: relative; display: flex; align-self: stretch; align-items: flex-end; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+.tabs { position: relative; display: flex; align-self: stretch; align-items: flex-end; min-width: 0; overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(to right, transparent, #000 var(--fade-left, 0px), #000 calc(100% - var(--fade-right, 0px)), transparent); }
 .indicator { position: absolute; left: 0; }
 .indicator.sliding { transition: transform var(--ease), width var(--ease); }
 .tabs .indicator { bottom: 0; height: 36px; border-radius: 8px 8px 0 0; background: var(--paper); }
@@ -97,7 +99,7 @@ button:focus-visible { outline: 1.5px solid color-mix(in oklab, transparent, var
 .cm-editor { height: 100%; font-size: var(--font-size); }
 .cm-editor.cm-focused { outline: none; }
 .cm-editor .cm-scroller { font-family: var(--font-text); line-height: 1.65; }
-.cm-editor .cm-content { padding: 12px 0 40vh; caret-color: var(--accent); }
+.cm-editor .cm-content { padding: 12px 0 96px; caret-color: var(--accent); }
 .cm-editor .cm-line { padding: 0 24px 0 20px; }
 .cm-editor .cm-gutters { border: 0; background: var(--paper); color: color-mix(in oklab, var(--paper), var(--ink) 48%); }
 .cm-editor .cm-lineNumbers .cm-gutterElement { min-width: 44px; padding: 0 4px 0 12px; }

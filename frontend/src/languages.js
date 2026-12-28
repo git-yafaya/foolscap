@@ -21,8 +21,19 @@ const batch = StreamLanguage.define({
   languageData: { commentTokens: { line: 'rem ' } },
 })
 
+// 自带的 Markdown 不认任务清单和表格，代码块也不上色，这里换成完整配置。
+const markdown = LanguageDescription.of({
+  name: 'Markdown',
+  extensions: ['md', 'markdown', 'mkd', 'mdx'],
+  async load() {
+    const { markdown, markdownLanguage } = await import('@codemirror/lang-markdown')
+    return markdown({ base: markdownLanguage, codeLanguages: languages })
+  },
+})
+
 export const languages = [
-  ...bundled,
+  ...bundled.filter((language) => language.name !== 'Markdown'),
+  markdown,
   LanguageDescription.of({
     name: 'Batch',
     alias: ['bat', 'cmd'],
@@ -38,7 +49,6 @@ const EXTRA_EXTENSIONS = {
   JSON: ['jsonc', 'json5', 'webmanifest', 'code-workspace'],
   'Properties files': ['conf', 'cfg', 'env', 'editorconfig', 'gitconfig', 'reg', 'inf', 'url', 'desktop'],
   Shell: ['zsh', 'bashrc', 'zshrc', 'profile'],
-  Markdown: ['mdx'],
 }
 
 const extraByExtension = new Map(
