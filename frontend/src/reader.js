@@ -5,6 +5,9 @@ import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
 import { highlightStyle } from './editor.js'
 import { languages } from './languages.js'
+import { el, icon } from './ui.js'
+
+const COPIED_DURATION = 1500
 
 const escapeHtml = (text) =>
   text.replace(/[&<>"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char])
@@ -52,10 +55,32 @@ async function highlightBlock(code) {
   code.replaceChildren(output)
 }
 
+/** 给代码块加复制按钮；copy(text) 成功时返回 true，按钮短暂变成对勾。 */
+function addCopyButton(code, copy) {
+  const button = el('button', { className: 'icon-button copy-button' })
+  const show = (name, label) => {
+    button.innerHTML = icon(name)
+    button.title = label
+    button.setAttribute('aria-label', label)
+  }
+  let timer
+  button.onclick = async () => {
+    if (!(await copy(code.textContent))) return
+    show('check', '已复制')
+    clearTimeout(timer)
+    timer = setTimeout(show, COPIED_DURATION, 'copy', '复制代码')
+  }
+  show('copy', '复制代码')
+  const block = el('div', { className: 'code-block' })
+  code.parentElement.replaceWith(block)
+  block.append(code.parentElement, button)
+}
+
 /** 把 Markdown 显示到容器里。代码块随后各自上色，失败时保留原文。 */
-export function renderMarkdown(container, source) {
+export function renderMarkdown(container, source, copy) {
   container.replaceChildren(DOMPurify.sanitize(toHtml(source), { ...SANITIZE, RETURN_DOM_FRAGMENT: true }))
-  for (const code of container.querySelectorAll('code[data-language]')) {
+  for (const code of container.querySelectorAll('pre > code[data-language]')) {
+    addCopyButton(code, copy)
     highlightBlock(code).catch((error) => console.error(`代码块上色失败：${code.dataset.language}`, error))
   }
 }

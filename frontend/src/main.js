@@ -176,10 +176,19 @@ const renderMode = attempt(async () => {
   // 加载期间可能已换到别的标签页或切回编辑。
   if (doc !== active || !doc.reading) return
   const reader = $('reader')
-  renderMarkdown(reader, doc.content.toString())
+  renderMarkdown(reader, doc.content.toString(), copyCode)
   const { scrollTop, scrollHeight, clientHeight } = editor.view.scrollDOM
   const progress = scrollTop / Math.max(1, scrollHeight - clientHeight)
   reader.scrollTop = doc.readerScroll ?? progress * (reader.scrollHeight - reader.clientHeight)
+})
+
+const copyCode = attempt(async (text) => {
+  try {
+    await platform.copyText(text)
+  } catch (cause) {
+    throw new Error('无法写入剪贴板，请选中代码后按 Ctrl+C 复制。', { cause })
+  }
+  return true
 })
 
 const openReaderLink = attempt(async (event) => {

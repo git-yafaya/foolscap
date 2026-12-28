@@ -9,6 +9,7 @@ const ICONS = {
   maximise: '<rect x="3.75" y="3.75" width="8.5" height="8.5" rx="1"/>',
   up: '<path d="m4 10 4-4 4 4"/>',
   down: '<path d="m4 6 4 4 4-4"/>',
+  copy: '<rect x="5.5" y="5.5" width="7.5" height="7.5" rx="1.2"/><path d="M10.5 5.5V4.2c0-.7-.5-1.2-1.2-1.2H4.2C3.5 3 3 3.5 3 4.2v5.1c0 .7.5 1.2 1.2 1.2h1.3"/>',
   check: '<path d="m3.5 8.5 3 3 6-7"/>',
 }
 

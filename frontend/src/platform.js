@@ -27,6 +27,8 @@ export async function saveFile({ name, path, bytes, saveAs }) {
   return { name, path }
 }
 
+export const copyText = (text) => navigator.clipboard.writeText(text)
+
 /** 用系统默认浏览器或邮件程序打开链接。 */
 export function openLink(url) {
   window.open(url, '_blank', 'noopener')
