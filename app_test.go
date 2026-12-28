@@ -1,0 +1,535 @@
+// 本文件测试桌面端原始字节读写、原子保存冲突检测、草稿持久化、链接与图片安全校验以及命令行参数解析。
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"image/png"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/options"
+)
+
+func TestSaveFilePreservesExactBytesAcrossEncodings(t *testing.T) {
+	dir := t.TempDir()
+	app := NewApp(nil)
+
+	cases := []struct {
+		name  string
+		bytes []byte
+	}{
+		{
+			name: "gbk_crlf.txt",
+			// GBK 编码的“稿纸编辑器\r\n第二行\r\n”原始字节
+			bytes: []byte{0xb8, 0xe5, 0xd6, 0xbd, 0xb1, 0xe0, 0xbc, 0xad, 0xc6, 0xf7, '\r', '\n', 0xb5, 0xda, 0xb6, 0xfe, 0xd0, 0xd0, '\r', '\n'},
+		},
+		{
+			name: "utf16le_bom_crlf.txt",
+			// UTF-16 LE BOM + "A\r\n中\r\n"
+			bytes: []byte{0xff, 0xfe, 'A', 0x00, '\r', 0x00, '\n', 0x00, 0x2d, 0x4e, '\r', 0x00, '\n', 0x00},
+		},
+		{
+			name: "utf16be_bom_cr.txt",
+			// UTF-16 BE BOM + "稿\r纸"
+			bytes: []byte{0xfe, 0xff, 0x7a, 0x3f, 0x00, '\r', 0x7e, 0xb8},
+		},
+		{
+			name:  "empty.txt",
+			bytes: []byte{},
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			target := filepath.Join(dir, tc.name)
+			res, err := app.SaveFile(SaveRequest{
+				Name:  tc.name,
+				Path:  target,
+				Bytes: tc.bytes,
+			})
+			if err != nil {
+				t.Fatalf("SaveFile failed: %v", err)
+			}
+			if res == nil || res.Conflict {
+				t.Fatalf("unexpected SaveResult: %+v", res)
+			}
+			if res.Name != tc.name || res.Path != target || res.ModTime <= 0 {
+				t.Fatalf("unexpected SaveResult metadata: %+v", res)
+			}
+
+			got, err := app.ReadFile(target)
+			if err != nil || got == nil {
+				t.Fatalf("ReadFile failed: payload=%+v err=%v", got, err)
+			}
+			if !bytes.Equal(got.Bytes, tc.bytes) {
+				t.Fatalf("byte mismatch: got %x, want %x", got.Bytes, tc.bytes)
+			}
+			if got.Bytes == nil {
+				t.Fatalf("expected non-nil empty slice so JSON marshals as base64 string")
+			}
+
+			// 验证空文件 JSON 序列化为 "" 而非 null
+			encoded, err := json.Marshal(got)
+			if err != nil {
+				t.Fatalf("json.Marshal failed: %v", err)
+			}
+			if bytes.Contains(encoded, []byte(`"bytes":null`)) {
+				t.Fatalf("expected bytes field to serialize as base64 string, got %s", encoded)
+			}
+
+			// 确认未遗留临时文件
+			entries, err := os.ReadDir(dir)
+			if err != nil {
+				t.Fatalf("ReadDir failed: %v", err)
+			}
+			for _, entry := range entries {
+				if strings.HasPrefix(entry.Name(), ".foolscap-tmp-") {
+					t.Fatalf("leftover temp file found: %s", entry.Name())
+				}
+			}
+		})
+	}
+}
+
+func TestSaveFileDetectsConflictAndSupportsForceOverwrite(t *testing.T) {
+	dir := t.TempDir()
+	app := NewApp(nil)
+	target := filepath.Join(dir, "note.md")
+
+	initialBytes := []byte("初始内容\r\n")
+	firstSave, err := app.SaveFile(SaveRequest{
+		Name:  "note.md",
+		Path:  target,
+		Bytes: initialBytes,
+	})
+	if err != nil {
+		t.Fatalf("initial SaveFile failed: %v", err)
+	}
+
+	// 模拟外部程序修改了磁盘上的文件并推进修改时间
+	externalBytes := []byte("外部程序写入的新内容\r\n")
+	if err := os.WriteFile(target, externalBytes, 0o644); err != nil {
+		t.Fatalf("os.WriteFile failed: %v", err)
+	}
+	newerTime := time.UnixMilli(firstSave.ModTime + 5000)
+	if err := os.Chtimes(target, newerTime, newerTime); err != nil {
+		t.Fatalf("os.Chtimes failed: %v", err)
+	}
+
+	// 未强制保存时应返回 Conflict: true 且不覆盖磁盘上的外部修改
+	editorBytes := []byte("编辑器中的内容\r\n")
+	conflictRes, err := app.SaveFile(SaveRequest{
+		Name:            "note.md",
+		Path:            target,
+		Bytes:           editorBytes,
+		ExpectedModTime: firstSave.ModTime,
+		Force:           false,
+	})
+	if err != nil {
+		t.Fatalf("conflict SaveFile returned unexpected error: %v", err)
+	}
+	if conflictRes == nil || !conflictRes.Conflict {
+		t.Fatalf("expected Conflict=true, got %+v", conflictRes)
+	}
+	if conflictRes.ModTime != newerTime.UnixMilli() {
+		t.Fatalf("expected disk modTime %d, got %d", newerTime.UnixMilli(), conflictRes.ModTime)
+	}
+
+	onDisk, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("os.ReadFile failed: %v", err)
+	}
+	if !bytes.Equal(onDisk, externalBytes) {
+		t.Fatalf("conflict check must not overwrite file: got %q, want %q", onDisk, externalBytes)
+	}
+
+	// 用户确认覆盖后（Force: true）应成功原子写入
+	forcedRes, err := app.SaveFile(SaveRequest{
+		Name:            "note.md",
+		Path:            target,
+		Bytes:           editorBytes,
+		ExpectedModTime: firstSave.ModTime,
+		Force:           true,
+	})
+	if err != nil {
+		t.Fatalf("forced SaveFile failed: %v", err)
+	}
+	if forcedRes == nil || forcedRes.Conflict {
+		t.Fatalf("expected successful forced save, got %+v", forcedRes)
+	}
+	onDiskAfterForce, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("os.ReadFile failed: %v", err)
+	}
+	if !bytes.Equal(onDiskAfterForce, editorBytes) {
+		t.Fatalf("forced save mismatch: got %q, want %q", onDiskAfterForce, editorBytes)
+	}
+}
+
+func TestReadFileMissingAndSizeLimitAndDirectorySkip(t *testing.T) {
+	dir := t.TempDir()
+	app := NewApp(nil)
+
+	// 不存在的文件返回 nil, nil
+	missing, err := app.ReadFile(filepath.Join(dir, "missing.txt"))
+	if err != nil || missing != nil {
+		t.Fatalf("expected (nil, nil) for missing file, got (%+v, %v)", missing, err)
+	}
+
+	// ReadFiles 自动跳过文件夹并正常读取文件
+	subDir := filepath.Join(dir, "subfolder")
+	if err := os.Mkdir(subDir, 0o755); err != nil {
+		t.Fatalf("os.Mkdir failed: %v", err)
+	}
+	validFile := filepath.Join(dir, "中文 文件.txt")
+	if err := os.WriteFile(validFile, []byte("hello"), 0o644); err != nil {
+		t.Fatalf("os.WriteFile failed: %v", err)
+	}
+	files, err := app.ReadFiles([]string{subDir, validFile})
+	if err != nil {
+		t.Fatalf("ReadFiles failed: %v", err)
+	}
+	if len(files) != 1 || files[0].Name != "中文 文件.txt" {
+		t.Fatalf("expected 1 file skipping directory, got %+v", files)
+	}
+
+	// 超过 100 MB 的稀疏文件应被拒绝
+	oversized := filepath.Join(dir, "huge.log")
+	f, err := os.Create(oversized)
+	if err != nil {
+		t.Fatalf("os.Create failed: %v", err)
+	}
+	if err := f.Truncate(maxFileBytes + 1); err != nil {
+		_ = f.Close()
+		t.Fatalf("Truncate failed: %v", err)
+	}
+	_ = f.Close()
+
+	_, err = app.ReadFile(oversized)
+	if err == nil || err.Error() != errFileTooLarge {
+		t.Fatalf("expected exact 100 MB error %q, got %v", errFileTooLarge, err)
+	}
+}
+
+func TestLoadAndStoreAtomicPersistenceAndKeyValidation(t *testing.T) {
+	app := NewApp(nil)
+	app.dataDir = filepath.Join(t.TempDir(), "Foolscap")
+
+	// 未写入时读取应返回空字符串且不报错
+	empty, err := app.Load("drafts")
+	if err != nil || empty != "" {
+		t.Fatalf("expected empty string on missing key, got (%q, %v)", empty, err)
+	}
+
+	// 写入后再覆盖写入，确保原子替换正常且不残留临时文件
+	firstJSON := `{"version":1,"docs":[{"name":"未命名"}]}`
+	if err := app.Store("drafts", firstJSON); err != nil {
+		t.Fatalf("first Store failed: %v", err)
+	}
+	secondJSON := `{"version":1,"docs":[{"name":"稿纸.md","dirty":true}]}`
+	if err := app.Store("drafts", secondJSON); err != nil {
+		t.Fatalf("second Store failed: %v", err)
+	}
+
+	loaded, err := app.Load("drafts")
+	if err != nil || loaded != secondJSON {
+		t.Fatalf("Load mismatch: got (%q, %v), want %q", loaded, err, secondJSON)
+	}
+
+	entries, err := os.ReadDir(app.dataDir)
+	if err != nil {
+		t.Fatalf("ReadDir failed: %v", err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "drafts.json" {
+		t.Fatalf("expected only drafts.json in dataDir, got %+v", entries)
+	}
+
+	// 拒绝任何越界或非法键名
+	invalidKeys := []string{"", "../secret", `..\secret`, "a/b", `a\b`, "drafts.json", "foo bar", "中文"}
+	for _, key := range invalidKeys {
+		if _, err := app.Load(key); err == nil {
+			t.Fatalf("expected Load(%q) to fail", key)
+		}
+		if err := app.Store(key, "{}"); err == nil {
+			t.Fatalf("expected Store(%q) to fail", key)
+		}
+	}
+}
+
+func TestOpenLinkSchemeWhitelist(t *testing.T) {
+	app := NewApp(nil)
+	var opened []string
+	app.openBrowser = func(_ context.Context, target string) {
+		opened = append(opened, target)
+	}
+
+	allowed := []string{
+		"https://github.com/git-yafaya/foolscap",
+		"HTTP://example.com/docs?page=1#top",
+		"mailto:support@example.com?subject=Hi",
+		"MAILTO:test@example.org",
+	}
+	for _, u := range allowed {
+		if err := app.OpenLink(u); err != nil {
+			t.Fatalf("expected OpenLink(%q) to succeed, got %v", u, err)
+		}
+	}
+	if len(opened) != len(allowed) {
+		t.Fatalf("expected %d opened URLs, got %d", len(allowed), len(opened))
+	}
+
+	rejected := []string{
+		"",
+		"javascript:alert(1)",
+		"JAVASCRIPT:alert(document.cookie)",
+		"file:///C:/Windows/win.ini",
+		"C:\\Windows\\System32\\calc.exe",
+		"cmd://run",
+		"ms-settings:display",
+		"data:text/html,<script>alert(1)</script>",
+		"//evil.example.com/payload",
+		"http://",
+		"mailto:",
+	}
+	for _, u := range rejected {
+		if err := app.OpenLink(u); err == nil {
+			t.Fatalf("expected OpenLink(%q) to be rejected", u)
+		}
+	}
+	if len(opened) != len(allowed) {
+		t.Fatalf("rejected URLs must never invoke browser opener")
+	}
+}
+
+func TestReadLocalImageValidatesFormatAndBlocksNonImages(t *testing.T) {
+	dir := t.TempDir()
+	imgDir := filepath.Join(dir, "assets")
+	if err := os.MkdirAll(imgDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+	docPath := filepath.Join(dir, "README.md")
+	if err := os.WriteFile(docPath, []byte("# 标题\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile doc failed: %v", err)
+	}
+
+	// 1x1 合法 PNG 原始字节
+	pngBytes, err := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+	if err != nil {
+		t.Fatalf("DecodeString failed: %v", err)
+	}
+	pngPath := filepath.Join(imgDir, "示例 图.png")
+	if err := os.WriteFile(pngPath, pngBytes, 0o644); err != nil {
+		t.Fatalf("WriteFile png failed: %v", err)
+	}
+
+	svgContent := []byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10"><rect width="10" height="10"/></svg>`)
+	if err := os.WriteFile(filepath.Join(imgDir, "icon.svg"), svgContent, 0o644); err != nil {
+		t.Fatalf("WriteFile svg failed: %v", err)
+	}
+
+	// 伪造后缀：内容是纯文本但扩展名改为 .png 和 .svg
+	if err := os.WriteFile(filepath.Join(imgDir, "fake.png"), []byte("not a png file at all"), 0o644); err != nil {
+		t.Fatalf("WriteFile fake.png failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(imgDir, "fake.svg"), []byte("<html><body>not svg</body></html>"), 0o644); err != nil {
+		t.Fatalf("WriteFile fake.svg failed: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(imgDir, "secret.txt"), []byte("secret"), 0o644); err != nil {
+		t.Fatalf("WriteFile secret.txt failed: %v", err)
+	}
+
+	app := NewApp(nil)
+
+	// 支持 URL 编码的中文与空格文件名，以及 ?query 与 #hash
+	gotPNG, err := app.ReadLocalImage(docPath, "assets/%E7%A4%BA%E4%BE%8B%20%E5%9B%BE.png?raw=1#pic")
+	if err != nil {
+		t.Fatalf("ReadLocalImage PNG failed: %v", err)
+	}
+	if !strings.HasPrefix(gotPNG, "data:image/png;base64,") {
+		t.Fatalf("unexpected PNG data URL prefix: %s", gotPNG)
+	}
+
+	gotSVG, err := app.ReadLocalImage(docPath, "./assets/icon.svg")
+	if err != nil {
+		t.Fatalf("ReadLocalImage SVG failed: %v", err)
+	}
+	if !strings.HasPrefix(gotSVG, "data:image/svg+xml;base64,") {
+		t.Fatalf("unexpected SVG data URL prefix: %s", gotSVG)
+	}
+
+	// 各类非法请求必须全部拒绝
+	badInputs := [][2]string{
+		{"", "assets/icon.svg"},
+		{"relative/README.md", "assets/icon.svg"},
+		{docPath, ""},
+		{docPath, "https://example.com/a.png"},
+		{docPath, "file:///C:/a.png"},
+		{docPath, "//server/share/a.png"},
+		{docPath, `\\server\share\a.png`},
+		{docPath, "/assets/icon.svg"},
+		{docPath, pngPath},
+		{docPath, "assets/secret.txt"},
+		{docPath, "assets/fake.png"},
+		{docPath, "assets/fake.svg"},
+		{docPath, "assets"},
+	}
+	for _, pair := range badInputs {
+		if dataURL, err := app.ReadLocalImage(pair[0], pair[1]); err == nil {
+			t.Fatalf("expected ReadLocalImage(%q, %q) to fail, got %q", pair[0], pair[1], dataURL)
+		}
+	}
+}
+
+func TestResolveCLIPathsAndConsumeStartupFiles(t *testing.T) {
+	dir := t.TempDir()
+	chineseSpaceFile := filepath.Join(dir, "我的 稿纸.md")
+	content := []byte("# 你好，稿纸\n")
+	if err := os.WriteFile(chineseSpaceFile, content, 0o644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	args := []string{
+		"--flag-ignored",
+		"-v",
+		"我的 稿纸.md",
+		chineseSpaceFile, // 重复路径应自动去重
+		"",
+	}
+	resolved := resolveCLIPaths(args, dir)
+	if len(resolved) != 1 || resolved[0] != chineseSpaceFile {
+		t.Fatalf("unexpected resolved CLI paths: %+v, want [%s]", resolved, chineseSpaceFile)
+	}
+
+	app := NewApp(resolved)
+	payloads, err := app.ConsumeStartupFiles()
+	if err != nil {
+		t.Fatalf("ConsumeStartupFiles failed: %v", err)
+	}
+	if len(payloads) != 1 || payloads[0].Path != chineseSpaceFile || !bytes.Equal(payloads[0].Bytes, content) {
+		t.Fatalf("unexpected startup payloads: %+v", payloads)
+	}
+
+	// 第二次消费应返回空切片，且前端已标记为就绪
+	second, err := app.ConsumeStartupFiles()
+	if err != nil || second == nil || len(second) != 0 {
+		t.Fatalf("expected empty non-nil slice on second ConsumeStartupFiles, got (%+v, %v)", second, err)
+	}
+}
+
+func TestBeforeCloseConfirmCloseAndSecondInstanceQueue(t *testing.T) {
+	dir := t.TempDir()
+	firstFile := filepath.Join(dir, "a.txt")
+	secondFile := filepath.Join(dir, "b 空格.txt")
+	if err := os.WriteFile(firstFile, []byte("A"), 0o644); err != nil {
+		t.Fatalf("WriteFile a failed: %v", err)
+	}
+	if err := os.WriteFile(secondFile, []byte("B"), 0o644); err != nil {
+		t.Fatalf("WriteFile b failed: %v", err)
+	}
+
+	app := NewApp([]string{firstFile})
+
+	// 前端就绪前允许直接关闭，且第二个实例传入的路径并入启动队列
+	if app.beforeClose(nil) {
+		t.Fatalf("expected beforeClose=false before frontend is ready")
+	}
+	app.onSecondInstanceLaunch(options.SecondInstanceData{
+		Args:             []string{"--flag", "b 空格.txt", "a.txt"},
+		WorkingDirectory: dir,
+	})
+
+	startup, err := app.ConsumeStartupFiles()
+	if err != nil {
+		t.Fatalf("ConsumeStartupFiles failed: %v", err)
+	}
+	if len(startup) != 2 || startup[0].Path != firstFile || startup[1].Path != secondFile {
+		t.Fatalf("unexpected merged startup files: %+v", startup)
+	}
+
+	// 前端就绪后拦截关闭，直到 ConfirmClose 放行
+	if !app.beforeClose(nil) {
+		t.Fatalf("expected beforeClose=true when frontendReady and !allowClose")
+	}
+	app.ConfirmClose()
+	if app.beforeClose(nil) {
+		t.Fatalf("expected beforeClose=false after ConfirmClose")
+	}
+}
+
+func TestReadLocalImageSupportsAVIFAndBuildAssetsExist(t *testing.T) {
+	dir := t.TempDir()
+	docPath := filepath.Join(dir, "note.md")
+	if err := os.WriteFile(docPath, []byte("# doc"), 0o644); err != nil {
+		t.Fatalf("WriteFile failed: %v", err)
+	}
+
+	// 最小合法 AVIF ftyp 头（0x00000018 + "ftypavif" + minor version + compatible brands）
+	avifBytes := []byte{
+		0x00, 0x00, 0x00, 0x18,
+		'f', 't', 'y', 'p',
+		'a', 'v', 'i', 'f',
+		0x00, 0x00, 0x00, 0x00,
+		'a', 'v', 'i', 'f',
+		'm', 'i', 'f', '1',
+	}
+	if err := os.WriteFile(filepath.Join(dir, "sample.avif"), avifBytes, 0o644); err != nil {
+		t.Fatalf("WriteFile avif failed: %v", err)
+	}
+
+	app := NewApp(nil)
+	// 默认未绑定窗口上下文时调用合法 OpenLink 不应 panic
+	if err := app.OpenLink("https://example.com"); err != nil {
+		t.Fatalf("OpenLink without ctx failed: %v", err)
+	}
+
+	dataURL, err := app.ReadLocalImage(docPath, "sample.avif")
+	if err != nil || !strings.HasPrefix(dataURL, "data:image/avif;base64,") {
+		t.Fatalf("ReadLocalImage AVIF failed: url=%q err=%v", dataURL, err)
+	}
+
+	// 校验图标尺寸为 1024x1024 且打包配置齐全
+	iconFile, err := os.Open("build/appicon.png")
+	if err != nil {
+		t.Fatalf("missing build/appicon.png: %v", err)
+	}
+	defer iconFile.Close()
+	cfg, err := png.DecodeConfig(iconFile)
+	if err != nil {
+		t.Fatalf("invalid build/appicon.png: %v", err)
+	}
+	if cfg.Width != 1024 || cfg.Height != 1024 {
+		t.Fatalf("expected 1024x1024 appicon.png, got %dx%d", cfg.Width, cfg.Height)
+	}
+
+	for _, required := range []string{
+		"wails.json",
+		"build/windows/icon.ico",
+		"build/windows/info.json",
+		"build/windows/wails.exe.manifest",
+		"build/windows/installer/project.nsi",
+	} {
+		if _, err := os.Stat(required); err != nil {
+			t.Fatalf("required packaging file %s missing: %v", required, err)
+		}
+	}
+
+	// 验证安装包使用 SHELL_CONTEXT 注册“打开方式”，避免管理员 UAC 提权时写入错误用户分支
+	nsiBytes, err := os.ReadFile("build/windows/installer/project.nsi")
+	if err != nil {
+		t.Fatalf("read project.nsi failed: %v", err)
+	}
+	nsiText := string(nsiBytes)
+	if strings.Contains(nsiText, "WriteRegStr HKCU") || strings.Contains(nsiText, "DeleteRegKey HKCU") {
+		t.Fatalf("project.nsi should use SHELL_CONTEXT instead of hardcoded HKCU")
+	}
+	if !strings.Contains(nsiText, "WriteRegStr SHELL_CONTEXT") || !strings.Contains(nsiText, "DeleteRegKey SHELL_CONTEXT") {
+		t.Fatalf("project.nsi must register and unregister OpenWith keys via SHELL_CONTEXT")
+	}
+}
+

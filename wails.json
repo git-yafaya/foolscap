@@ -1,0 +1,16 @@
+{
+  "$schema": "https://wails.io/schemas/config.v2.json",
+  "name": "foolscap",
+  "outputfilename": "foolscap",
+  "frontend:install": "npm install",
+  "frontend:build": "npm run build",
+  "frontend:dev:watcher": "npm run dev",
+  "frontend:dev:serverUrl": "auto",
+  "info": {
+    "companyName": "Foolscap",
+    "productName": "稿纸",
+    "productVersion": "0.1.0",
+    "copyright": "Copyright © Foolscap Contributors",
+    "comments": "面向 Windows 的简洁文本编辑器"
+  }
+}

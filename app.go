@@ -1,0 +1,659 @@
+// 本文件实现前端与桌面系统交互的全部绑定方法，仅读写原始字节，不参与文本编码转换。
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/xml"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+
+	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+)
+
+const (
+	appDataDirName    = "Foolscap"
+	maxFileBytes      = 100 * 1024 * 1024
+	maxImageBytes     = 20 * 1024 * 1024
+	eventBeforeClose  = "foolscap:before-close"
+	eventOpenPaths    = "foolscap:open-paths"
+	errFileTooLarge   = "文件超过 100 MB，暂不支持打开。"
+	errInvalidKey     = "无效的数据键名。"
+	errInvalidLinkURL = "仅支持打开 http、https 或 mailto 链接。"
+	errInvalidImage   = "无法加载本地图片。"
+)
+
+var (
+	validStoreKeyPattern = regexp.MustCompile(`^[a-zA-Z0-9_-]+$`)
+	urlSchemePrefix      = regexp.MustCompile(`^[a-zA-Z][a-zA-Z0-9+.-]*:`)
+	allowedImageExts     = map[string]bool{
+		".png":  true,
+		".jpg":  true,
+		".jpeg": true,
+		".gif":  true,
+		".webp": true,
+		".svg":  true,
+		".bmp":  true,
+		".ico":  true,
+		".avif": true,
+	}
+)
+
+// FilePayload 表示从磁盘读取的单个文件原始字节与元数据。
+type FilePayload struct {
+	Name    string `json:"name"`
+	Path    string `json:"path"`
+	Bytes   []byte `json:"bytes"`
+	ModTime int64  `json:"modTime"`
+}
+
+// SaveRequest 表示前端发起的文件保存请求。
+type SaveRequest struct {
+	Name            string `json:"name"`
+	Path            string `json:"path"`
+	Bytes           []byte `json:"bytes"`
+	SaveAs          bool   `json:"saveAs"`
+	ExpectedModTime int64  `json:"expectedModTime"`
+	Force           bool   `json:"force"`
+}
+
+// SaveResult 表示文件保存结果或外部修改冲突信息。
+type SaveResult struct {
+	Name     string `json:"name"`
+	Path     string `json:"path"`
+	ModTime  int64  `json:"modTime"`
+	Conflict bool   `json:"conflict"`
+}
+
+// App 持有窗口上下文、启动参数队列与应用数据访问锁。
+type App struct {
+	mu            sync.Mutex
+	storeMu       sync.Mutex
+	ctx           context.Context
+	startupPaths  []string
+	frontendReady bool
+	allowClose    bool
+	dataDir       string
+	openBrowser   func(ctx context.Context, url string)
+}
+
+// NewApp 创建 App 实例并登记启动时的命令行文件路径。
+func NewApp(startupPaths []string) *App {
+	copied := make([]string, len(startupPaths))
+	copy(copied, startupPaths)
+	return &App{
+		startupPaths: copied,
+	}
+}
+
+// startup 在窗口初始化完成时记录上下文。
+func (a *App) startup(ctx context.Context) {
+	a.mu.Lock()
+	a.ctx = ctx
+	a.mu.Unlock()
+}
+
+// beforeClose 在前端就绪后拦截直接关闭，通知前端先刷写草稿再调用 ConfirmClose。
+func (a *App) beforeClose(ctx context.Context) (prevent bool) {
+	a.mu.Lock()
+	shouldIntercept := !a.allowClose && a.frontendReady
+	a.mu.Unlock()
+
+	if !shouldIntercept {
+		return false
+	}
+	if ctx != nil {
+		runtime.EventsEmit(ctx, eventBeforeClose)
+	}
+	return true
+}
+
+// onSecondInstanceLaunch 唤醒现有窗口，并将第二个实例携带的文件路径交给前端。
+func (a *App) onSecondInstanceLaunch(data options.SecondInstanceData) {
+	paths := resolveCLIPaths(data.Args, data.WorkingDirectory)
+
+	a.mu.Lock()
+	ctx := a.ctx
+	ready := a.frontendReady
+	if !ready && len(paths) > 0 {
+		a.startupPaths = appendUniquePaths(a.startupPaths, paths)
+	}
+	a.mu.Unlock()
+
+	if ctx == nil {
+		return
+	}
+	if runtime.WindowIsMinimised(ctx) {
+		runtime.WindowUnminimise(ctx)
+	}
+	runtime.WindowShow(ctx)
+	if ready && len(paths) > 0 {
+		runtime.EventsEmit(ctx, eventOpenPaths, paths)
+	}
+}
+
+// OpenFiles 弹出系统多选打开框并读取所选文件的原始字节；取消时返回空切片。
+func (a *App) OpenFiles() ([]FilePayload, error) {
+	ctx := a.currentContext()
+	if ctx == nil {
+		return nil, errors.New("窗口尚未就绪。")
+	}
+
+	paths, err := runtime.OpenMultipleFilesDialog(ctx, runtime.OpenDialogOptions{
+		Title: "打开文件",
+	})
+	if err != nil {
+		return nil, errors.New("无法打开文件选择框。")
+	}
+	if len(paths) == 0 {
+		return []FilePayload{}, nil
+	}
+	return a.ReadFiles(paths)
+}
+
+// ReadFile 按路径读取单个文件；文件已不存在时返回 nil, nil。
+func (a *App) ReadFile(path string) (*FilePayload, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, errors.New("文件路径不能为空。")
+	}
+	cleanPath := filepath.Clean(path)
+	info, err := os.Stat(cleanPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("无法读取“%s”，请检查文件权限。", filepath.Base(cleanPath))
+	}
+	if info.IsDir() {
+		return nil, fmt.Errorf("“%s”是文件夹，无法打开。", filepath.Base(cleanPath))
+	}
+	return readFileWithInfo(cleanPath, info)
+}
+
+// ReadFiles 批量读取多个路径的原始字节，自动跳过文件夹。
+func (a *App) ReadFiles(paths []string) ([]FilePayload, error) {
+	results := make([]FilePayload, 0, len(paths))
+	for _, rawPath := range paths {
+		if strings.TrimSpace(rawPath) == "" {
+			continue
+		}
+		cleanPath := filepath.Clean(rawPath)
+		info, err := os.Stat(cleanPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil, fmt.Errorf("找不到“%s”，文件可能已被移动或删除。", filepath.Base(cleanPath))
+			}
+			return nil, fmt.Errorf("无法读取“%s”，请检查文件权限。", filepath.Base(cleanPath))
+		}
+		if info.IsDir() {
+			continue
+		}
+		payload, err := readFileWithInfo(cleanPath, info)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, *payload)
+	}
+	return results, nil
+}
+
+// SaveFile 原子写入原始字节到目标路径；在外部修改冲突时返回 Conflict: true 且不覆盖原文件。
+func (a *App) SaveFile(req SaveRequest) (*SaveResult, error) {
+	targetPath := strings.TrimSpace(req.Path)
+	chosenByDialog := false
+
+	if targetPath == "" || req.SaveAs {
+		ctx := a.currentContext()
+		if ctx == nil {
+			return nil, errors.New("窗口尚未就绪。")
+		}
+		defaultDir := ""
+		defaultName := req.Name
+		if targetPath != "" {
+			defaultDir = filepath.Dir(targetPath)
+			if defaultName == "" {
+				defaultName = filepath.Base(targetPath)
+			}
+		}
+		selected, err := runtime.SaveFileDialog(ctx, runtime.SaveDialogOptions{
+			Title:            "保存文件",
+			DefaultDirectory: defaultDir,
+			DefaultFilename:  defaultName,
+		})
+		if err != nil {
+			return nil, errors.New("无法打开保存对话框。")
+		}
+		if selected == "" {
+			return nil, nil
+		}
+		targetPath = selected
+		chosenByDialog = true
+	}
+
+	cleanTarget := filepath.Clean(targetPath)
+	if !chosenByDialog {
+		stat, err := os.Stat(cleanTarget)
+		if err == nil {
+			if stat.IsDir() {
+				return nil, fmt.Errorf("“%s”是文件夹，无法覆盖保存。", filepath.Base(cleanTarget))
+			}
+			if !req.Force && req.ExpectedModTime > 0 && stat.ModTime().UnixMilli() != req.ExpectedModTime {
+				return &SaveResult{
+					Name:     filepath.Base(cleanTarget),
+					Path:     cleanTarget,
+					ModTime:  stat.ModTime().UnixMilli(),
+					Conflict: true,
+				}, nil
+			}
+		} else if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("无法检查“%s”的状态。", filepath.Base(cleanTarget))
+		}
+	}
+
+	finalStat, err := writeFileAtomic(cleanTarget, req.Bytes)
+	if err != nil {
+		if os.IsPermission(err) {
+			return nil, fmt.Errorf("没有权限写入“%s”，文件可能为只读或正在被占用。", filepath.Base(cleanTarget))
+		}
+		return nil, fmt.Errorf("无法保存“%s”，原文件未受影响。", filepath.Base(cleanTarget))
+	}
+
+	return &SaveResult{
+		Name:     filepath.Base(cleanTarget),
+		Path:     cleanTarget,
+		ModTime:  finalStat.ModTime().UnixMilli(),
+		Conflict: false,
+	}, nil
+}
+
+// Load 读取 %AppData%\Foolscap 下对应的 JSON 字符串；不存在时返回空字符串。
+func (a *App) Load(key string) (string, error) {
+	filePath, err := a.resolveStorePath(key)
+	if err != nil {
+		return "", err
+	}
+
+	a.storeMu.Lock()
+	defer a.storeMu.Unlock()
+
+	data, err := os.ReadFile(filePath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", errors.New("无法读取应用数据。")
+	}
+	return string(data), nil
+}
+
+// Store 将 JSON 字符串原子写入 %AppData%\Foolscap，避免进程异常终止损坏草稿。
+func (a *App) Store(key string, rawJSON string) error {
+	filePath, err := a.resolveStorePath(key)
+	if err != nil {
+		return err
+	}
+
+	a.storeMu.Lock()
+	defer a.storeMu.Unlock()
+
+	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
+		return errors.New("无法创建应用数据目录。")
+	}
+	if _, err := writeFileAtomic(filePath, []byte(rawJSON)); err != nil {
+		return errors.New("无法保存应用数据，磁盘空间可能不足。")
+	}
+	return nil
+}
+
+// OpenLink 校验协议白名单后调用系统默认浏览器或邮件客户端打开链接。
+func (a *App) OpenLink(rawURL string) error {
+	validURL, err := validateExternalURL(rawURL)
+	if err != nil {
+		return err
+	}
+
+	ctx := a.currentContext()
+	if a.openBrowser != nil {
+		a.openBrowser(ctx, validURL)
+	} else if ctx != nil {
+		runtime.BrowserOpenURL(ctx, validURL)
+	}
+	return nil
+}
+
+// ReadLocalImage 按 Markdown 文档所在目录解析相对图片路径，校验扩展名与文件头后返回 Data URL。
+func (a *App) ReadLocalImage(docPath string, relSrc string) (string, error) {
+	trimmedDoc := strings.TrimSpace(docPath)
+	trimmedSrc := strings.TrimSpace(relSrc)
+	if trimmedDoc == "" || trimmedSrc == "" || !filepath.IsAbs(trimmedDoc) {
+		return "", errors.New(errInvalidImage)
+	}
+
+	targetPath, ext, err := resolveRelativeImagePath(trimmedDoc, trimmedSrc)
+	if err != nil {
+		return "", err
+	}
+
+	info, err := os.Stat(targetPath)
+	if err != nil || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxImageBytes {
+		return "", errors.New(errInvalidImage)
+	}
+
+	data, err := os.ReadFile(targetPath)
+	if err != nil || len(data) == 0 || len(data) > maxImageBytes {
+		return "", errors.New(errInvalidImage)
+	}
+
+	mimeType, err := detectVerifiedImageMIME(ext, data)
+	if err != nil {
+		return "", err
+	}
+
+	return "data:" + mimeType + ";base64," + base64.StdEncoding.EncodeToString(data), nil
+}
+
+// ConsumeStartupFiles 标记前端已就绪，并一次性读取启动队列中的命令行文件。
+func (a *App) ConsumeStartupFiles() ([]FilePayload, error) {
+	a.mu.Lock()
+	a.frontendReady = true
+	paths := a.startupPaths
+	a.startupPaths = nil
+	a.mu.Unlock()
+
+	if len(paths) == 0 {
+		return []FilePayload{}, nil
+	}
+	return a.ReadFiles(paths)
+}
+
+// ConfirmClose 在前端刷写草稿完毕后放行窗口关闭并退出应用。
+func (a *App) ConfirmClose() {
+	a.mu.Lock()
+	a.allowClose = true
+	ctx := a.ctx
+	a.mu.Unlock()
+
+	if ctx != nil {
+		runtime.Quit(ctx)
+	}
+}
+
+func (a *App) currentContext() context.Context {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.ctx
+}
+
+func (a *App) resolveStorePath(key string) (string, error) {
+	if !validStoreKeyPattern.MatchString(key) {
+		return "", errors.New(errInvalidKey)
+	}
+	baseDir := a.dataDir
+	if baseDir == "" {
+		cfgDir, err := os.UserConfigDir()
+		if err != nil {
+			return "", errors.New("无法定位用户配置目录。")
+		}
+		baseDir = filepath.Join(cfgDir, appDataDirName)
+	}
+	return filepath.Join(baseDir, key+".json"), nil
+}
+
+// readFileWithInfo 读取受大小上限保护的原始字节，并确保空文件返回非 nil 字节切片。
+func readFileWithInfo(cleanPath string, info os.FileInfo) (*FilePayload, error) {
+	if info.Size() > maxFileBytes {
+		return nil, errors.New(errFileTooLarge)
+	}
+
+	f, err := os.Open(cleanPath)
+	if err != nil {
+		return nil, fmt.Errorf("无法读取“%s”，请检查文件权限。", filepath.Base(cleanPath))
+	}
+	defer f.Close()
+
+	// 多读 1 字节，防止 Stat 后文件增长超过 100 MB。
+	data, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("无法读取“%s”。", filepath.Base(cleanPath))
+	}
+	if int64(len(data)) > maxFileBytes {
+		return nil, errors.New(errFileTooLarge)
+	}
+	if data == nil {
+		data = []byte{}
+	}
+
+	return &FilePayload{
+		Name:    info.Name(),
+		Path:    cleanPath,
+		Bytes:   data,
+		ModTime: info.ModTime().UnixMilli(),
+	}, nil
+}
+
+// writeFileAtomic 先写入同目录临时文件并落盘，再原子替换目标文件。
+func writeFileAtomic(targetPath string, data []byte) (os.FileInfo, error) {
+	perm := os.FileMode(0o666)
+	if existing, err := os.Stat(targetPath); err == nil {
+		if existing.IsDir() {
+			return nil, fmt.Errorf("target %s is a directory", targetPath)
+		}
+		perm = existing.Mode().Perm()
+	} else if !os.IsNotExist(err) {
+		return nil, err
+	}
+
+	dir := filepath.Dir(targetPath)
+	tmpFile, err := os.CreateTemp(dir, ".foolscap-tmp-*")
+	if err != nil {
+		return nil, err
+	}
+	tmpPath := tmpFile.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if len(data) > 0 {
+		if _, err := tmpFile.Write(data); err != nil {
+			return nil, err
+		}
+	}
+	if err := tmpFile.Sync(); err != nil {
+		return nil, err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return nil, err
+	}
+	_ = os.Chmod(tmpPath, perm)
+
+	if err := replaceFileAtomic(tmpPath, targetPath); err != nil {
+		return nil, err
+	}
+	committed = true
+
+	return os.Stat(targetPath)
+}
+
+// validateExternalURL 只允许 http、https 和 mailto 协议。
+func validateExternalURL(rawURL string) (string, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return "", errors.New(errInvalidLinkURL)
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", errors.New(errInvalidLinkURL)
+	}
+
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https":
+		if parsed.Host == "" {
+			return "", errors.New(errInvalidLinkURL)
+		}
+		return trimmed, nil
+	case "mailto":
+		if parsed.Opaque == "" && parsed.Path == "" && parsed.RawQuery == "" {
+			return "", errors.New(errInvalidLinkURL)
+		}
+		return trimmed, nil
+	default:
+		return "", errors.New(errInvalidLinkURL)
+	}
+}
+
+// resolveRelativeImagePath 过滤协议、网络共享和绝对路径，将相对引用解析到文档所在目录。
+func resolveRelativeImagePath(docPath string, relSrc string) (string, string, error) {
+	if isNonRelativeReference(relSrc) {
+		return "", "", errors.New(errInvalidImage)
+	}
+
+	cleanSrc, _, _ := strings.Cut(relSrc, "#")
+	cleanSrc, _, _ = strings.Cut(cleanSrc, "?")
+	unescaped, err := url.PathUnescape(cleanSrc)
+	if err != nil {
+		return "", "", errors.New(errInvalidImage)
+	}
+	unescaped = strings.TrimSpace(unescaped)
+	if unescaped == "" || strings.ContainsRune(unescaped, 0) || isNonRelativeReference(unescaped) {
+		return "", "", errors.New(errInvalidImage)
+	}
+
+	osRel := filepath.FromSlash(unescaped)
+	if filepath.IsAbs(osRel) || filepath.VolumeName(osRel) != "" {
+		return "", "", errors.New(errInvalidImage)
+	}
+
+	targetPath := filepath.Join(filepath.Dir(docPath), osRel)
+	ext := strings.ToLower(filepath.Ext(targetPath))
+	if !allowedImageExts[ext] {
+		return "", "", errors.New(errInvalidImage)
+	}
+	return targetPath, ext, nil
+}
+
+func isNonRelativeReference(ref string) bool {
+	if strings.HasPrefix(ref, "/") || strings.HasPrefix(ref, `\`) {
+		return true
+	}
+	if urlSchemePrefix.MatchString(ref) {
+		return true
+	}
+	return filepath.VolumeName(ref) != ""
+}
+
+// detectVerifiedImageMIME 结合文件头魔数验证真实图片格式，防止非图片文件伪装成图片后缀被读取。
+func detectVerifiedImageMIME(ext string, data []byte) (string, error) {
+	if ext == ".svg" {
+		if !isValidSVG(data) {
+			return "", errors.New(errInvalidImage)
+		}
+		return "image/svg+xml", nil
+	}
+
+	if ext == ".avif" && isValidAVIF(data) {
+		return "image/avif", nil
+	}
+
+	detected := http.DetectContentType(data)
+	mediaType, _, _ := strings.Cut(detected, ";")
+	mediaType = strings.TrimSpace(strings.ToLower(mediaType))
+	if !strings.HasPrefix(mediaType, "image/") {
+		return "", errors.New(errInvalidImage)
+	}
+	return mediaType, nil
+}
+
+func isValidSVG(data []byte) bool {
+	trimmed := bytes.TrimPrefix(data, []byte("\xef\xbb\xbf"))
+	decoder := xml.NewDecoder(bytes.NewReader(trimmed))
+	for {
+		tok, err := decoder.Token()
+		if err != nil {
+			return false
+		}
+		if start, ok := tok.(xml.StartElement); ok {
+			return strings.EqualFold(start.Name.Local, "svg")
+		}
+	}
+}
+
+func isValidAVIF(data []byte) bool {
+	if len(data) < 12 || string(data[4:8]) != "ftyp" {
+		return false
+	}
+	majorBrand := string(data[8:12])
+	if majorBrand == "avif" || majorBrand == "avis" {
+		return true
+	}
+	// 部分编码器将 major brand 设为 mif1，并在 compatible brands 中声明 avif。
+	boxSize := int(uint32(data[0])<<24 | uint32(data[1])<<16 | uint32(data[2])<<8 | uint32(data[3]))
+	if boxSize < 16 || boxSize > len(data) {
+		boxSize = min(len(data), 64)
+	}
+	for offset := 16; offset+4 <= boxSize; offset += 4 {
+		brand := string(data[offset : offset+4])
+		if brand == "avif" || brand == "avis" {
+			return true
+		}
+	}
+	return false
+}
+
+// resolveCLIPaths 将命令行参数过滤掉选项开关后解析为去重的绝对路径。
+func resolveCLIPaths(args []string, workingDir string) []string {
+	if len(args) == 0 {
+		return nil
+	}
+	baseDir := strings.TrimSpace(workingDir)
+	if baseDir == "" {
+		baseDir, _ = os.Getwd()
+	}
+
+	resolved := make([]string, 0, len(args))
+	for _, arg := range args {
+		if arg == "" || strings.HasPrefix(arg, "-") {
+			continue
+		}
+		candidate := arg
+		if !filepath.IsAbs(candidate) && baseDir != "" {
+			candidate = filepath.Join(baseDir, candidate)
+		} else {
+			candidate = filepath.Clean(candidate)
+		}
+		if abs, err := filepath.Abs(candidate); err == nil {
+			candidate = abs
+		}
+		resolved = appendUniquePaths(resolved, []string{candidate})
+	}
+	return resolved
+}
+
+func appendUniquePaths(existing []string, incoming []string) []string {
+	seen := make(map[string]struct{}, len(existing)+len(incoming))
+	for _, p := range existing {
+		seen[strings.ToLower(p)] = struct{}{}
+	}
+	for _, p := range incoming {
+		key := strings.ToLower(p)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		existing = append(existing, p)
+	}
+	return existing
+}
