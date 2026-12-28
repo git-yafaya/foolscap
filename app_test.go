@@ -519,10 +519,13 @@ func TestReadLocalImageSupportsAVIFAndBuildAssetsExist(t *testing.T) {
 		}
 	}
 
-	// 验证安装包使用 SHELL_CONTEXT 注册“打开方式”，避免管理员 UAC 提权时写入错误用户分支
+	// 验证安装包使用 UTF-8 BOM（防止中文 Windows 下 makensis 按 ACP 误解析中文）且使用 SHELL_CONTEXT 注册“打开方式”
 	nsiBytes, err := os.ReadFile("build/windows/installer/project.nsi")
 	if err != nil {
 		t.Fatalf("read project.nsi failed: %v", err)
+	}
+	if !bytes.HasPrefix(nsiBytes, []byte{0xef, 0xbb, 0xbf}) {
+		t.Fatalf("project.nsi must start with UTF-8 BOM so makensis parses Chinese strings as UTF-8")
 	}
 	nsiText := string(nsiBytes)
 	if strings.Contains(nsiText, "WriteRegStr HKCU") || strings.Contains(nsiText, "DeleteRegKey HKCU") {

@@ -160,13 +160,14 @@ frontend/
 - 拖入文件已接入 Wails `OnFileDrop`（`DisableWebViewDrop: false`，`OnFileDrop(..., false)`）以取得真实路径。
 - **实测结果**：`go test`（8 组测试）与 `npm test`（47 项测试，含架构边界检查）全过；UTF-8 / UTF-8 BOM / UTF-16 LE/BE BOM / GBK / CRLF / LF / CR / 0 字节文件 9 组往返逐字节一致；强杀进程保留草稿、重开重读磁盘与缺文件提示均已实机验证。
 
-### 第 3 步：接入 Windows（代码与单实例已验证，安装包待 `makensis`）
+### 第 3 步：接入 Windows（已完成）
 
 - 已支持命令行参数打开文件（含中文、空格路径）并自动去重过滤选项开关。
 - 已接入 `SingleInstanceLock`，再次打开文件时唤醒现有窗口（仅在最小化时还原，避免取消最大化）并在新标签页打开；实测第二实例转发耗时 **22 ms**。
-- 已编写 `build/windows/installer/project.nsi`，使用 `SHELL_CONTEXT` 注册 `Applications\foolscap.exe` 与 33 种常见文本/代码后缀的 `OpenWithList` 并调用 `SHChangeNotify`，不改动用户默认程序，卸载时完整清理。
+- 已编写 `build/windows/installer/project.nsi`（含 UTF-8 BOM 与 `Unicode true`），使用 `SHELL_CONTEXT` 注册 `Applications\foolscap.exe` 与 33 种常见文本/代码后缀的 `OpenWithList` 并调用 `SHChangeNotify`，不改动用户默认程序，卸载时完整清理。
+- 已在 Windows 11 上通过 NSIS v3.13 与 `wails build -nsis` 编译生成 `build/bin/foolscap-amd64-installer.exe`（约 **6.59 MiB**，`makensis` 零警告，安装程序中文名称与文件说明无乱码）。
 
-### 第 4 步：真机检查与发布（部分完成，待交互手测与安装打包）
+### 第 4 步：真机检查与发布（部分完成，待交互手测与安装验证）
 
 - **已完成**：
   - WebView2 快捷键与缩放控制：`IsZoomControlEnabled: false`、`DisablePinchZoom: true`，`shortcuts.js` 拦截 `Ctrl+N/T/W/F/H/=/+/-/0/E/S/Shift+S/O` 并排除 `isComposing` 与 `Alt`。
@@ -174,9 +175,10 @@ frontend/
     - **1 MB**（12,053 行，开启高亮）：JS 解析 **8.2 ms**，端到端开窗落盘 **1074 ms**（含 600 ms 防抖，净耗时约 **474 ms**），专用工作集 **120.55 MB**，关闭 **27 ms**。
     - **10 MB**（120,526 行，关闭高亮）：JS 解析 **59.0 ms**，端到端开窗落盘 **1469 ms**（净耗时约 **869 ms**），专用工作集 **263.17 MB**，关闭 **28 ms**。
     - **50 MB**（602,630 行，关闭高亮）：JS 解析 **302.3 ms**，端到端开窗落盘 **3293 ms**（净耗时约 **2693 ms**），专用工作集 **904.42 MB**，关闭 **37 ms**，未改动文档 `drafts.json` 仅 **276 B**。
+  - 安装包构建：已通过 `wails build -nsis` 生成 `build/bin/foolscap-amd64-installer.exe`（`6,908,045 B` / 约 `6.59 MiB`）。
 - **待人工验证**：
   - 交互 GUI 手测：标题栏鼠标拖动与 Aero Snap 贴边、100% / 150% / 200% 多屏 DPI 跨屏拖动、微软拼音输入法候选框位置、资源管理器直接拖放文件到窗口。
-  - 安装 NSIS（`makensis`）并运行 `wails build -nsis` 验证安装包安装、右键“打开方式”与卸载清理；未签名程序可能触发 SmartScreen 警告，发布说明中须写明。
+  - 实机运行 `build/bin/foolscap-amd64-installer.exe` 验证安装流程、右键“打开方式”菜单与卸载清理；未签名程序可能触发 SmartScreen 警告，发布说明中须写明。
 
 ## 已知限制
 
