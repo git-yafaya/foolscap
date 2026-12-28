@@ -121,3 +121,166 @@ test('快捷键不重复，查找前会退出阅读模式', async () => {
   assert.equal(commands.reading.checked(), false)
   assert.deepEqual(searches, [true])
 })
+
+test('外部修改冲突时先询问用户：取消则中止，仍然保存则强制覆盖并更新修改时间', async () => {
+  const prompts = []
+  const calls = []
+  const saveFile = async (request) => {
+    calls.push(request)
+    if (!request.force) return { name: request.name, path: request.path, modTime: 200, conflict: true }
+    return { name: request.name, path: request.path, modTime: 300, conflict: false }
+  }
+
+  // 用户点取消
+  const cancelled = setup({ saveFile })
+  const cancelFiles = createFiles({
+    ...cancelled,
+    confirm: async (dialog) => {
+      prompts.push(dialog)
+      return 'cancel'
+    },
+  })
+  cancelFiles.openLoaded([{ ...file('note.txt', '初版'), modTime: 100 }])
+  type(cancelled.workspace, '本地修改')
+  assert.equal(await cancelFiles.save(cancelled.workspace.active), false)
+  assert.equal(isDirty(cancelled.workspace.active), true)
+  assert.equal(cancelled.workspace.active.modTime, 100)
+  assert.equal(prompts[0].title, '“note.txt”已被其他程序修改')
+  assert.equal(calls.length, 1)
+  assert.equal(calls[0].expectedModTime, 100)
+  assert.equal(calls[0].force, false)
+
+  // 用户选仍然保存
+  calls.length = 0
+  const forced = setup({ saveFile })
+  const forceFiles = createFiles({ ...forced, confirm: async () => 'overwrite' })
+  forceFiles.openLoaded([{ ...file('note.txt', '初版'), modTime: 100 }])
+  type(forced.workspace, '本地修改')
+  assert.equal(await forceFiles.save(forced.workspace.active), true)
+  assert.equal(isDirty(forced.workspace.active), false)
+  assert.equal(forced.workspace.active.modTime, 300)
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1].force, true)
+  assert.equal(calls[1].saveAs, false)
+})
+
+test('恢复草稿时：无改动文件从磁盘重读并保留固定语言与阅读状态，已删除文件提示并跳过', async () => {
+  const first = setup()
+  const firstDrafts = createDrafts(first)
+  await firstDrafts.restore()
+  first.files.openLoaded([
+    { ...file('gone.txt', '将被删'), modTime: 10 },
+    { ...file('clean.txt', '# 标题'), modTime: 20 },
+    { ...file('dirty.txt', '原稿'), modTime: 30 },
+  ])
+  const [, cleanDoc, dirtyDoc] = first.workspace.docs
+  first.workspace.update(cleanDoc, { language: 'Markdown', languagePinned: true, reading: true })
+  first.workspace.update(dirtyDoc, { content: Text.of(['未保存草稿']) })
+  first.workspace.activate(cleanDoc)
+  await firstDrafts.flush()
+
+  const second = setup()
+  second.storage.drafts = first.storage.drafts
+  second.platform.readFileByPath = async (path) => {
+    if (path === 'C:\\gone.txt') return null
+    if (path === 'C:\\clean.txt') return { ...file('clean.txt', '# 磁盘新内容'), modTime: 99 }
+    throw new Error(`不应重读有改动的草稿：${path}`)
+  }
+  const secondDrafts = createDrafts(second)
+  await secondDrafts.restore()
+
+  assert.deepEqual(second.notices, ['找不到“gone.txt”，文件可能已被移动或删除。'])
+  assert.deepEqual(second.workspace.docs.map((doc) => doc.name), ['clean.txt', 'dirty.txt'])
+  assert.equal(second.workspace.active.name, 'clean.txt')
+  assert.equal(second.workspace.active.content.toString(), '# 磁盘新内容')
+  assert.equal(second.workspace.active.modTime, 99)
+  assert.equal(second.workspace.active.language, 'Markdown')
+  assert.equal(second.workspace.active.languagePinned, true)
+  assert.equal(second.workspace.active.reading, true)
+  assert.equal(second.workspace.docs[1].content.toString(), '未保存草稿')
+  assert.equal(isDirty(second.workspace.docs[1]), true)
+
+  // 所有干净文件都已不存在时，自动补一个空白文档
+  const third = setup()
+  third.storage.drafts = JSON.stringify({
+    docs: [{ name: 'only.txt', path: 'C:\\only.txt', encoding: 'utf-8', eol: '\r\n', language: null, languagePinned: false, reading: false, text: '旧', dirty: false }],
+    active: 0,
+  })
+  third.platform.readFileByPath = async () => null
+  await createDrafts(third).restore()
+  assert.equal(third.workspace.docs.length, 1)
+  assert.equal(third.workspace.active.name, '未命名')
+})
+
+test('命令行与第二实例按路径打开文件：替掉空白页并忽略 Windows 盘符大小写去重', async () => {
+  const context = setup()
+  context.platform.readFilesByPaths = async (paths) => paths.map((p) => file(p.split('\\').at(-1), `内容:${p}`, p))
+  context.workspace.addBlank()
+
+  await context.files.openPaths(['C:\\ first.txt', 'D:\\中文 空格.md'])
+  assert.deepEqual(context.workspace.docs.map((doc) => doc.name), [' first.txt', '中文 空格.md'])
+  assert.equal(context.workspace.active.name, '中文 空格.md')
+
+  await context.files.openPaths(['c:\\ first.txt'])
+  assert.equal(context.workspace.docs.length, 2)
+  assert.equal(context.workspace.active.path, 'C:\\ first.txt')
+})
+
+test('恢复草稿时遇到损坏 JSON 或单文件读取抛错，提示用户并继续完成启动', async () => {
+  // 1. drafts.json 解析抛错时不阻塞启动，自动补空白文档
+  const brokenJson = setup()
+  brokenJson.platform.load = async () => { throw new SyntaxError('Unexpected token') }
+  await createDrafts(brokenJson).restore()
+  assert.equal(brokenJson.workspace.docs.length, 1)
+  assert.equal(brokenJson.workspace.active.name, '未命名')
+  assert.deepEqual(brokenJson.notices, ['无法恢复上次的草稿，已新建空白文档。'])
+
+  // 2. 单个干净文件读取抛错（如超 100 MB 或无权限）只跳过该文件，其余标签照常恢复
+  const partialFail = setup()
+  partialFail.storage.drafts = JSON.stringify({
+    docs: [
+      { name: 'huge.log', path: 'C:\\huge.log', encoding: 'utf-8', eol: '\n', language: null, languagePinned: false, reading: false, text: '', dirty: false },
+      { name: 'ok.txt', path: 'C:\\ok.txt', encoding: 'utf-8', eol: '\n', language: null, languagePinned: false, reading: false, text: '', dirty: false },
+    ],
+    active: 1,
+  })
+  partialFail.platform.readFileByPath = async (path) => {
+    if (path === 'C:\\huge.log') throw new Error('文件超过 100 MB，暂不支持打开。')
+    return { ...file('ok.txt', '正常内容'), modTime: 42 }
+  }
+  await createDrafts(partialFail).restore()
+  assert.deepEqual(partialFail.notices, ['文件超过 100 MB，暂不支持打开。'])
+  assert.deepEqual(partialFail.workspace.docs.map((doc) => doc.name), ['ok.txt'])
+  assert.equal(partialFail.workspace.active.content.toString(), '正常内容')
+})
+
+test('桌面端自动保留草稿时，干净的磁盘文件不重复写入正文，脏文件与无路径文件完整保留', async () => {
+  const desktop = setup()
+  desktop.platform.readFileByPath = async () => null
+  const drafts = createDrafts(desktop)
+  await drafts.restore()
+  desktop.files.openLoaded([
+    { ...file('clean.log', '一大段无需重复落盘的正文'), modTime: 10 },
+    { ...file('dirty.txt', '原文'), modTime: 20 },
+  ])
+  desktop.workspace.update(desktop.workspace.docs[1], { content: Text.of(['未保存的新正文']) })
+  desktop.workspace.addBlank()
+  desktop.workspace.update(desktop.workspace.active, { content: Text.of(['未命名随手记']) })
+  await drafts.flush()
+
+  const storedDesktop = JSON.parse(desktop.storage.drafts)
+  assert.equal(storedDesktop.docs[0].text, '')
+  assert.equal(storedDesktop.docs[0].dirty, false)
+  assert.equal(storedDesktop.docs[1].text, '未保存的新正文')
+  assert.equal(storedDesktop.docs[1].dirty, true)
+  assert.equal(storedDesktop.docs[2].text, '未命名随手记')
+
+  // 浏览器模式（无 readFileByPath）仍保留干净文件的完整正文
+  const browser = setup()
+  const browserDrafts = createDrafts(browser)
+  await browserDrafts.restore()
+  browser.files.openLoaded([file('clean.txt', '浏览器需要保留正文', null)])
+  await browserDrafts.flush()
+  const storedBrowser = JSON.parse(browser.storage.drafts)
+  assert.equal(storedBrowser.docs[0].text, '浏览器需要保留正文')
+})

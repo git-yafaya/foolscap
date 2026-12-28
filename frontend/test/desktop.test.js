@@ -1,0 +1,295 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { Text } from '@codemirror/state'
+import { createCommands } from '../src/app/commands.js'
+import { loadPreferences } from '../src/app/preferences.js'
+import { openDocument } from '../src/core/document.js'
+import { encode } from '../src/core/encoding.js'
+import { createWorkspace } from '../src/core/workspace.js'
+import { MAX_HIGHLIGHT_LENGTH, shouldHighlight } from '../src/editor/editor.js'
+import * as platform from '../src/platform.js'
+import { bindShortcuts } from '../src/views/shortcuts.js'
+import { bindFileDrop, protectOnExit } from '../src/views/window.js'
+
+function withWindow(mockWin, mockDoc, fn) {
+  const prevWin = globalThis.window
+  const prevDoc = globalThis.document
+  globalThis.window = mockWin
+  if (mockDoc) globalThis.document = mockDoc
+  const restore = () => {
+    if (prevWin === undefined) delete globalThis.window
+    else globalThis.window = prevWin
+    if (mockDoc) {
+      if (prevDoc === undefined) delete globalThis.document
+      else globalThis.document = prevDoc
+    }
+  }
+  try {
+    const result = fn()
+    return result?.finally ? result.finally(restore) : (restore(), result)
+  } catch (error) {
+    restore()
+    throw error
+  }
+}
+
+test('分块 Base64 与字节数组互转：覆盖空字节与跨 32 KB 分块边界', () => {
+  for (const size of [0, 1, 2, 3, 32765, 32766, 32767, 32768, 100_000]) {
+    const source = new Uint8Array(size)
+    for (let i = 0; i < size; i++) source[i] = (i * 131 + 17) & 0xff
+    const encoded = platform.bytesToBase64(source)
+    const decoded = platform.base64ToBytes(encoded)
+    assert.deepEqual(decoded, source, `长度 ${size}`)
+  }
+})
+
+test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协议校验', async () => {
+  // 无 window 时回退为浏览器安全默认值
+  assert.equal(platform.canReadPaths(), false)
+  assert.equal(await platform.readFileByPath('C:\\a.txt'), null)
+  assert.deepEqual(await platform.readFilesByPaths(['C:\\a.txt']), [])
+  assert.equal(await platform.readLocalImage('C:\\a.md', './a.png'), null)
+  assert.deepEqual(await platform.consumeStartupFiles(), [])
+  assert.equal(platform.onNativeFileDrop(() => {}), false)
+  assert.equal(platform.onBeforeClose(() => {}), false)
+  await assert.rejects(platform.openLink('javascript:alert(1)'), /只支持打开网页和邮件链接/)
+  await assert.rejects(platform.openLink('file:///C:/Windows/win.ini'), /只支持打开网页和邮件链接/)
+
+  // 模拟 Wails window.go.main.App 与 window.runtime
+  const events = new Map()
+  let dropCallback = null
+  let dropUseTarget = undefined
+  let closeConfirmed = 0
+  const openedLinks = []
+  const stored = new Map()
+  const sampleBytes = Uint8Array.of(0xe7, 0xa8, 0xbf, 0xe7, 0xba, 0xb8)
+  const sampleB64 = platform.bytesToBase64(sampleBytes)
+
+  const mockWin = {
+    open: (url) => openedLinks.push(`browser:${url}`),
+    runtime: {
+      EventsOn: (name, cb) => events.set(name, cb),
+      OnFileDrop: (cb, useDropTarget) => {
+        dropCallback = cb
+        dropUseTarget = useDropTarget
+      },
+      WindowMinimise: () => {},
+      WindowToggleMaximise: () => {},
+      Quit: () => {},
+    },
+    go: {
+      main: {
+        App: {
+          OpenFiles: async () => [{ name: 'a.txt', path: 'C:\\a.txt', bytes: sampleB64, modTime: 123 }],
+          ReadFile: async (path) => (path === 'C:\\a.txt' ? { name: 'a.txt', path, bytes: sampleB64, modTime: 456 } : null),
+          ReadFiles: async (paths) => paths.map((path) => ({ name: 'b.txt', path, bytes: sampleB64, modTime: 789 })),
+          SaveFile: async (req) => ({ name: req.name, path: req.path || `C:\\${req.name}`, modTime: 999, conflict: false, echoed: req }),
+          Load: async (key) => stored.get(key) ?? '',
+          Store: async (key, raw) => { stored.set(key, raw) },
+          OpenLink: async (url) => { openedLinks.push(`go:${url}`) },
+          ReadLocalImage: async (_doc, src) => (src.endsWith('.png') ? 'data:image/png;base64,AAAA' : 'javascript:bad'),
+          ConsumeStartupFiles: async () => [{ name: 'cli.md', path: 'C:\\cli.md', bytes: sampleB64, modTime: 321 }],
+          ConfirmClose: async () => { closeConfirmed++ },
+        },
+      },
+    },
+  }
+
+  await withWindow(mockWin, null, async () => {
+    assert.equal(platform.canReadPaths(), true)
+    assert.equal(platform.windowControls.visible, true)
+
+    const [opened] = await platform.openFiles()
+    assert.deepEqual(opened.bytes, sampleBytes)
+    assert.equal(opened.modTime, 123)
+
+    assert.equal((await platform.readFileByPath('C:\\a.txt')).modTime, 456)
+    assert.equal(await platform.readFileByPath('C:\\missing.txt'), null)
+    assert.equal((await platform.readFilesByPaths(['C:\\b.txt']))[0].modTime, 789)
+
+    const saved = await platform.saveFile({ name: 'a.txt', path: null, bytes: sampleBytes, saveAs: true, expectedModTime: 123, force: true })
+    assert.equal(saved.echoed.path, '')
+    assert.equal(saved.echoed.bytes, sampleB64)
+    assert.equal(saved.echoed.saveAs, true)
+    assert.equal(saved.echoed.expectedModTime, 123)
+    assert.equal(saved.echoed.force, true)
+
+    assert.equal(await platform.load('prefs'), null)
+    await platform.store('prefs', { fontSize: 16 })
+    assert.deepEqual(await platform.load('prefs'), { fontSize: 16 })
+
+    await platform.openLink('https://example.com')
+    await platform.openLink('mailto:test@example.com')
+    await assert.rejects(platform.openLink('javascript:void(0)'), /只支持打开网页和邮件链接/)
+    assert.deepEqual(openedLinks, ['go:https://example.com', 'go:mailto:test@example.com'])
+
+    assert.equal(await platform.readLocalImage('C:\\a.md', './ok.png'), 'data:image/png;base64,AAAA')
+    assert.equal(await platform.readLocalImage('C:\\a.md', './bad.html'), null)
+
+    const startup = await platform.consumeStartupFiles()
+    assert.equal(startup[0].path, 'C:\\cli.md')
+    assert.deepEqual(startup[0].bytes, sampleBytes)
+
+    const receivedPaths = []
+    assert.equal(platform.onOpenPaths((paths) => receivedPaths.push(paths)), true)
+    events.get('foolscap:open-paths')(['C:\\1.txt', 'C:\\2.txt'])
+    assert.deepEqual(receivedPaths, [['C:\\1.txt', 'C:\\2.txt']])
+
+    const droppedPaths = []
+    assert.equal(platform.onNativeFileDrop((paths) => droppedPaths.push(paths)), true)
+    assert.equal(dropUseTarget, false)
+    dropCallback(10, 20, ['C:\\drop.txt'])
+    assert.deepEqual(droppedPaths, [['C:\\drop.txt']])
+
+    let beforeCloseTriggered = 0
+    assert.equal(platform.onBeforeClose(() => beforeCloseTriggered++), true)
+    events.get('foolscap:before-close')()
+    assert.equal(beforeCloseTriggered, 1)
+
+    await platform.confirmClose()
+    assert.equal(closeConfirmed, 1)
+  })
+})
+
+test('关闭窗口保护与原生文件拖放：桌面版先写草稿、风险时确认，且拖放不阻断冒泡', async () => {
+  const listeners = new Map()
+  const mockWin = {
+    addEventListener: (type, fn) => listeners.set(type, fn),
+  }
+
+  await withWindow(mockWin, null, async () => {
+    let beforeClose = null
+    let confirmed = 0
+    let flushed = 0
+    let risk = false
+    let dialogChoice = 'cancel'
+
+    protectOnExit({
+      drafts: {
+        flush: async () => { flushed++ },
+        get atRisk() { return risk },
+      },
+      platform: {
+        onBeforeClose: (cb) => {
+          beforeClose = cb
+          return true
+        },
+        confirmClose: async () => { confirmed++ },
+      },
+      confirm: async () => dialogChoice,
+    })
+
+    // 草稿正常落盘时直接放行退出，且不重复注册浏览器 beforeunload
+    assert.equal(listeners.has('beforeunload'), false)
+    await beforeClose()
+    assert.equal(flushed, 1)
+    assert.equal(confirmed, 1)
+
+    // 草稿存不下时：点取消不退出，点“不保存并退出”才退出
+    risk = true
+    dialogChoice = 'cancel'
+    await beforeClose()
+    assert.equal(confirmed, 1)
+
+    dialogChoice = 'quit'
+    await beforeClose()
+    assert.equal(confirmed, 2)
+
+    // 原生拖放模式：preventDefault 生效以阻止编辑器插入正文，但保留冒泡供 Wails 解析路径
+    let fallbackCalled = 0
+    bindFileDrop({
+      platform: { onNativeFileDrop: () => true },
+      onDropFiles: () => { fallbackCalled++ },
+      onDropPaths: () => {},
+    })
+    let prevented = false
+    let stopped = false
+    listeners.get('drop')({
+      dataTransfer: { files: [{}], types: ['Files'] },
+      preventDefault: () => { prevented = true },
+      stopPropagation: () => { stopped = true },
+    })
+    assert.equal(prevented, true)
+    assert.equal(stopped, false)
+    assert.equal(fallbackCalled, 0)
+  })
+})
+
+test('超大文件（> 2 MB）跳过重型语法高亮解析，普通文件正常开启高亮', () => {
+  assert.equal(MAX_HIGHLIGHT_LENGTH, 2_000_000)
+  const small = openDocument({ name: 'a.py', path: 'C:\\a.py', bytes: encode('print(1)\n', 'utf-8', '\n') }).doc
+  assert.equal(shouldHighlight(small), true)
+
+  const plain = openDocument({ name: 'a.txt', path: 'C:\\a.txt', bytes: encode('plain\n', 'utf-8', '\n') }).doc
+  assert.equal(shouldHighlight(plain), false)
+
+  const huge = { language: 'Python', content: Text.of(['a'.repeat(MAX_HIGHLIGHT_LENGTH + 1)]) }
+  assert.equal(shouldHighlight(huge), false)
+})
+
+test('WebView2 重点快捷键全部拦截默认行为，且忽略输入法组字与 AltGr 组合键', async () => {
+  const listeners = new Map()
+  const mockWin = { addEventListener: (type, fn) => listeners.set(type, fn) }
+  const mockDoc = {
+    querySelector: () => null,
+    getElementById: () => null,
+  }
+
+  const workspace = createWorkspace()
+  workspace.addBlank()
+  const ran = []
+  const preferences = await loadPreferences({
+    platform: { load: async () => null, store: async () => {} },
+    onError: assert.fail,
+  })
+  const files = {
+    openFromDialog: () => ran.push('open'),
+    save: (_doc, opts) => ran.push(opts?.saveAs ? 'saveAs' : 'save'),
+    close: () => ran.push('close'),
+  }
+  const commands = createCommands({ workspace, files, preferences, openSearch: (r) => ran.push(r ? 'replace' : 'find') })
+
+  await withWindow(mockWin, mockDoc, async () => {
+    bindShortcuts(commands)
+    const onKeyDown = listeners.get('keydown')
+
+    const fire = (key, extra = {}) => {
+      let prevented = false
+      onKeyDown({
+        key,
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+        isComposing: false,
+        preventDefault: () => { prevented = true },
+        stopPropagation: () => {},
+        ...extra,
+      })
+      return prevented
+    }
+
+    for (const [key, shiftKey] of [
+      ['n', false],
+      ['t', false],
+      ['w', false],
+      ['f', false],
+      ['h', false],
+      ['=', false],
+      ['+', false],
+      ['+', true],
+      ['-', false],
+      ['0', false],
+      ['e', false],
+      ['s', false],
+      ['S', true],
+      ['o', false],
+    ]) {
+      assert.equal(fire(key, { shiftKey }), true, `Ctrl+${shiftKey ? 'Shift+' : ''}${key}`)
+    }
+
+    // 输入法组字中或带 Alt 时绝不拦截
+    assert.equal(fire('s', { isComposing: true }), false)
+    assert.equal(fire('n', { altKey: true }), false)
+  })
+})

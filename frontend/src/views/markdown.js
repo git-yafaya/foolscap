@@ -59,9 +59,30 @@ function addCopyButton(code, copy) {
   if (code.textContent.trim()) block.append(copyButton(() => code.textContent, copy))
 }
 
+/** 判断图片地址是否为需要按文档所在目录解析的相对路径。 */
+export function isRelativeImageSrc(src) {
+  const value = src?.trim()
+  return Boolean(value) && !/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(value)
+}
+
+/** 将阅读页中的相对路径图片替换为本地读取得到的 Data URL。 */
+export function resolveMarkdownImages(container, loadImage) {
+  if (!loadImage) return
+  for (const img of container.querySelectorAll('img[src]')) {
+    const src = img.getAttribute('src')
+    if (!isRelativeImageSrc(src)) continue
+    Promise.resolve(loadImage(src.trim()))
+      .then((dataUrl) => {
+        if (dataUrl && img.isConnected !== false) img.src = dataUrl
+      })
+      .catch(() => {})
+  }
+}
+
 /** 把 Markdown 显示到容器里。代码块随后各自上色，失败时保留原文。 */
-export function renderMarkdown(container, source, copy) {
+export function renderMarkdown(container, source, copy, { loadImage } = {}) {
   container.replaceChildren(DOMPurify.sanitize(toHtml(source), { ...SANITIZE, RETURN_DOM_FRAGMENT: true }))
+  resolveMarkdownImages(container, loadImage)
   for (const code of container.querySelectorAll('pre > code[data-language]')) {
     addCopyButton(code, copy)
     highlightBlock(code).catch((error) => console.error(`代码块上色失败：${code.dataset.language}`, error))

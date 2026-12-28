@@ -6,11 +6,12 @@ import { MARKDOWN, matchLanguage } from './languages.js'
 const toText = (string) => Text.of(string.split(/\r\n?|\n/))
 
 /** saved 记录磁盘上的样子，为 null 表示这份草稿从未存盘或已被改过。 */
-function createDocument({ name, path = null, bytes = null, content, encoding, eol, lossy = false, language }) {
+function createDocument({ name, path = null, bytes = null, modTime = null, content, encoding, eol, lossy = false, language }) {
   return {
     name,
     path,
     bytes,
+    modTime,
     encoding,
     eol,
     lossy,
@@ -27,10 +28,10 @@ export const createBlank = (name) =>
   createDocument({ name, content: Text.empty, encoding: 'utf-8', eol: '\r\n', language: MARKDOWN })
 
 /** 从文件字节建文档；mixedEol 表示原文件混用了多种换行符。 */
-export function openDocument({ name, path, bytes }) {
+export function openDocument({ name, path, bytes, modTime = null }) {
   const { text, encoding, lossy } = detectAndDecode(bytes)
   const { eol, mixed } = detectLineEnding(text)
-  return { doc: createDocument({ name, path, bytes, content: toText(text), encoding, eol, lossy }), mixedEol: mixed }
+  return { doc: createDocument({ name, path, bytes, modTime, content: toText(text), encoding, eol, lossy }), mixedEol: mixed }
 }
 
 /** 只有 Markdown 能进入阅读模式。 */
@@ -64,20 +65,22 @@ export function snapshot({ content, encoding, eol }) {
 }
 
 /** 保存成功后需要写入的改动。 */
-export function savedChange(doc, { saved, bytes }, { name, path }) {
+export function savedChange(doc, { saved, bytes }, { name, path, modTime = null }) {
   // 存成 .txt 这类认不出的后缀时保留当前高亮，避免一保存颜色就消失。
   const language = doc.languagePinned ? doc.language : matchLanguage(name)?.name ?? doc.language
-  return { saved, bytes, name, path, language }
+  return { saved, bytes, name, path, modTime: modTime ?? null, language }
 }
 
-export function toDraft(doc) {
-  const { name, path, encoding, eol, language, languagePinned, reading } = doc
-  return { name, path, encoding, eol, language, languagePinned, reading, text: doc.content.toString(), dirty: isDirty(doc) }
+export function toDraft(doc, { omitCleanText = false } = {}) {
+  const { name, path, modTime, encoding, eol, language, languagePinned, reading } = doc
+  const dirty = isDirty(doc)
+  const text = omitCleanText && !dirty && path ? '' : doc.content.toString()
+  return { name, path, modTime, encoding, eol, language, languagePinned, reading, text, dirty }
 }
 
-export function fromDraft({ text, dirty, languagePinned, reading = false, ...fields }) {
+export function fromDraft({ text = '', dirty = false, languagePinned = false, reading = false, ...fields }) {
   const doc = createDocument({ ...fields, content: toText(text) })
-  Object.assign(doc, { languagePinned, reading })
+  Object.assign(doc, { languagePinned, reading: Boolean(reading) && canRead(doc) })
   if (dirty) doc.saved = null
   return doc
 }

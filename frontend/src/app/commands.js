@@ -31,7 +31,7 @@ export function createCommands({ workspace, files, preferences, openSearch }) {
     },
     wrap: { label: '自动换行', checked: () => preferences.get('wrap'), run: () => preferences.toggle('wrap') },
     lineNumbers: { label: '显示行号', checked: () => preferences.get('lineNumbers'), run: () => preferences.toggle('lineNumbers') },
-    zoomIn: { label: '增大字号', keys: ['=', 'shift++'], run: () => preferences.zoom(1) },
+    zoomIn: { label: '增大字号', keys: ['=', '+', 'shift++'], run: () => preferences.zoom(1) },
     zoomOut: { label: '减小字号', keys: ['-'], run: () => preferences.zoom(-1) },
     zoomReset: { label: '恢复默认字号', keys: ['0'], run: () => preferences.zoom(0) },
   }

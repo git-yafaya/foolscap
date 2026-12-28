@@ -1,6 +1,7 @@
 /* 全局基础：重置、整页布局、滚动条和减弱动态效果。 */
 *, *::before, *::after { box-sizing: border-box; }
 [hidden] { display: none !important; }
+html, body { --wails-drop-target: drop; }
 
 body {
   display: flex;

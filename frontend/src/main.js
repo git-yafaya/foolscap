@@ -34,7 +34,14 @@ const statusbar = createStatusbar({ workspace, onReopen: guard(files.reopen) })
 const editor = createEditor(byId('editor'), { workspace, copy, onCursor: statusbar.showCursor, onError: reportError })
 const commands = createCommands({ workspace, files, preferences, openSearch: editor.openSearch })
 for (const command of Object.values(commands)) command.run = guard(command.run)
-createContent({ workspace, editor, copy, openLink: platform.openLink, shortcut: shortcutText(commands.reading) })
+createContent({
+  workspace,
+  editor,
+  copy,
+  openLink: platform.openLink,
+  readLocalImage: platform.readLocalImage,
+  shortcut: shortcutText(commands.reading),
+})
 createMainMenu({ commands, preferences })
 byId('new').onclick = commands.new.run
 byId('open').onclick = commands.open.run
@@ -43,9 +50,18 @@ byId('open').onclick = commands.open.run
 renderIcons()
 bindShortcuts(commands)
 bindWindowControls(platform.windowControls)
-bindFileDrop(guard(files.openDropped))
-protectOnExit(drafts)
+bindFileDrop({
+  platform,
+  onDropFiles: guard(files.openDropped),
+  onDropPaths: guard(files.openPaths),
+})
+protectOnExit({ drafts, platform, confirm: confirmDialog })
 preferences.subscribe(applyAppearance)
 preferences.subscribe(editor.setPreferences)
 
 await drafts.restore()
+platform.onOpenPaths(guard(files.openPaths))
+await guard(async () => {
+  const startup = await platform.consumeStartupFiles()
+  if (startup.length) files.openLoaded(startup)
+})()

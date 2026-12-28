@@ -4,7 +4,7 @@ import { byId } from '../ui/dom.js'
 import { segmented } from '../ui/segmented.js'
 import { guard } from '../ui/toast.js'
 
-export function createContent({ workspace, editor, copy, openLink, shortcut }) {
+export function createContent({ workspace, editor, copy, openLink, readLocalImage, shortcut }) {
   const reader = byId('reader')
   const scrollTops = new WeakMap()
   const modeSwitch = segmented({
@@ -29,7 +29,8 @@ export function createContent({ workspace, editor, copy, openLink, shortcut }) {
     const { renderMarkdown } = await import('./markdown.js')
     // 加载期间可能已换到别的标签页或切回编辑。
     if (doc !== workspace.active || !doc.reading) return
-    renderMarkdown(reader, doc.content.toString(), copy)
+    const loadImage = doc.path && readLocalImage ? (src) => readLocalImage(doc.path, src) : null
+    renderMarkdown(reader, doc.content.toString(), copy, { loadImage })
     reader.scrollTop = scrollTops.get(doc) ?? editor.scrollProgress() * (reader.scrollHeight - reader.clientHeight)
   })
 
@@ -56,7 +57,7 @@ export function createContent({ workspace, editor, copy, openLink, shortcut }) {
     if ('reading' in changed) scrollTops.delete(doc)
     if (doc !== workspace.active) return
     showMode(doc)
-    if (doc.reading && ('reading' in changed || 'content' in changed)) renderReader(doc)
+    if (doc.reading && ('reading' in changed || 'content' in changed || 'path' in changed)) renderReader(doc)
     if ('reading' in changed) focus(doc)
   })
 }

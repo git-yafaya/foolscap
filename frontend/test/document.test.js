@@ -79,3 +79,13 @@ test('改成非 Markdown 语言时自动退出阅读模式，并报告变化的�
   assert.deepEqual(applyChange(doc, { language: 'Python' }), { language: 'Python', reading: false })
   assert.deepEqual(applyChange(doc, { reading: true }), {})
 })
+
+test('修改时间在打开、保存和草稿往返中完整保留', () => {
+  const { doc } = openDocument({ name: 'a.md', path: 'C:\\a.md', bytes: encode('旧', 'utf-8', '\n'), modTime: 1700000001 })
+  assert.equal(doc.modTime, 1700000001)
+  const pending = snapshot(doc)
+  applyChange(doc, savedChange(doc, pending, { name: 'a.md', path: 'C:\\a.md', modTime: 1700000099 }))
+  assert.equal(doc.modTime, 1700000099)
+  const restored = fromDraft(JSON.parse(JSON.stringify(toDraft(doc))))
+  assert.equal(restored.modTime, 1700000099)
+})

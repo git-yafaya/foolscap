@@ -13,6 +13,12 @@ import { findLanguage } from '../core/languages.js'
 import { fencedCode } from './fences.js'
 import { openSearch, searchPanel } from './search.js'
 
+const MAX_INDENT_SCAN_LINES = 200
+export const MAX_HIGHLIGHT_LENGTH = 2_000_000
+
+/** 超过 2 MB 的大文件关闭语法解析，避免打开 10 MB / 50 MB 文件时卡住界面。 */
+export const shouldHighlight = (doc) => Boolean(doc.language) && doc.content.length <= MAX_HIGHLIGHT_LENGTH
+
 const phrases = {
   'current match': '当前匹配',
   'on line': '位于行',
@@ -29,9 +35,11 @@ function insertIndent(view) {
   return true
 }
 
-/** 沿用文件里第一处缩进的写法，没有缩进时用 4 个空格。 */
+/** 沿用文件前部第一处缩进的写法，没有缩进时用 4 个空格。 */
 function detectIndent(content) {
+  let scanned = 0
   for (const line of content.iterLines()) {
+    if (++scanned > MAX_INDENT_SCAN_LINES) break
     const indent = /^(\t| {2,8})\S/.exec(line)
     if (indent) return indent[1]
   }
@@ -122,7 +130,7 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
   async function loadLanguage(doc) {
     const { language } = doc
     try {
-      const support = language ? await findLanguage(language).load() : []
+      const support = shouldHighlight(doc) ? await findLanguage(language).load() : []
       const session = sessions.get(doc)
       if (!session || doc.language !== language) return
       const effects = languageSlot.reconfigure(support)
