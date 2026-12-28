@@ -118,6 +118,9 @@ main { position: relative; flex: 1; min-height: 0; }
 .cm-editor .cm-panels { border: 0; background: var(--paper); color: inherit; }
 .cm-editor .cm-panels-top { border-bottom: 1px solid var(--line); }
 
+/* Markdown 代码块的底色；选区画在文字下层，这里必须半透明才不会盖住它 */
+.cm-editor .code-line { background: color-mix(in oklab, transparent, var(--ink) 4%); }
+.cm-editor .code-line.cm-activeLine { background: color-mix(in oklab, transparent, var(--ink) 8%); }
 /* 代码块首行的复制按钮：高度跟着行高，不撑开行；关闭自动换行时始终停在可见区右侧。 */
 .cm-editor .copy-button { position: sticky; right: 14px; float: right; height: 1lh; margin-right: -10px; }
 

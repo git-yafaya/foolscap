@@ -11,7 +11,7 @@ import {
   rectangularSelection,
 } from '@codemirror/view'
 import { tags } from '@lezer/highlight'
-import { fenceCopyButtons } from './fences.js'
+import { fencedCode } from './fences.js'
 import { findLanguage } from './languages.js'
 import { searchPanel } from './search.js'
 
@@ -85,7 +85,7 @@ export function createEditor(parent, { onUpdate, copy }) {
     highlightSelectionMatches(),
     syntaxHighlighting(highlightStyle),
     searchPanel(),
-    fenceCopyButtons(copy),
+    fencedCode(copy),
     EditorView.contentAttributes.of({ 'aria-label': '正文' }),
     keymap.of([
       { key: 'Tab', run: insertIndent, shift: indentLess },

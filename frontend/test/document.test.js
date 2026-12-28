@@ -3,7 +3,7 @@ import { test } from 'node:test'
 import { Text } from '@codemirror/state'
 import { createBlank, fromDraft, isDirty, isPristine, markSaved, openDocument, reopenWithEncoding, snapshot, toDraft } from '../src/document.js'
 import { encode } from '../src/encoding.js'
-import { matchLanguage } from '../src/languages.js'
+import { matchCodeLanguage, matchLanguage } from '../src/languages.js'
 
 const open = (text, encoding = 'utf-8', eol = '\r\n') =>
   openDocument({ name: 'a.txt', path: 'C:\\a.txt', bytes: encode(text, encoding, eol) }).doc
@@ -15,6 +15,11 @@ test('后缀匹配：常见、大写、补充和未知', () => {
     Dockerfile: 'Dockerfile', 'a.md': 'Markdown', 'a.cs': 'C#', 'a.txt': undefined, 'a.unknown': undefined, README: undefined,
   }
   for (const [file, name] of Object.entries(expected)) assert.equal(matchLanguage(file)?.name, name, file)
+})
+
+test('代码块语言认名称、别名和后缀', () => {
+  const expected = { python: 'Python', py: 'Python', js: 'JavaScript', JSON: 'JSON', cs: 'C#', yml: 'YAML', bat: 'Batch', 没有: undefined, '': undefined }
+  for (const [info, name] of Object.entries(expected)) assert.equal(matchCodeLanguage(info)?.name, name, info)
 })
 
 test('改动后撤回原样就不算未保存', () => {

@@ -1,10 +1,9 @@
 // 本模块负责 Markdown 阅读模式：转成网页、过滤危险内容、给代码块上色。
-import { LanguageDescription } from '@codemirror/language'
 import { highlightCode } from '@lezer/highlight'
 import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
 import { highlightStyle } from './editor.js'
-import { languages } from './languages.js'
+import { matchCodeLanguage } from './languages.js'
 import { copyButton, el } from './ui.js'
 
 const escapeHtml = (text) =>
@@ -37,8 +36,7 @@ const SANITIZE = {
 }
 
 async function highlightBlock(code) {
-  const { language } = code.dataset
-  const description = language && LanguageDescription.matchLanguageName(languages, language, false)
+  const description = matchCodeLanguage(code.dataset.language)
   if (!description) return
   const { parser } = (await description.load()).language
   const text = code.textContent
@@ -56,7 +54,8 @@ async function highlightBlock(code) {
 function addCopyButton(code, copy) {
   const block = el('div', { className: 'code-block' })
   code.parentElement.replaceWith(block)
-  block.append(code.parentElement, copyButton(() => code.textContent, copy))
+  block.append(code.parentElement)
+  if (code.textContent.trim()) block.append(copyButton(() => code.textContent, copy))
 }
 
 /** 把 Markdown 显示到容器里。代码块随后各自上色，失败时保留原文。 */

@@ -27,7 +27,7 @@ const markdown = LanguageDescription.of({
   extensions: ['md', 'markdown', 'mkd', 'mdx'],
   async load() {
     const { markdown, markdownLanguage } = await import('@codemirror/lang-markdown')
-    return markdown({ base: markdownLanguage, codeLanguages: languages })
+    return markdown({ base: markdownLanguage, codeLanguages: matchCodeLanguage })
   },
 })
 
@@ -64,4 +64,9 @@ export function matchLanguage(filename) {
     LanguageDescription.matchFilename(languages, lower) ??
     findLanguage(extraByExtension.get(/\.([^.]+)$/.exec(lower)?.[1]))
   )
+}
+
+/** 按代码块开头写的语言匹配，既认 python 这类名称，也认 py 这类后缀。 */
+export function matchCodeLanguage(name) {
+  return name ? LanguageDescription.matchLanguageName(languages, name, false) ?? matchLanguage(`.${name}`) : null
 }

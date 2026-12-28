@@ -67,7 +67,9 @@ export function copyButton(getText, copy) {
   }
   let timer
   button.onclick = async () => {
-    if (!(await copy(getText()))) return
+    const text = getText()
+    // 没有内容时不动剪贴板，免得冲掉用户原来复制的东西。
+    if (!text || !(await copy(text))) return
     show('check', '已复制')
     clearTimeout(timer)
     timer = setTimeout(show, COPIED_DURATION, 'copy', '复制代码')
