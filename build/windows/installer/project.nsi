@@ -52,12 +52,12 @@ Name "${INFO_PRODUCTNAME}"
 OutFile "..\..\bin\${INFO_PROJECTNAME}-${ARCH}-installer.exe"
 !ifdef WAILS_INSTALL_SCOPE
   !if "${WAILS_INSTALL_SCOPE}" == "user"
-    !define FOOLSCAP_DEFAULT_INSTDIR "$LOCALAPPDATA\Programs\${INFO_PRODUCTNAME}"
+    !define FOOLSCAP_DEFAULT_INSTDIR "$LOCALAPPDATA\Programs\${INFO_COMPANYNAME}"
   !else
-    !define FOOLSCAP_DEFAULT_INSTDIR "$PROGRAMFILES64\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
+    !define FOOLSCAP_DEFAULT_INSTDIR "$PROGRAMFILES64\${INFO_COMPANYNAME}"
   !endif
 !else
-  !define FOOLSCAP_DEFAULT_INSTDIR "$PROGRAMFILES64\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
+  !define FOOLSCAP_DEFAULT_INSTDIR "$PROGRAMFILES64\${INFO_COMPANYNAME}"
 !endif
 InstallDir "${FOOLSCAP_DEFAULT_INSTDIR}"
 ShowInstDetails show
@@ -224,15 +224,7 @@ Function .onInit
                     System::Call 'kernel32::GetDiskFreeSpaceExW(w r2, *l .r4, *l, *l) i .r3'
                     ${If} $3 <> 0
                     ${AndIf} $4 L>= ${FOOLSCAP_MIN_FREE_BYTES}
-                        !ifdef WAILS_INSTALL_SCOPE
-                          !if "${WAILS_INSTALL_SCOPE}" == "user"
-                            StrCpy $INSTDIR "$2Programs\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
-                          !else
-                            StrCpy $INSTDIR "$2Program Files\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
-                          !endif
-                        !else
-                          StrCpy $INSTDIR "$2Program Files\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
-                        !endif
+                        StrCpy $INSTDIR "$2${INFO_COMPANYNAME}"
                         ${ExitFor}
                     ${EndIf}
                 ${EndIf}
@@ -282,14 +274,4 @@ Section "uninstall"
     Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
     !insertmacro wails.deleteUninstaller
     RMDir "$INSTDIR"
-
-    Push $0
-    Push $1
-    ${GetParent} "$INSTDIR" $0
-    ${GetFileName} "$0" $1
-    ${If} $1 == "${INFO_COMPANYNAME}"
-        RMDir "$0"
-    ${EndIf}
-    Pop $1
-    Pop $0
 SectionEnd
