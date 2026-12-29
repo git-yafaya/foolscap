@@ -614,8 +614,8 @@ func (w *setupWindow) onKeyDown(vk uint32) {
 				w.activateControl(ctrlPrimary)
 			}
 		case phaseDone:
-			if w.st.focusID == ctrlDoneSecondary {
-				w.activateControl(ctrlDoneSecondary)
+			if w.st.focusID == ctrlDoneDefaultSettings || w.st.focusID == ctrlDoneSecondary {
+				w.activateControl(w.st.focusID)
 			} else {
 				w.activateControl(ctrlDonePrimary)
 			}
@@ -668,12 +668,21 @@ func (w *setupWindow) activateControl(id controlID) {
 		w.st.opts.RegisterOpenWith = !w.st.opts.RegisterOpenWith
 		w.invalidate()
 
+	case ctrlCheckDefaultApp:
+		w.st.opts.SetDefaultApp = !w.st.opts.SetDefaultApp
+		w.invalidate()
+
 	case ctrlCheckPurge:
 		w.st.opts.PurgeUserData = !w.st.opts.PurgeUserData
 		w.invalidate()
 
 	case ctrlPrimary:
 		w.beginExecute()
+
+	case ctrlDoneDefaultSettings:
+		if w.st.cfg.OnOpenDefaultSettings != nil {
+			w.st.cfg.OnOpenDefaultSettings()
+		}
 
 	case ctrlDonePrimary:
 		if w.st.cfg.Mode == ModeInstall {
@@ -794,6 +803,10 @@ func (w *setupWindow) onAsyncDone() {
 	w.st.targetProgress = 1
 	w.st.completed = true
 	w.st.hadExecError = false
+	w.st.forceDefaultPrompt = false
+	w.st.defaultPromptChecked = false
+	w.st.defaultPromptNeeded = false
+	_ = shouldShowDefaultPrompt(w.st)
 	w.st.focusID = ctrlDonePrimary
 	w.invalidate()
 }

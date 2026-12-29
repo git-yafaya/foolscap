@@ -27,7 +27,7 @@ go install github.com/wailsapp/wails/v2/cmd/wails@latest
 & "$(go env GOPATH)\bin\wails.exe" build
 ```
 
-生成的程序位于 `build/bin/foolscap.exe`；开发调试可使用 `wails dev`。如需打包 Windows 原生安装程序（含右键“打开方式”注册与无边框安装/卸载向导，不修改默认程序，无需安装 NSIS），在仓库根目录执行：
+生成的程序位于 `build/bin/foolscap.exe`；开发调试可使用 `wails dev`。如需打包 Windows 原生安装程序（含无边框安装/卸载向导，默认仅注册右键“打开方式”而不修改默认程序，另提供可选勾选项与静默开关 `/DEFAULT` 将常见文本与 Markdown 文件设为默认程序并在卸载时自动恢复原关联，无需安装 NSIS），在仓库根目录执行：
 
 ```powershell
 pwsh -File build/windows/build_installer.ps1

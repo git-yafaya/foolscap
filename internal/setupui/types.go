@@ -19,25 +19,28 @@ type Options struct {
 	InstallDir       string
 	DesktopShortcut  bool
 	RegisterOpenWith bool
+	SetDefaultApp    bool
 	PurgeUserData    bool
 }
 
 // Config 定义界面运行所需的初始参数与系统操作回调。
 type Config struct {
-	Mode               Mode
-	Version            string
-	InitialDir         string
-	NormalizePickedDir func(picked string) string
-	CheckAppRunning    func() bool
-	OnExecute          func(opts Options, report func(progress float64, status string)) error
-	OnLaunchApp        func(installDir string)
+	Mode                     Mode
+	Version                  string
+	InitialDir               string
+	NormalizePickedDir       func(picked string) string
+	CheckAppRunning          func() bool
+	OnExecute                func(opts Options, report func(progress float64, status string)) error
+	OnLaunchApp              func(installDir string)
+	NeedsSystemDefaultPrompt func() bool
+	OnOpenDefaultSettings    func()
 }
 
 // 窗口逻辑尺寸与布局常量（基于 96 DPI）。
 const (
 	baseDPI          = 96
 	logicalWidth     = 480
-	logicalHeight    = 356
+	logicalHeight    = 388
 	dragBarHeight    = 40
 	winCtrlWidth     = 42
 	winCtrlHeight    = 34
@@ -53,7 +56,7 @@ const (
 	focusRingOutset  = 2.5
 	focusRingWidth   = 1.5
 	footerButtonH    = 36
-	footerButtonY    = 296
+	footerButtonY    = 328
 	footerButtonGap  = 10
 	minProgressShown = 0.04
 )
@@ -114,9 +117,11 @@ const (
 	ctrlBrowse
 	ctrlCheckDesktop
 	ctrlCheckOpenWith
+	ctrlCheckDefaultApp
 	ctrlCheckPurge
 	ctrlCancel
 	ctrlPrimary
+	ctrlDoneDefaultSettings
 	ctrlDoneSecondary
 	ctrlDonePrimary
 )
@@ -133,48 +138,53 @@ func (r rectF) contains(x, y float32) bool {
 
 // uiState 保存界面渲染与交互所需的全部状态。
 type uiState struct {
-	cfg               Config
-	phase             uiPhase
-	opts              Options
-	warningText       string
-	statusText        string
-	targetProgress    float64
-	displayProgress   float64
-	hoverID           controlID
-	pressID           controlID
-	focusID           controlID
-	showFocusRing     bool
-	pathBoxFocused    bool
-	hadExecError      bool
-	completed         bool
-	drawOuterBorder   bool
+	cfg                  Config
+	phase                uiPhase
+	opts                 Options
+	warningText          string
+	statusText           string
+	targetProgress       float64
+	displayProgress      float64
+	hoverID              controlID
+	pressID              controlID
+	focusID              controlID
+	showFocusRing        bool
+	pathBoxFocused       bool
+	hadExecError         bool
+	completed            bool
+	drawOuterBorder      bool
+	forceDefaultPrompt   bool
+	defaultPromptChecked bool
+	defaultPromptNeeded  bool
 }
 
 // layout 保存当前界面状态对应的所有区域坐标，渲染与命中检测共用同一套布局。
 type layout struct {
-	minimizeBtn   rectF
-	closeBtn      rectF
-	iconRect      rectF
-	titleOriginX  float32
-	titleOriginY  float32
-	subtitleY     float32
-	dirLabelY     float32
-	dirBox        rectF
-	browseBtn     rectF
-	checkDesktop  rectF
-	checkOpenWith rectF
-	checkPurge    rectF
-	warningBox    rectF
-	progressCard  rectF
-	progressLabel rectF
-	progressPct   rectF
-	progressTrack rectF
-	progressPath  rectF
-	doneCard      rectF
-	cancelBtn     rectF
-	primaryBtn    rectF
-	doneSecondBtn rectF
-	donePrimeBtn  rectF
+	minimizeBtn     rectF
+	closeBtn        rectF
+	iconRect        rectF
+	titleOriginX    float32
+	titleOriginY    float32
+	subtitleY       float32
+	dirLabelY       float32
+	dirBox          rectF
+	browseBtn       rectF
+	checkDesktop    rectF
+	checkOpenWith   rectF
+	checkDefaultApp rectF
+	checkPurge      rectF
+	warningBox      rectF
+	progressCard    rectF
+	progressLabel   rectF
+	progressPct     rectF
+	progressTrack   rectF
+	progressPath    rectF
+	doneCard        rectF
+	cancelBtn       rectF
+	primaryBtn      rectF
+	doneDefaultBtn  rectF
+	doneSecondBtn   rectF
+	donePrimeBtn    rectF
 }
 
 // newUIState 根据配置初始化界面状态，并立即检查一次主程序运行状态。
@@ -186,6 +196,7 @@ func newUIState(cfg Config) *uiState {
 			InstallDir:       strings.TrimSpace(cfg.InitialDir),
 			DesktopShortcut:  true,
 			RegisterOpenWith: true,
+			SetDefaultApp:    false,
 			PurgeUserData:    false,
 		},
 	}
@@ -193,6 +204,24 @@ func newUIState(cfg Config) *uiState {
 		st.warningText = runningWarningText(cfg.Mode)
 	}
 	return st
+}
+
+// shouldShowDefaultPrompt 判断安装完成页是否需要提示前往 Windows 默认应用设置确认关联。
+func shouldShowDefaultPrompt(st *uiState) bool {
+	if st.phase != phaseDone || st.cfg.Mode != ModeInstall {
+		return false
+	}
+	if st.forceDefaultPrompt {
+		return true
+	}
+	if !st.opts.SetDefaultApp || st.cfg.NeedsSystemDefaultPrompt == nil {
+		return false
+	}
+	if !st.defaultPromptChecked {
+		st.defaultPromptNeeded = st.cfg.NeedsSystemDefaultPrompt()
+		st.defaultPromptChecked = true
+	}
+	return st.defaultPromptNeeded
 }
 
 // runningWarningText 返回对应模式下检测到主程序正在运行时的提示文案。
@@ -244,8 +273,9 @@ func computeLayout(st *uiState) layout {
 			l.browseBtn = rectF{X: l.dirBox.X + l.dirBox.W + gap, Y: 120, W: browseW, H: 38}
 			l.checkDesktop = rectF{X: contentMarginX, Y: 172, W: contentWidth, H: 26}
 			l.checkOpenWith = rectF{X: contentMarginX, Y: 202, W: contentWidth, H: 26}
+			l.checkDefaultApp = rectF{X: contentMarginX, Y: 232, W: contentWidth, H: 26}
 			if st.warningText != "" {
-				l.warningBox = rectF{X: contentMarginX, Y: 238, W: contentWidth, H: 44}
+				l.warningBox = rectF{X: contentMarginX, Y: 268, W: contentWidth, H: 44}
 			}
 			const primaryW float32 = 112
 			l.primaryBtn = rectF{
@@ -258,7 +288,7 @@ func computeLayout(st *uiState) layout {
 			l.dirBox = rectF{X: contentMarginX, Y: 120, W: contentWidth, H: 38}
 			l.checkPurge = rectF{X: contentMarginX, Y: 174, W: contentWidth, H: 42}
 			if st.warningText != "" {
-				l.warningBox = rectF{X: contentMarginX, Y: 232, W: contentWidth, H: 46}
+				l.warningBox = rectF{X: contentMarginX, Y: 236, W: contentWidth, H: 46}
 			}
 			const primaryW float32 = 96
 			const cancelW float32 = 88
@@ -277,17 +307,28 @@ func computeLayout(st *uiState) layout {
 		}
 
 	case phaseProgress:
-		l.progressCard = rectF{X: contentMarginX, Y: 114, W: contentWidth, H: 130}
-		l.progressLabel = rectF{X: contentMarginX + 20, Y: 140, W: contentWidth - 96, H: 22}
-		l.progressPct = rectF{X: contentMarginX + contentWidth - 72, Y: 140, W: 52, H: 22}
-		l.progressTrack = rectF{X: contentMarginX + 20, Y: 176, W: contentWidth - 40, H: progressBarH}
-		l.progressPath = rectF{X: contentMarginX + 20, Y: 198, W: contentWidth - 40, H: 20}
+		l.progressCard = rectF{X: contentMarginX, Y: 122, W: contentWidth, H: 136}
+		l.progressLabel = rectF{X: contentMarginX + 20, Y: 150, W: contentWidth - 96, H: 22}
+		l.progressPct = rectF{X: contentMarginX + contentWidth - 72, Y: 150, W: 52, H: 22}
+		l.progressTrack = rectF{X: contentMarginX + 20, Y: 186, W: contentWidth - 40, H: progressBarH}
+		l.progressPath = rectF{X: contentMarginX + 20, Y: 208, W: contentWidth - 40, H: 20}
 
 	case phaseDone:
-		l.doneCard = rectF{X: contentMarginX, Y: 112, W: contentWidth, H: 142}
 		if st.cfg.Mode == ModeInstall {
 			const primaryW float32 = 108
 			const secondW float32 = 88
+			if shouldShowDefaultPrompt(st) {
+				l.doneCard = rectF{X: contentMarginX, Y: 112, W: contentWidth, H: 176}
+				const defaultBtnW float32 = 136
+				l.doneDefaultBtn = rectF{
+					X: contentMarginX,
+					Y: footerButtonY,
+					W: defaultBtnW,
+					H: footerButtonH,
+				}
+			} else {
+				l.doneCard = rectF{X: contentMarginX, Y: 118, W: contentWidth, H: 152}
+			}
 			l.donePrimeBtn = rectF{
 				X: contentMarginX + contentWidth - primaryW,
 				Y: footerButtonY,
@@ -301,6 +342,7 @@ func computeLayout(st *uiState) layout {
 				H: footerButtonH,
 			}
 		} else {
+			l.doneCard = rectF{X: contentMarginX, Y: 118, W: contentWidth, H: 152}
 			const primaryW float32 = 96
 			l.donePrimeBtn = rectF{
 				X: contentMarginX + contentWidth - primaryW,
@@ -338,6 +380,9 @@ func hitTestControl(st *uiState, l layout, lx, ly float32) controlID {
 			if l.checkOpenWith.contains(lx, ly) {
 				return ctrlCheckOpenWith
 			}
+			if l.checkDefaultApp.contains(lx, ly) {
+				return ctrlCheckDefaultApp
+			}
 			if l.primaryBtn.contains(lx, ly) {
 				return ctrlPrimary
 			}
@@ -353,6 +398,9 @@ func hitTestControl(st *uiState, l layout, lx, ly float32) controlID {
 			}
 		}
 	case phaseDone:
+		if l.doneDefaultBtn.contains(lx, ly) {
+			return ctrlDoneDefaultSettings
+		}
 		if l.doneSecondBtn.contains(lx, ly) {
 			return ctrlDoneSecondary
 		}
@@ -379,11 +427,14 @@ func focusOrder(st *uiState) []controlID {
 	switch st.phase {
 	case phaseReady:
 		if st.cfg.Mode == ModeInstall {
-			return []controlID{ctrlBrowse, ctrlCheckDesktop, ctrlCheckOpenWith, ctrlPrimary}
+			return []controlID{ctrlBrowse, ctrlCheckDesktop, ctrlCheckOpenWith, ctrlCheckDefaultApp, ctrlPrimary}
 		}
 		return []controlID{ctrlCheckPurge, ctrlCancel, ctrlPrimary}
 	case phaseDone:
 		if st.cfg.Mode == ModeInstall {
+			if shouldShowDefaultPrompt(st) {
+				return []controlID{ctrlDoneDefaultSettings, ctrlDoneSecondary, ctrlDonePrimary}
+			}
 			return []controlID{ctrlDoneSecondary, ctrlDonePrimary}
 		}
 		return []controlID{ctrlDonePrimary}
@@ -437,12 +488,16 @@ func controlRect(l layout, id controlID) rectF {
 		return l.checkDesktop
 	case ctrlCheckOpenWith:
 		return l.checkOpenWith
+	case ctrlCheckDefaultApp:
+		return l.checkDefaultApp
 	case ctrlCheckPurge:
 		return l.checkPurge
 	case ctrlCancel:
 		return l.cancelBtn
 	case ctrlPrimary:
 		return l.primaryBtn
+	case ctrlDoneDefaultSettings:
+		return l.doneDefaultBtn
 	case ctrlDoneSecondary:
 		return l.doneSecondBtn
 	case ctrlDonePrimary:
@@ -509,6 +564,9 @@ func truncateMiddlePath(path string, maxWidth float32, measure func(string) floa
 
 // applyPreviewState 将指定名称的静态预览状态注入 uiState，供自动化截图渲染使用。
 func applyPreviewState(st *uiState, statePreview string) bool {
+	st.forceDefaultPrompt = false
+	st.defaultPromptChecked = false
+	st.defaultPromptNeeded = false
 	switch strings.ToLower(strings.TrimSpace(statePreview)) {
 	case "", "ready":
 		st.phase = phaseReady
@@ -528,6 +586,15 @@ func applyPreviewState(st *uiState, statePreview string) bool {
 	case "done":
 		st.phase = phaseDone
 		st.warningText = ""
+		st.targetProgress = 1.0
+		st.displayProgress = 1.0
+		st.completed = true
+		return true
+	case "done-default-prompt":
+		st.phase = phaseDone
+		st.warningText = ""
+		st.opts.SetDefaultApp = true
+		st.forceDefaultPrompt = true
 		st.targetProgress = 1.0
 		st.displayProgress = 1.0
 		st.completed = true

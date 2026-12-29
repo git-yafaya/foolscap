@@ -85,6 +85,19 @@ func (m *memRegStore) setDWORD(root regRoot, path, name string, value uint32) er
 	return nil
 }
 
+func (m *memRegStore) deleteValue(root regRoot, path, name string) error {
+	fk := m.fullKey(root, path)
+	vals, ok := m.keys[fk]
+	if !ok {
+		return nil
+	}
+	delete(vals, strings.ToLower(name))
+	if len(vals) == 0 {
+		delete(m.keys, fk)
+	}
+	return nil
+}
+
 func (m *memRegStore) deleteTree(root regRoot, path string) error {
 	target := m.fullKey(root, path)
 	prefix := target + `\`
@@ -111,6 +124,21 @@ func TestParseInstallArgs(t *testing.T) {
 			name: "静默开关忽略大小写",
 			args: []string{"/s"},
 			want: InstallCLIArgs{Silent: true},
+		},
+		{
+			name: "默认程序开关忽略大小写",
+			args: []string{"/default"},
+			want: InstallCLIArgs{SetDefault: true},
+		},
+		{
+			name: "静默与默认程序组合开关",
+			args: []string{"/S", "/DEFAULT", `/D=D:\My Dir\Foolscap`},
+			want: InstallCLIArgs{Silent: true, SetDefault: true, InstallDir: `D:\My Dir\Foolscap`},
+		},
+		{
+			name: "含空格路径后跟默认程序与静默开关",
+			args: []string{`/d=D:\My`, "Custom", "Dir", "/default", "/s"},
+			want: InstallCLIArgs{Silent: true, SetDefault: true, InstallDir: `D:\My Custom Dir`},
 		},
 		{
 			name: "静默加带空格单参数路径",
@@ -482,6 +510,199 @@ func TestOpenWithAndUninstallRegistry(t *testing.T) {
 	}
 }
 
+func TestDefaultAppExtensionsSafety(t *testing.T) {
+	if len(DefaultAppExtensions) != 11 {
+		t.Fatalf("DefaultAppExtensions 数量 = %d, want 11", len(DefaultAppExtensions))
+	}
+	seen := make(map[string]bool, len(DefaultAppExtensions))
+	for _, ext := range DefaultAppExtensions {
+		if !strings.HasPrefix(ext, ".") {
+			t.Fatalf("扩展名 %q 必须以 '.' 开头", ext)
+		}
+		if seen[ext] {
+			t.Fatalf("扩展名 %q 重复", ext)
+		}
+		seen[ext] = true
+	}
+	// 确保网页与可执行脚本后缀绝不被默认关联劫持。
+	for _, forbidden := range []string{".html", ".bat", ".cmd", ".ps1", ".sh"} {
+		if seen[forbidden] {
+			t.Fatalf("DefaultAppExtensions 不应包含高风险后缀 %s", forbidden)
+		}
+	}
+}
+
+func TestDefaultAppRegistryLifecycleRealHKCU(t *testing.T) {
+	testPrefix := fmt.Sprintf(`Software\FoolscapUnitTest_%d`, os.Getpid())
+	t.Cleanup(func() {
+		_ = deleteRegTree64(registry.CURRENT_USER, testPrefix)
+	})
+	_ = deleteRegTree64(registry.CURRENT_USER, testPrefix)
+
+	store := newScopedWinRegStore(registry.CURRENT_USER, testPrefix)
+
+	// 预置宿主机已有状态：.txt 有旧默认关联与既有 OpenWithProgids，.md 无键，.log 为空串，.json 有旧关联，RegisteredApplications 有其他应用。
+	if err := store.setString(regHKLM, `Software\Classes\.txt`, "", "txtfile"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.setString(regHKLM, `Software\Classes\.txt\OpenWithProgids`, "txtfilelegacy", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.setString(regHKLM, `Software\Classes\.log`, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.setString(regHKLM, `Software\Classes\.json`, "", "OldJSON"); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.setString(regHKLM, registeredAppsKeyPath, "OtherApp", `Software\OtherApp\Capabilities`); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 首次注册默认程序。
+	firstDir := `D:\Foolscap`
+	if err := registerDefaultApp(store, firstDir); err != nil {
+		t.Fatalf("首次 registerDefaultApp 失败：%v", err)
+	}
+
+	if got, err := store.getString(regHKLM, progIDKeyPath, ""); err != nil || got != progIDDescription {
+		t.Fatalf("ProgID 描述 = %q, err=%v", got, err)
+	}
+	if got, err := store.getString(regHKLM, progIDKeyPath+`\DefaultIcon`, ""); err != nil || got != `D:\Foolscap\foolscap.exe,0` {
+		t.Fatalf("DefaultIcon = %q, err=%v", got, err)
+	}
+	if got, err := store.getString(regHKLM, progIDKeyPath+`\shell\open\command`, ""); err != nil || got != `"D:\Foolscap\foolscap.exe" "%1"` {
+		t.Fatalf("open command = %q, err=%v", got, err)
+	}
+	if got, err := store.getString(regHKLM, CapabilitiesRegKey, "ApplicationName"); err != nil || got != AppName {
+		t.Fatalf("ApplicationName = %q, err=%v", got, err)
+	}
+	if got, err := store.getString(regHKLM, CapabilitiesRegKey, "ApplicationDescription"); err != nil || got != AppDescription {
+		t.Fatalf("ApplicationDescription = %q, err=%v", got, err)
+	}
+	if got, err := store.getString(regHKLM, registeredAppsKeyPath, RegisteredAppKey); err != nil || got != CapabilitiesRegKey {
+		t.Fatalf("RegisteredApplications\\Foolscap = %q, err=%v", got, err)
+	}
+
+	for _, ext := range DefaultAppExtensions {
+		if got, err := store.getString(regHKLM, CapabilitiesRegKey+`\FileAssociations`, ext); err != nil || got != ProgID {
+			t.Fatalf("FileAssociations[%s] = %q, err=%v", ext, got, err)
+		}
+		if got, err := store.getString(regHKLM, fmt.Sprintf(`Software\Classes\%s\OpenWithProgids`, ext), ProgID); err != nil || got != "" {
+			t.Fatalf("%s OpenWithProgids[%s] = %q, err=%v", ext, ProgID, got, err)
+		}
+		if got, err := store.getString(regHKLM, fmt.Sprintf(`Software\Classes\%s`, ext), ""); err != nil || got != ProgID {
+			t.Fatalf("%s (Default) = %q, err=%v", ext, got, err)
+		}
+	}
+	if got, err := store.getString(regHKLM, `Software\Classes\.txt`, defaultBackupValueName); err != nil || got != "txtfile" {
+		t.Fatalf(".txt 备份 = %q, err=%v", got, err)
+	}
+	if got, err := store.getString(regHKLM, `Software\Classes\.md`, defaultBackupValueName); err != nil || got != "" {
+		t.Fatalf(".md 空备份 = %q, err=%v", got, err)
+	}
+	if got, err := store.getString(regHKLM, `Software\Classes\.log`, defaultBackupValueName); err != nil || got != "" {
+		t.Fatalf(".log 空备份 = %q, err=%v", got, err)
+	}
+	if got, err := store.getString(regHKLM, `Software\Classes\.json`, defaultBackupValueName); err != nil || got != "OldJSON" {
+		t.Fatalf(".json 备份 = %q, err=%v", got, err)
+	}
+
+	// 2. 重复注册幂等性验证（更换安装目录时应更新命令路径，但不得用 Foolscap.Document 覆盖原始备份）。
+	secondDir := `E:\Tools\Foolscap`
+	if err := registerDefaultApp(store, secondDir); err != nil {
+		t.Fatalf("二次 registerDefaultApp 失败：%v", err)
+	}
+	if got, err := store.getString(regHKLM, progIDKeyPath+`\shell\open\command`, ""); err != nil || got != `"E:\Tools\Foolscap\foolscap.exe" "%1"` {
+		t.Fatalf("二次注册后 open command = %q, err=%v", got, err)
+	}
+	if got, err := store.getString(regHKLM, `Software\Classes\.txt`, defaultBackupValueName); err != nil || got != "txtfile" {
+		t.Fatalf("二次注册不应覆盖 .txt 原备份，实际 = %q, err=%v", got, err)
+	}
+	if got, err := store.getString(regHKLM, `Software\Classes\.md`, defaultBackupValueName); err != nil || got != "" {
+		t.Fatalf("二次注册不应覆盖 .md 空备份，实际 = %q, err=%v", got, err)
+	}
+
+	// 3. 模拟其他应用在卸载前接管 .json，卸载时不得覆盖该新关联。
+	if err := store.setString(regHKLM, `Software\Classes\.json`, "", "VSCode.json"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. 卸载清理与原关联恢复。
+	if err := unregisterDefaultApp(store); err != nil {
+		t.Fatalf("unregisterDefaultApp 失败：%v", err)
+	}
+
+	if got, err := store.getString(regHKLM, `Software\Classes\.txt`, ""); err != nil || got != "txtfile" {
+		t.Fatalf("卸载后 .txt (Default) = %q, err=%v, want txtfile", got, err)
+	}
+	if got, err := store.getString(regHKLM, `Software\Classes\.txt\OpenWithProgids`, "txtfilelegacy"); err != nil || got != "" {
+		t.Fatalf("卸载不应删除其他程序的 OpenWithProgids 项：got=%q, err=%v", got, err)
+	}
+	if _, err := store.getString(regHKLM, `Software\Classes\.md`, ""); !isRegNotExist(err) {
+		t.Fatalf("卸载后无原关联的 .md 应删除 (Default)，实际 err=%v", err)
+	}
+	if _, err := store.getString(regHKLM, `Software\Classes\.log`, ""); !isRegNotExist(err) {
+		t.Fatalf("卸载后原为空串的 .log 应删除 (Default)，实际 err=%v", err)
+	}
+	if got, err := store.getString(regHKLM, `Software\Classes\.json`, ""); err != nil || got != "VSCode.json" {
+		t.Fatalf("其他程序接管 .json 后卸载不应回写旧值，实际 = %q, err=%v", got, err)
+	}
+	for _, ext := range DefaultAppExtensions {
+		if _, err := store.getString(regHKLM, fmt.Sprintf(`Software\Classes\%s\OpenWithProgids`, ext), ProgID); !isRegNotExist(err) {
+			t.Fatalf("卸载后 %s OpenWithProgids 仍残留 %s", ext, ProgID)
+		}
+		if _, err := store.getString(regHKLM, fmt.Sprintf(`Software\Classes\%s`, ext), defaultBackupValueName); !isRegNotExist(err) {
+			t.Fatalf("卸载后 %s 仍残留 %s", ext, defaultBackupValueName)
+		}
+	}
+	if _, err := store.getString(regHKLM, registeredAppsKeyPath, RegisteredAppKey); !isRegNotExist(err) {
+		t.Fatalf("卸载后 RegisteredApplications 仍残留 %s", RegisteredAppKey)
+	}
+	if got, err := store.getString(regHKLM, registeredAppsKeyPath, "OtherApp"); err != nil || got != `Software\OtherApp\Capabilities` {
+		t.Fatalf("卸载不应删除 RegisteredApplications 中其他应用项：got=%q, err=%v", got, err)
+	}
+	if _, err := store.getString(regHKLM, CapabilitiesRegKey, "ApplicationName"); !isRegNotExist(err) {
+		t.Fatalf("卸载后 %s 仍存在", CapabilitiesRegKey)
+	}
+	if _, err := store.getString(regHKLM, progIDKeyPath, ""); !isRegNotExist(err) {
+		t.Fatalf("卸载后 %s 仍存在", progIDKeyPath)
+	}
+
+	// 5. 重复调用卸载清理应保持幂等，不破坏已恢复的关联。
+	if err := unregisterDefaultApp(store); err != nil {
+		t.Fatalf("二次 unregisterDefaultApp 失败：%v", err)
+	}
+	if got, err := store.getString(regHKLM, `Software\Classes\.txt`, ""); err != nil || got != "txtfile" {
+		t.Fatalf("二次卸载破坏了 .txt 关联：%q, err=%v", got, err)
+	}
+
+	// 6. 在隔离的 HKCU 子树下验证 UserChoice / UserChoiceLatest 冲突检测。
+	if hasConflictingUserChoiceWith(store) {
+		t.Fatalf("无 UserChoice 时不应判定存在冲突")
+	}
+	txtUC := `Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.txt\UserChoice`
+	mdUC := `Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoice`
+	mdUCLatest := `Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoiceLatest\ProgId`
+	if err := store.setString(regHKCU, txtUC, "ProgId", ProgID); err != nil {
+		t.Fatal(err)
+	}
+	if hasConflictingUserChoiceWith(store) {
+		t.Fatalf("UserChoice 已指向 %s 时不应判定为冲突", ProgID)
+	}
+	if err := store.setString(regHKCU, mdUC, "ProgId", "VSCode.md"); err != nil {
+		t.Fatal(err)
+	}
+	if !hasConflictingUserChoiceWith(store) {
+		t.Fatalf(".md UserChoice 指向其他程序时应判定存在冲突")
+	}
+	if err := store.setString(regHKCU, mdUCLatest, "ProgId", ProgID); err != nil {
+		t.Fatal(err)
+	}
+	if hasConflictingUserChoiceWith(store) {
+		t.Fatalf(".md UserChoiceLatest 已指向 %s 时应优先以最新项为准判定无冲突", ProgID)
+	}
+}
+
 func TestPerformInstallAndUninstallFlow(t *testing.T) {
 	tmp := t.TempDir()
 	installDir := filepath.Join(tmp, "Foolscap")
@@ -681,6 +902,59 @@ func TestPerformInstallAndUninstallFlow(t *testing.T) {
 	}
 	if !samePath(scheduledFile, silentUninst) || !samePath(scheduledDir, silentDir) {
 		t.Fatalf("延迟清理参数 = (%q, %q), want (%q, %q)", scheduledFile, scheduledDir, silentUninst, silentDir)
+	}
+
+	// 6. 仅勾选 SetDefaultApp（不勾选 RegisterOpenWith）时应写入默认关联、触发 Shell 通知并在卸载时还原。
+	defDir := filepath.Join(tmp, "DefaultOnly")
+	defStore := newMemRegStore()
+	_ = defStore.setString(regHKLM, `Software\Classes\.txt`, "", "txtfile")
+	defNotify := 0
+	err = performInstallWith(
+		InstallOptions{InstallDir: defDir, SetDefaultApp: true},
+		[]byte("app"),
+		[]byte("uninst"),
+		nil,
+		installDeps{
+			isAppRunning:   func() bool { return false },
+			ensureWebView2: func(func(string)) error { return nil },
+			reg:            defStore,
+			notifyShell:    func() { defNotify++ },
+			createShortcut: CreateShortcut,
+			startMenuPaths: func() []string { return []string{filepath.Join(tmp, "def-sm", AppName+".lnk")} },
+			desktopPaths:   func() []string { return nil },
+		},
+	)
+	if err != nil {
+		t.Fatalf("带 SetDefaultApp 的安装失败：%v", err)
+	}
+	if defNotify != 1 {
+		t.Fatalf("SetDefaultApp 安装后 notifyCount = %d, want 1", defNotify)
+	}
+	if got, err := defStore.getString(regHKLM, `Software\Classes\.txt`, ""); err != nil || got != ProgID {
+		t.Fatalf("安装后 .txt 默认关联 = %q, err=%v", got, err)
+	}
+
+	err = performUninstallWith(
+		UninstallOptions{InstallDir: defDir},
+		nil,
+		uninstallDeps{
+			isAppRunning:         func() bool { return false },
+			reg:                  defStore,
+			notifyShell:          func() { defNotify++ },
+			shortcutPaths:        func() []string { return nil },
+			userConfigDir:        func() (string, error) { return fakeAppData, nil },
+			currentExePath:       func() (string, error) { return fakeTempExe, nil },
+			scheduleDelayedClean: func(string, string) error { return nil },
+		},
+	)
+	if err != nil {
+		t.Fatalf("带默认关联清理的卸载失败：%v", err)
+	}
+	if defNotify != 2 {
+		t.Fatalf("卸载后 notifyCount = %d, want 2", defNotify)
+	}
+	if got, err := defStore.getString(regHKLM, `Software\Classes\.txt`, ""); err != nil || got != "txtfile" {
+		t.Fatalf("卸载后 .txt 应还原为 txtfile，实际 = %q, err=%v", got, err)
 	}
 }
 

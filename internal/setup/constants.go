@@ -24,6 +24,12 @@ const (
 	SingleInstanceMutex = "wails-app-foolscap-d8e1a9b2-7c4e-4f2a-9b5a-1c3d5e7f9a0bsim"
 	// AppDataDirName 为 %AppData% 下保存草稿与个人偏好的目录名。
 	AppDataDirName = "Foolscap"
+	// ProgID 为稿纸注册为默认程序时使用的文档类型标识。
+	ProgID = "Foolscap.Document"
+	// RegisteredAppKey 为 Windows“默认应用”注册表中的程序键名。
+	RegisteredAppKey = "Foolscap"
+	// CapabilitiesRegKey 为 Windows 10/11 默认应用能力声明注册表路径。
+	CapabilitiesRegKey = `Software\Foolscap\Capabilities`
 
 	// ExitCodeRunning 表示静默模式下检测到稿纸正在运行而中止的退出码。
 	ExitCodeRunning = 2
@@ -69,9 +75,25 @@ var OpenWithExtensions = []string{
 	".sql",
 }
 
+// DefaultAppExtensions 为勾选“设为默认程序”时关联的安全文本、Markdown 与配置文件后缀（不包含网页与可执行脚本）。
+var DefaultAppExtensions = []string{
+	".txt",
+	".md",
+	".markdown",
+	".log",
+	".ini",
+	".cfg",
+	".conf",
+	".toml",
+	".yaml",
+	".yml",
+	".json",
+}
+
 // InstallCLIArgs 表示安装程序命令行参数的解析结果。
 type InstallCLIArgs struct {
 	Silent     bool
+	SetDefault bool
 	InstallDir string
 }
 
@@ -88,6 +110,7 @@ type InstallOptions struct {
 	InstallDir       string
 	DesktopShortcut  bool
 	RegisterOpenWith bool
+	SetDefaultApp    bool
 }
 
 // UninstallOptions 表示执行卸载时的配置选项。

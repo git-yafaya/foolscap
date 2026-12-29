@@ -97,11 +97,34 @@ func TestRunInstallerSilentFlow(t *testing.T) {
 		if code != exitCodeOK {
 			t.Fatalf("期望退出码 0，实际 %d", code)
 		}
-		if gotOpts.InstallDir != `D:\My Tools\Foolscap` || !gotOpts.DesktopShortcut || !gotOpts.RegisterOpenWith {
+		if gotOpts.InstallDir != `D:\My Tools\Foolscap` || !gotOpts.DesktopShortcut || !gotOpts.RegisterOpenWith || gotOpts.SetDefaultApp {
 			t.Fatalf("静默安装参数不符合预期：%+v", gotOpts)
 		}
 		if !bytes.Equal(gotApp, appRaw) || !bytes.Equal(gotUninst, uninstRaw) {
 			t.Fatal("解压后的安装载荷与原始字节不一致")
+		}
+	})
+
+	t.Run("静默安装支持 /DEFAULT 开启默认程序关联", func(t *testing.T) {
+		var gotOpts setup.InstallOptions
+		code := runInstaller([]string{"/S", "/default", `/D=D:\Foolscap`}, installRunner{
+			defaultDir:   func(cli string) string { return cli },
+			normalizeDir: setup.NormalizeSelectedFolder,
+			isAppRunning: func() bool { return false },
+			perform: func(opts setup.InstallOptions, _, _ []byte, _ func(float64, string)) error {
+				gotOpts = opts
+				return nil
+			},
+			launchApp:      func(string) error { return nil },
+			runUI:          func(setupui.Config) int { return 0 },
+			appCompressed:  appZ,
+			uninstCompress: uninstZ,
+		})
+		if code != exitCodeOK {
+			t.Fatalf("期望退出码 0，实际 %d", code)
+		}
+		if gotOpts.InstallDir != `D:\Foolscap` || !gotOpts.DesktopShortcut || !gotOpts.RegisterOpenWith || !gotOpts.SetDefaultApp {
+			t.Fatalf("静默安装 /DEFAULT 参数不符合预期：%+v", gotOpts)
 		}
 	})
 
@@ -142,6 +165,8 @@ func TestRunInstallerInteractiveWiring(t *testing.T) {
 
 	var launchedDir string
 	var gotOpts setup.InstallOptions
+	var conflictChecked bool
+	var openedDefaultSettings bool
 	code := runInstaller(nil, installRunner{
 		defaultDir:   func(string) string { return `D:\Foolscap` },
 		normalizeDir: setup.NormalizeSelectedFolder,
@@ -152,6 +177,14 @@ func TestRunInstallerInteractiveWiring(t *testing.T) {
 		},
 		launchApp: func(dir string) error {
 			launchedDir = dir
+			return nil
+		},
+		hasConflictingUserChoice: func() bool {
+			conflictChecked = true
+			return true
+		},
+		openDefaultAppsSettings: func() error {
+			openedDefaultSettings = true
 			return nil
 		},
 		runUI: func(cfg setupui.Config) int {
@@ -165,9 +198,17 @@ func TestRunInstallerInteractiveWiring(t *testing.T) {
 				InstallDir:       `E:\Apps\Foolscap`,
 				DesktopShortcut:  false,
 				RegisterOpenWith: true,
+				SetDefaultApp:    true,
 			}, nil); err != nil {
 				t.Fatalf("OnExecute 返回错误：%v", err)
 			}
+			if cfg.NeedsSystemDefaultPrompt == nil || !cfg.NeedsSystemDefaultPrompt() {
+				t.Fatal("NeedsSystemDefaultPrompt 未正确接入")
+			}
+			if cfg.OnOpenDefaultSettings == nil {
+				t.Fatal("OnOpenDefaultSettings 未正确接入")
+			}
+			cfg.OnOpenDefaultSettings()
 			cfg.OnLaunchApp(`E:\Apps\Foolscap`)
 			return 0
 		},
@@ -177,10 +218,23 @@ func TestRunInstallerInteractiveWiring(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("期望退出码 0，实际 %d", code)
 	}
-	if gotOpts.InstallDir != `E:\Apps\Foolscap` || gotOpts.DesktopShortcut || !gotOpts.RegisterOpenWith {
+	if gotOpts.InstallDir != `E:\Apps\Foolscap` || gotOpts.DesktopShortcut || !gotOpts.RegisterOpenWith || !gotOpts.SetDefaultApp {
 		t.Fatalf("OnExecute 传递选项异常：%+v", gotOpts)
+	}
+	if !conflictChecked {
+		t.Fatal("NeedsSystemDefaultPrompt 回调未触发")
+	}
+	if !openedDefaultSettings {
+		t.Fatal("OnOpenDefaultSettings 回调未触发")
 	}
 	if launchedDir != `E:\Apps\Foolscap` {
 		t.Fatalf("OnLaunchApp 路径异常：%q", launchedDir)
+	}
+}
+
+func TestDefaultInstallRunnerWiring(t *testing.T) {
+	r := defaultInstallRunner()
+	if r.hasConflictingUserChoice == nil || r.openDefaultAppsSettings == nil {
+		t.Fatal("defaultInstallRunner 未接入默认应用冲突检测或设置页打开函数")
 	}
 }

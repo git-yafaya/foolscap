@@ -89,11 +89,24 @@ func performInstallWith(
 		}
 	}
 
+	needNotify := false
 	if opts.RegisterOpenWith {
-		emit(0.84, "正在注册“打开方式”菜单…")
+		emit(0.82, "正在注册“打开方式”菜单…")
 		if err := registerOpenWith(deps.reg, installDir); err != nil {
 			return err
 		}
+		needNotify = true
+	}
+
+	if opts.SetDefaultApp {
+		emit(0.88, "正在注册默认文件关联…")
+		if err := registerDefaultApp(deps.reg, installDir); err != nil {
+			return err
+		}
+		needNotify = true
+	}
+
+	if needNotify {
 		deps.notifyShell()
 	}
 
@@ -134,6 +147,22 @@ func LaunchInstalledApp(installDir string) error {
 		return err
 	}
 	return windows.ShellExecute(0, verbPtr, filePtr, nil, dirPtr, windows.SW_SHOWNORMAL)
+}
+
+const defaultAppsSettingsURI = "ms-settings:defaultapps?registeredAppMachine=" + RegisteredAppKey
+
+// OpenDefaultAppsSettings 打开 Windows 系统设置中稿纸的默认应用页，优先通过 explorer.exe 拉起以避免管理员权限冲突。
+func OpenDefaultAppsSettings() error {
+	if err := exec.Command("explorer.exe", defaultAppsSettingsURI).Start(); err == nil {
+		return nil
+	}
+
+	verbPtr, _ := windows.UTF16PtrFromString("open")
+	uriPtr, err := windows.UTF16PtrFromString(defaultAppsSettingsURI)
+	if err != nil {
+		return err
+	}
+	return windows.ShellExecute(0, verbPtr, uriPtr, nil, nil, windows.SW_SHOWNORMAL)
 }
 
 func defaultInstallDeps() installDeps {

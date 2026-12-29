@@ -20,7 +20,7 @@ func RenderPreviewPNG(cfg Config, statePreview string, dpi int, outPath string) 
 	st := newUIState(cfg)
 	st.drawOuterBorder = true
 	if !applyPreviewState(st, statePreview) {
-		return fmt.Errorf("不支持的预览状态 %q（仅支持 ready、running-warn、progress、done）", statePreview)
+		return fmt.Errorf("不支持的预览状态 %q（仅支持 ready、running-warn、progress、done、done-default-prompt）", statePreview)
 	}
 
 	w := scaleSize(logicalWidth, dpi)
@@ -249,7 +249,8 @@ func drawReadyBody(c *offscreenCanvas, st *uiState, l layout) {
 	if st.cfg.Mode == ModeInstall {
 		drawButton(c, st, l.browseBtn, ctrlBrowse, "更改…", btnSecondary)
 		drawCheckbox(c, st, l.checkDesktop, ctrlCheckDesktop, st.opts.DesktopShortcut, "创建桌面快捷方式", "")
-		drawCheckbox(c, st, l.checkOpenWith, ctrlCheckOpenWith, st.opts.RegisterOpenWith, "添加到右键“打开方式”菜单（不修改默认程序）", "")
+		drawCheckbox(c, st, l.checkOpenWith, ctrlCheckOpenWith, st.opts.RegisterOpenWith, "添加到右键“打开方式”菜单", "")
+		drawCheckbox(c, st, l.checkDefaultApp, ctrlCheckDefaultApp, st.opts.SetDefaultApp, "设为文本与 Markdown 文件的默认程序（.txt、.md 等）", "")
 		if st.warningText != "" {
 			drawWarningBanner(c, l.warningBox, st.warningText)
 		}
@@ -340,9 +341,20 @@ func drawDoneBody(c *offscreenCanvas, st *uiState, l layout) {
 	c.fillRoundedRect(l.doneCard, cardRadius, colRaised)
 	c.strokeRoundedRectInset(l.doneCard, cardRadius, 1, colLine)
 
+	showDefaultPrompt := shouldShowDefaultPrompt(st)
+
+	badgeOffsetY := float32(48)
+	headlineOffsetY := float32(82)
+	detailOffsetY := float32(112)
+	if showDefaultPrompt {
+		badgeOffsetY = 44
+		headlineOffsetY = 74
+		detailOffsetY = 102
+	}
+
 	// 居中墨绿圆形对勾徽章。
 	cx := c.s(l.doneCard.X + l.doneCard.W/2)
-	cy := c.s(l.doneCard.Y + 46)
+	cy := c.s(l.doneCard.Y + badgeOffsetY)
 	c.fillCirclePx(cx, cy, c.s(22), colBadgeHalo)
 	c.fillCirclePx(cx, cy, c.s(16), colAccent)
 	checkPts := []gpPointF{
@@ -373,7 +385,7 @@ func drawDoneBody(c *offscreenCanvas, st *uiState, l layout) {
 
 	c.drawText(headline, rectF{
 		X: l.doneCard.X + 16,
-		Y: l.doneCard.Y + 78,
+		Y: l.doneCard.Y + headlineOffsetY,
 		W: l.doneCard.W - 32,
 		H: 24,
 	}, textOpts{
@@ -386,7 +398,7 @@ func drawDoneBody(c *offscreenCanvas, st *uiState, l layout) {
 
 	c.drawText(detail, rectF{
 		X: l.doneCard.X + 18,
-		Y: l.doneCard.Y + 106,
+		Y: l.doneCard.Y + detailOffsetY,
 		W: l.doneCard.W - 36,
 		H: 22,
 	}, textOpts{
@@ -397,7 +409,26 @@ func drawDoneBody(c *offscreenCanvas, st *uiState, l layout) {
 		vAlign: stringAlignmentCenter,
 	})
 
+	if showDefaultPrompt {
+		c.drawText("部分后缀受系统保护，可在系统设置中一键确认默认关联。", rectF{
+			X: l.doneCard.X + 18,
+			Y: l.doneCard.Y + 132,
+			W: l.doneCard.W - 36,
+			H: 30,
+		}, textOpts{
+			size:   12,
+			weight: fwRegular,
+			color:  colMuted,
+			hAlign: stringAlignmentCenter,
+			vAlign: stringAlignmentCenter,
+			wrap:   true,
+		})
+	}
+
 	if st.cfg.Mode == ModeInstall {
+		if showDefaultPrompt {
+			drawButton(c, st, l.doneDefaultBtn, ctrlDoneDefaultSettings, "默认应用设置…", btnSecondary)
+		}
 		drawButton(c, st, l.doneSecondBtn, ctrlDoneSecondary, "完成", btnSecondary)
 		drawButton(c, st, l.donePrimeBtn, ctrlDonePrimary, "打开稿纸", btnAccent)
 		return

@@ -1,23 +1,31 @@
 //go:build windows
 
-// 本文件封装 Windows 64 位视图注册表操作，负责写入与清理“打开方式”候选列表及系统卸载信息。
+// 本文件封装 Windows 64 位视图注册表操作，负责写入与清理“打开方式”候选列表、默认程序关联及系统卸载信息。
 package setup
 
 import (
 	"errors"
 	"fmt"
 	"path/filepath"
+	"strings"
 
 	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 )
 
 const (
-	openWithAppKeyPath = `Software\Classes\Applications\` + ExeName
-	shcneAssocChanged  = 0x08000000
-	shcnfIDList        = 0x0000
-	regKeyWow6464      = 0x0100
+	openWithAppKeyPath     = `Software\Classes\Applications\` + ExeName
+	progIDKeyPath          = `Software\Classes\` + ProgID
+	progIDDescription      = "稿纸文本文档"
+	defaultAppRootKeyPath  = `Software\` + RegisteredAppKey
+	registeredAppsKeyPath  = `Software\RegisteredApplications`
+	defaultBackupValueName = "Foolscap_Backup"
+	shcneAssocChanged      = 0x08000000
+	shcnfIDList            = 0x0000
+	regKeyWow6464          = 0x0100
 )
+
+var userChoiceCheckExtensions = []string{".txt", ".md"}
 
 var (
 	modAdvapi32        = windows.NewLazySystemDLL("advapi32.dll")
@@ -39,20 +47,57 @@ type regStore interface {
 	getString(root regRoot, path, name string) (string, error)
 	setString(root regRoot, path, name, value string) error
 	setDWORD(root regRoot, path, name string, value uint32) error
+	deleteValue(root regRoot, path, name string) error
 	deleteTree(root regRoot, path string) error
 }
 
-type winRegStore struct{}
+type winRegStore struct {
+	overrideRoot registry.Key
+	prefix       string
+}
 
-func (winRegStore) rootKey(root regRoot) registry.Key {
-	if root == regHKCU {
-		return registry.CURRENT_USER
+// newScopedWinRegStore 构造限定在指定根键与前缀子树下的真实注册表存取器，用于无副作用隔离测试。
+func newScopedWinRegStore(root registry.Key, prefix string) winRegStore {
+	return winRegStore{
+		overrideRoot: root,
+		prefix:       strings.Trim(prefix, `\`),
 	}
-	return registry.LOCAL_MACHINE
+}
+
+func (w winRegStore) resolve(root regRoot, path string) (registry.Key, string) {
+	cleaned := strings.Trim(path, `\`)
+	if w.prefix != "" {
+		base := w.overrideRoot
+		if base == 0 {
+			base = registry.CURRENT_USER
+		}
+		hive := "HKLM"
+		if root == regHKCU {
+			hive = "HKCU"
+		}
+		if cleaned == "" {
+			return base, w.prefix + `\` + hive
+		}
+		return base, w.prefix + `\` + hive + `\` + cleaned
+	}
+	if w.overrideRoot != 0 {
+		return w.overrideRoot, cleaned
+	}
+	if root == regHKCU {
+		return registry.CURRENT_USER, cleaned
+	}
+	return registry.LOCAL_MACHINE, cleaned
+}
+
+func isRegNotExist(err error) bool {
+	return errors.Is(err, registry.ErrNotExist) ||
+		errors.Is(err, windows.ERROR_FILE_NOT_FOUND) ||
+		errors.Is(err, windows.ERROR_PATH_NOT_FOUND)
 }
 
 func (w winRegStore) getString(root regRoot, path, name string) (string, error) {
-	k, err := registry.OpenKey(w.rootKey(root), path, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	base, fullPath := w.resolve(root, path)
+	k, err := registry.OpenKey(base, fullPath, registry.QUERY_VALUE|registry.WOW64_64KEY)
 	if err != nil {
 		return "", err
 	}
@@ -62,7 +107,8 @@ func (w winRegStore) getString(root regRoot, path, name string) (string, error) 
 }
 
 func (w winRegStore) setString(root regRoot, path, name, value string) error {
-	k, _, err := registry.CreateKey(w.rootKey(root), path, registry.SET_VALUE|registry.WOW64_64KEY)
+	base, fullPath := w.resolve(root, path)
+	k, _, err := registry.CreateKey(base, fullPath, registry.SET_VALUE|registry.WOW64_64KEY)
 	if err != nil {
 		return err
 	}
@@ -71,7 +117,8 @@ func (w winRegStore) setString(root regRoot, path, name, value string) error {
 }
 
 func (w winRegStore) setDWORD(root regRoot, path, name string, value uint32) error {
-	k, _, err := registry.CreateKey(w.rootKey(root), path, registry.SET_VALUE|registry.WOW64_64KEY)
+	base, fullPath := w.resolve(root, path)
+	k, _, err := registry.CreateKey(base, fullPath, registry.SET_VALUE|registry.WOW64_64KEY)
 	if err != nil {
 		return err
 	}
@@ -79,22 +126,42 @@ func (w winRegStore) setDWORD(root regRoot, path, name string, value uint32) err
 	return k.SetDWordValue(name, value)
 }
 
+func (w winRegStore) deleteValue(root regRoot, path, name string) error {
+	base, fullPath := w.resolve(root, path)
+	k, err := registry.OpenKey(base, fullPath, registry.SET_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		if isRegNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	defer k.Close()
+	if err := k.DeleteValue(name); err != nil && !isRegNotExist(err) {
+		return err
+	}
+	return nil
+}
+
 func (w winRegStore) deleteTree(root regRoot, path string) error {
-	base := w.rootKey(root)
+	base, fullPath := w.resolve(root, path)
+	return deleteRegTree64(base, fullPath)
+}
+
+func deleteRegTree64(base registry.Key, path string) error {
 	k, err := registry.OpenKey(base, path, registry.ENUMERATE_SUB_KEYS|registry.WOW64_64KEY)
 	if err != nil {
-		if errors.Is(err, registry.ErrNotExist) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+		if isRegNotExist(err) {
 			return nil
 		}
 		return err
 	}
 	subkeys, readErr := k.ReadSubKeyNames(-1)
 	_ = k.Close()
-	if readErr != nil && !errors.Is(readErr, registry.ErrNotExist) {
+	if readErr != nil && !isRegNotExist(readErr) {
 		return readErr
 	}
 	for _, sub := range subkeys {
-		if err := w.deleteTree(root, path+`\`+sub); err != nil {
+		if err := deleteRegTree64(base, path+`\`+sub); err != nil {
 			return err
 		}
 	}
@@ -178,6 +245,131 @@ func unregisterOpenWith(store regStore) error {
 		}
 	}
 	return firstErr
+}
+
+// registerDefaultApp 注册 ProgID、Windows 默认应用 Capabilities 以及安全文本后缀的默认关联与原关联备份。
+func registerDefaultApp(store regStore, installDir string) error {
+	exePath := filepath.Join(installDir, ExeName)
+	command := fmt.Sprintf(`"%s" "%%1"`, exePath)
+
+	if err := store.setString(regHKLM, progIDKeyPath, "", progIDDescription); err != nil {
+		return fmt.Errorf("写入默认文档类型描述失败：%w", err)
+	}
+	if err := store.setString(regHKLM, progIDKeyPath+`\DefaultIcon`, "", exePath+",0"); err != nil {
+		return fmt.Errorf("写入默认文档图标失败：%w", err)
+	}
+	if err := store.setString(regHKLM, progIDKeyPath+`\shell\open\command`, "", command); err != nil {
+		return fmt.Errorf("写入默认文档打开命令失败：%w", err)
+	}
+
+	if err := store.setString(regHKLM, CapabilitiesRegKey, "ApplicationName", AppName); err != nil {
+		return fmt.Errorf("写入默认应用名称失败：%w", err)
+	}
+	if err := store.setString(regHKLM, CapabilitiesRegKey, "ApplicationDescription", AppDescription); err != nil {
+		return fmt.Errorf("写入默认应用描述失败：%w", err)
+	}
+
+	fileAssocKey := CapabilitiesRegKey + `\FileAssociations`
+	for _, ext := range DefaultAppExtensions {
+		if err := store.setString(regHKLM, fileAssocKey, ext, ProgID); err != nil {
+			return fmt.Errorf("写入默认应用支持后缀 %s 失败：%w", ext, err)
+		}
+	}
+	if err := store.setString(regHKLM, registeredAppsKeyPath, RegisteredAppKey, CapabilitiesRegKey); err != nil {
+		return fmt.Errorf("写入系统已注册应用列表失败：%w", err)
+	}
+
+	for _, ext := range DefaultAppExtensions {
+		extKey := fmt.Sprintf(`Software\Classes\%s`, ext)
+		if err := store.setString(regHKLM, extKey+`\OpenWithProgids`, ProgID, ""); err != nil {
+			return fmt.Errorf("写入 %s OpenWithProgids 失败：%w", ext, err)
+		}
+
+		curDefault, err := store.getString(regHKLM, extKey, "")
+		if err != nil && !isRegNotExist(err) {
+			return fmt.Errorf("读取 %s 原默认关联失败：%w", ext, err)
+		}
+		if !strings.EqualFold(curDefault, ProgID) {
+			// 仅在尚未存在备份值时记录原关联，避免重装或覆盖安装时覆盖用户最初的默认程序。
+			if _, bErr := store.getString(regHKLM, extKey, defaultBackupValueName); isRegNotExist(bErr) {
+				if err := store.setString(regHKLM, extKey, defaultBackupValueName, curDefault); err != nil {
+					return fmt.Errorf("备份 %s 原默认关联失败：%w", ext, err)
+				}
+			} else if bErr != nil {
+				return fmt.Errorf("读取 %s 默认关联备份失败：%w", ext, bErr)
+			}
+			if err := store.setString(regHKLM, extKey, "", ProgID); err != nil {
+				return fmt.Errorf("写入 %s 默认关联失败：%w", ext, err)
+			}
+		}
+	}
+	return nil
+}
+
+// unregisterDefaultApp 清理稿纸的默认程序注册，并在当前默认关联仍指向稿纸时还原先前备份的关联。
+func unregisterDefaultApp(store regStore) error {
+	var firstErr error
+	recordErr := func(err error) {
+		if err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+
+	for _, ext := range DefaultAppExtensions {
+		extKey := fmt.Sprintf(`Software\Classes\%s`, ext)
+		recordErr(store.deleteValue(regHKLM, extKey+`\OpenWithProgids`, ProgID))
+
+		curDefault, err := store.getString(regHKLM, extKey, "")
+		if err == nil && strings.EqualFold(curDefault, ProgID) {
+			backup, bErr := store.getString(regHKLM, extKey, defaultBackupValueName)
+			if bErr == nil && backup != "" {
+				recordErr(store.setString(regHKLM, extKey, "", backup))
+			} else {
+				recordErr(store.deleteValue(regHKLM, extKey, ""))
+			}
+			recordErr(store.deleteValue(regHKLM, extKey, defaultBackupValueName))
+		} else if _, bErr := store.getString(regHKLM, extKey, defaultBackupValueName); bErr == nil {
+			// 其他程序已接管该后缀的默认关联，保留其设置，仅清除稿纸遗留的备份值。
+			recordErr(store.deleteValue(regHKLM, extKey, defaultBackupValueName))
+		}
+	}
+
+	recordErr(store.deleteValue(regHKLM, registeredAppsKeyPath, RegisteredAppKey))
+	recordErr(store.deleteTree(regHKLM, defaultAppRootKeyPath))
+	recordErr(store.deleteTree(regHKLM, progIDKeyPath))
+	return firstErr
+}
+
+// HasConflictingUserChoice 检查 .txt 或 .md 是否存在指向其他程序的 Windows UserChoice 锁定项。
+func HasConflictingUserChoice() bool {
+	return hasConflictingUserChoiceWith(winRegStore{})
+}
+
+func hasConflictingUserChoiceWith(store regStore) bool {
+	for _, ext := range userChoiceCheckExtensions {
+		if progID, ok := readUserChoiceProgID(store, ext); ok && !strings.EqualFold(progID, ProgID) {
+			return true
+		}
+	}
+	return false
+}
+
+func readUserChoiceProgID(store regStore, ext string) (string, bool) {
+	// Windows 11 24H2 起优先使用 UserChoiceLatest\ProgId，旧版本回退读取 UserChoice。
+	paths := []string{
+		fmt.Sprintf(`Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\%s\UserChoiceLatest\ProgId`, ext),
+		fmt.Sprintf(`Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\%s\UserChoice`, ext),
+	}
+	for _, path := range paths {
+		progID, err := store.getString(regHKCU, path, "ProgId")
+		if err != nil {
+			continue
+		}
+		if trimmed := strings.TrimSpace(progID); trimmed != "" {
+			return trimmed, true
+		}
+	}
+	return "", false
 }
 
 // writeUninstallRegistry 写入 Windows“已安装的应用”卸载条目与安装位置元数据。

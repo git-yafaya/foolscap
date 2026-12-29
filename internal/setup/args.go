@@ -8,12 +8,13 @@ import (
 
 const (
 	flagSilent      = "/S"
+	flagDefault     = "/DEFAULT"
 	flagPurge       = "/PURGE"
 	flagDirPrefix   = "/D="
 	flagRunFromTemp = "--run-from-temp="
 )
 
-// ParseInstallArgs 解析安装程序的命令行参数，支持 /S（忽略大小写）与 /D=<路径>（兼容未加引号的尾部含空格路径）。
+// ParseInstallArgs 解析安装程序的命令行参数，支持 /S、/DEFAULT（均忽略大小写）与 /D=<路径>（兼容未加引号的尾部含空格路径）。
 func ParseInstallArgs(args []string) InstallCLIArgs {
 	var parsed InstallCLIArgs
 	for i := 0; i < len(args); i++ {
@@ -22,12 +23,16 @@ func ParseInstallArgs(args []string) InstallCLIArgs {
 			parsed.Silent = true
 			continue
 		}
+		if strings.EqualFold(arg, flagDefault) {
+			parsed.SetDefault = true
+			continue
+		}
 		if len(arg) >= len(flagDirPrefix) && strings.EqualFold(arg[:len(flagDirPrefix)], flagDirPrefix) {
 			parts := []string{arg[len(flagDirPrefix):]}
-			// 兼容 NSIS 风格的未加引号尾部 /D=D:\My Dir，向后拼接后续参数，直到遇到独立的 /S 开关。
+			// 兼容 NSIS 风格的未加引号尾部 /D=D:\My Dir，向后拼接后续参数，直到遇到独立的 /S 或 /DEFAULT 开关。
 			for i+1 < len(args) {
 				next := args[i+1]
-				if strings.EqualFold(next, flagSilent) {
+				if strings.EqualFold(next, flagSilent) || strings.EqualFold(next, flagDefault) {
 					break
 				}
 				i++

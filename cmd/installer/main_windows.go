@@ -17,26 +17,30 @@ const (
 )
 
 type installRunner struct {
-	defaultDir     func(string) string
-	normalizeDir   func(string) string
-	isAppRunning   func() bool
-	perform        func(setup.InstallOptions, []byte, []byte, func(float64, string)) error
-	launchApp      func(string) error
-	runUI          func(setupui.Config) int
-	appCompressed  []byte
-	uninstCompress []byte
+	defaultDir               func(string) string
+	normalizeDir             func(string) string
+	isAppRunning             func() bool
+	perform                  func(setup.InstallOptions, []byte, []byte, func(float64, string)) error
+	launchApp                func(string) error
+	hasConflictingUserChoice func() bool
+	openDefaultAppsSettings  func() error
+	runUI                    func(setupui.Config) int
+	appCompressed            []byte
+	uninstCompress           []byte
 }
 
 func defaultInstallRunner() installRunner {
 	return installRunner{
-		defaultDir:     setup.DefaultInstallDir,
-		normalizeDir:   setup.NormalizeSelectedFolder,
-		isAppRunning:   setup.IsAppRunning,
-		perform:        setup.PerformInstall,
-		launchApp:      setup.LaunchInstalledApp,
-		runUI:          setupui.Run,
-		appCompressed:  compressedAppPayload,
-		uninstCompress: compressedUninstallPayload,
+		defaultDir:               setup.DefaultInstallDir,
+		normalizeDir:             setup.NormalizeSelectedFolder,
+		isAppRunning:             setup.IsAppRunning,
+		perform:                  setup.PerformInstall,
+		launchApp:                setup.LaunchInstalledApp,
+		hasConflictingUserChoice: setup.HasConflictingUserChoice,
+		openDefaultAppsSettings:  setup.OpenDefaultAppsSettings,
+		runUI:                    setupui.Run,
+		appCompressed:            compressedAppPayload,
+		uninstCompress:           compressedUninstallPayload,
 	}
 }
 
@@ -76,6 +80,7 @@ func runInstaller(args []string, r installRunner) int {
 			InstallDir:       initialDir,
 			DesktopShortcut:  true,
 			RegisterOpenWith: true,
+			SetDefaultApp:    cli.SetDefault,
 		}, nil)
 		if err != nil {
 			if errors.Is(err, setup.ErrAppRunning) {
@@ -97,10 +102,17 @@ func runInstaller(args []string, r installRunner) int {
 				InstallDir:       opts.InstallDir,
 				DesktopShortcut:  opts.DesktopShortcut,
 				RegisterOpenWith: opts.RegisterOpenWith,
+				SetDefaultApp:    opts.SetDefaultApp,
 			}, report)
 		},
 		OnLaunchApp: func(installDir string) {
 			_ = r.launchApp(installDir)
+		},
+		NeedsSystemDefaultPrompt: r.hasConflictingUserChoice,
+		OnOpenDefaultSettings: func() {
+			if r.openDefaultAppsSettings != nil {
+				_ = r.openDefaultAppsSettings()
+			}
 		},
 	})
 }

@@ -27,7 +27,7 @@ go install github.com/wailsapp/wails/v2/cmd/wails@latest
 & "$(go env GOPATH)\bin\wails.exe" build
 ```
 
-The built binary is written to `build/bin/foolscap.exe`; use `wails dev` for live desktop development. To build the native Go frameless Windows installer and uninstaller (registers Foolscap in "Open with" without changing default associations; no NSIS required), run from the repository root:
+The built binary is written to `build/bin/foolscap.exe`; use `wails dev` for live desktop development. To build the native Go frameless Windows installer and uninstaller (registers Foolscap in "Open with" by default without changing default associations, and provides an optional checkbox—or `/DEFAULT` in silent mode—to register Foolscap as the default program for common text & Markdown files with backup/restore on uninstall; no NSIS required), run from the repository root:
 
 ```powershell
 pwsh -File build/windows/build_installer.ps1

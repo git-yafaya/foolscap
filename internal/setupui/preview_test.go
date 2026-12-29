@@ -14,7 +14,7 @@ import (
 
 const previewDPI = 144
 
-// TestRenderPreviewPNGs 验证 150% DPI 下的安装确认、卸载确认与安装完成预览图均正确渲染。
+// TestRenderPreviewPNGs 验证 150% DPI 下的安装确认、警告条与默认应用提示完成页预览图均正确渲染。
 func TestRenderPreviewPNGs(t *testing.T) {
 	outDir := t.TempDir()
 	exportDir := strings.TrimSpace(os.Getenv("FOOLSCAP_PREVIEW_OUT_DIR"))
@@ -28,8 +28,8 @@ func TestRenderPreviewPNGs(t *testing.T) {
 		exportCopy   bool
 	}{
 		{
-			name:     "install_ready",
-			fileName: "install_ready.png",
+			name:     "install_ready_3opts",
+			fileName: "install_ready_3opts.png",
 			cfg: Config{
 				Mode:       ModeInstall,
 				Version:    "0.1.0",
@@ -39,14 +39,25 @@ func TestRenderPreviewPNGs(t *testing.T) {
 			exportCopy:   true,
 		},
 		{
-			name:     "uninstall_ready",
-			fileName: "uninstall_ready.png",
+			name:     "install_warn_3opts",
+			fileName: "install_warn_3opts.png",
 			cfg: Config{
-				Mode:       ModeUninstall,
+				Mode:       ModeInstall,
 				Version:    "0.1.0",
 				InitialDir: `D:\Foolscap`,
 			},
-			statePreview: "ready",
+			statePreview: "running-warn",
+			exportCopy:   true,
+		},
+		{
+			name:     "install_done_default",
+			fileName: "install_done_default.png",
+			cfg: Config{
+				Mode:       ModeInstall,
+				Version:    "0.1.0",
+				InitialDir: `D:\Foolscap`,
+			},
+			statePreview: "done-default-prompt",
 			exportCopy:   true,
 		},
 		{
@@ -58,17 +69,6 @@ func TestRenderPreviewPNGs(t *testing.T) {
 				InitialDir: `D:\Foolscap`,
 			},
 			statePreview: "done",
-			exportCopy:   true,
-		},
-		{
-			name:     "install_running_warn",
-			fileName: "install_running_warn.png",
-			cfg: Config{
-				Mode:       ModeInstall,
-				Version:    "0.1.0",
-				InitialDir: `D:\Foolscap`,
-			},
-			statePreview: "running-warn",
 		},
 		{
 			name:     "install_progress",
@@ -79,6 +79,16 @@ func TestRenderPreviewPNGs(t *testing.T) {
 				InitialDir: `D:\Foolscap`,
 			},
 			statePreview: "progress",
+		},
+		{
+			name:     "uninstall_ready",
+			fileName: "uninstall_ready.png",
+			cfg: Config{
+				Mode:       ModeUninstall,
+				Version:    "0.1.0",
+				InitialDir: `D:\Foolscap`,
+			},
+			statePreview: "ready",
 		},
 		{
 			name:     "uninstall_running_warn",
@@ -165,6 +175,9 @@ func TestInitialStateDefaults(t *testing.T) {
 	if !inst.opts.DesktopShortcut || !inst.opts.RegisterOpenWith {
 		t.Fatalf("安装模式默认应勾选桌面快捷方式与打开方式菜单: %+v", inst.opts)
 	}
+	if inst.opts.SetDefaultApp {
+		t.Fatalf("SetDefaultApp 必须默认不勾选: %+v", inst.opts)
+	}
 	if inst.opts.PurgeUserData {
 		t.Fatalf("PurgeUserData 必须默认不勾选")
 	}
@@ -200,18 +213,53 @@ func TestLayoutHitTestingAndFocus(t *testing.T) {
 		t.Fatalf("就绪阶段关闭按钮应可点击")
 	}
 
-	// Tab 顺时针循环所有安装确认页控件。
-	expectedOrder := []controlID{ctrlBrowse, ctrlCheckDesktop, ctrlCheckOpenWith, ctrlPrimary, ctrlBrowse}
+	// Tab 顺时针循环所有安装确认页控件（包含第 3 个默认程序复选框）。
+	expectedOrder := []controlID{ctrlBrowse, ctrlCheckDesktop, ctrlCheckOpenWith, ctrlCheckDefaultApp, ctrlPrimary, ctrlBrowse}
 	for i, want := range expectedOrder {
 		stepFocus(st, 1)
 		if st.focusID != want || !st.showFocusRing {
 			t.Fatalf("第 %d 次 Tab 焦点不符: got %v (ring=%v), want %v", i+1, st.focusID, st.showFocusRing, want)
 		}
 	}
-	// Shift+Tab 逆向回到主按钮。
+	// Shift+Tab 逆向回到主按钮，再逆向回到第 3 个复选框。
 	stepFocus(st, -1)
 	if st.focusID != ctrlPrimary {
 		t.Fatalf("Shift+Tab 应回退至 ctrlPrimary, got %v", st.focusID)
+	}
+	stepFocus(st, -1)
+	if st.focusID != ctrlCheckDefaultApp {
+		t.Fatalf("再次 Shift+Tab 应回退至 ctrlCheckDefaultApp, got %v", st.focusID)
+	}
+
+	// 验证第 3 个复选框点击命中与键盘 Space 切换，且带警告条时所有垂直区域无重叠。
+	st.warningText = runningWarningText(ModeInstall)
+	lw := computeLayout(st)
+	if lw.checkDesktop.Y+lw.checkDesktop.H >= lw.checkOpenWith.Y ||
+		lw.checkOpenWith.Y+lw.checkOpenWith.H >= lw.checkDefaultApp.Y ||
+		lw.checkDefaultApp.Y+lw.checkDefaultApp.H >= lw.warningBox.Y ||
+		lw.warningBox.Y+lw.warningBox.H >= lw.primaryBtn.Y ||
+		lw.primaryBtn.Y+lw.primaryBtn.H >= logicalHeight {
+		t.Fatalf("安装就绪页带警告条布局存在重叠或越界: desktop=%+v openWith=%+v defaultApp=%+v warn=%+v btn=%+v",
+			lw.checkDesktop, lw.checkOpenWith, lw.checkDefaultApp, lw.warningBox, lw.primaryBtn)
+	}
+
+	hit := hitTestControl(st, lw, lw.checkDefaultApp.X+12, lw.checkDefaultApp.Y+lw.checkDefaultApp.H/2)
+	if hit != ctrlCheckDefaultApp {
+		t.Fatalf("点击第 3 个复选框应命中 ctrlCheckDefaultApp, got %v", hit)
+	}
+	win := &setupWindow{st: st}
+	win.activateControl(hit)
+	if !st.opts.SetDefaultApp {
+		t.Fatalf("点击第 3 个复选框后 SetDefaultApp 应变为 true")
+	}
+	st.focusID = ctrlCheckDefaultApp
+	win.onKeyDown(vkSpace)
+	if st.opts.SetDefaultApp {
+		t.Fatalf("聚焦第 3 个复选框按 Space 后 SetDefaultApp 应切回 false")
+	}
+	win.onKeyDown(vkSpace)
+	if !st.opts.SetDefaultApp {
+		t.Fatalf("再次按 Space 后 SetDefaultApp 应切为 true")
 	}
 
 	// 进度阶段关闭按钮必须禁用，最小化仍可用。
@@ -222,6 +270,77 @@ func TestLayoutHitTestingAndFocus(t *testing.T) {
 	}
 	if hitTestControl(st, lp, lp.minimizeBtn.X+10, 16) != ctrlMinimize {
 		t.Fatalf("进度阶段最小化按钮应保持可用")
+	}
+}
+
+// TestDoneDefaultSettingsPrompt 验证安装完成页在受保护关联时的提示卡片、三按钮布局及回调行为。
+func TestDoneDefaultSettingsPrompt(t *testing.T) {
+	// 未勾选 SetDefaultApp 时保持双按钮布局。
+	stOff := newUIState(Config{
+		Mode:                     ModeInstall,
+		InitialDir:               `D:\Foolscap`,
+		NeedsSystemDefaultPrompt: func() bool { return true },
+	})
+	stOff.phase = phaseDone
+	lOff := computeLayout(stOff)
+	if lOff.doneDefaultBtn.W != 0 {
+		t.Fatalf("未勾选设为默认程序时不应显示默认应用设置按钮: %+v", lOff.doneDefaultBtn)
+	}
+	if got := focusOrder(stOff); len(got) != 2 || got[0] != ctrlDoneSecondary || got[1] != ctrlDonePrimary {
+		t.Fatalf("双按钮完成页焦点顺序不符: %+v", got)
+	}
+
+	// 勾选 SetDefaultApp 且系统存在冲突 UserChoice 时显示三按钮并支持回调。
+	promptChecks := 0
+	settingsOpened := 0
+	stOn := newUIState(Config{
+		Mode:       ModeInstall,
+		InitialDir: `D:\Foolscap`,
+		NeedsSystemDefaultPrompt: func() bool {
+			promptChecks++
+			return true
+		},
+		OnOpenDefaultSettings: func() {
+			settingsOpened++
+		},
+	})
+	stOn.opts.SetDefaultApp = true
+	stOn.phase = phaseDone
+
+	lOn := computeLayout(stOn)
+	if lOn.doneDefaultBtn.W <= 0 {
+		t.Fatalf("需要系统确认默认关联时应显示默认应用设置按钮")
+	}
+	if lOn.doneCard.Y+lOn.doneCard.H >= lOn.doneDefaultBtn.Y ||
+		lOn.doneDefaultBtn.X < contentMarginX ||
+		lOn.doneDefaultBtn.X+lOn.doneDefaultBtn.W >= lOn.doneSecondBtn.X ||
+		lOn.doneSecondBtn.X+lOn.doneSecondBtn.W >= lOn.donePrimeBtn.X ||
+		lOn.donePrimeBtn.X+lOn.donePrimeBtn.W > logicalWidth-contentMarginX {
+		t.Fatalf("三按钮完成页布局重叠或越界: card=%+v def=%+v sec=%+v pri=%+v",
+			lOn.doneCard, lOn.doneDefaultBtn, lOn.doneSecondBtn, lOn.donePrimeBtn)
+	}
+	if hitTestControl(stOn, lOn, lOn.doneDefaultBtn.X+20, lOn.doneDefaultBtn.Y+18) != ctrlDoneDefaultSettings {
+		t.Fatalf("默认应用设置按钮命中检测失败")
+	}
+	if got := focusOrder(stOn); len(got) != 3 || got[0] != ctrlDoneDefaultSettings || got[1] != ctrlDoneSecondary || got[2] != ctrlDonePrimary {
+		t.Fatalf("三按钮完成页焦点顺序不符: %+v", got)
+	}
+	// 重复布局计算不应反复查询系统注册表。
+	_ = computeLayout(stOn)
+	if promptChecks != 1 {
+		t.Fatalf("NeedsSystemDefaultPrompt 应缓存结果避免重复查询，实际调用 %d 次", promptChecks)
+	}
+
+	win := &setupWindow{st: stOn}
+	win.activateControl(ctrlDoneDefaultSettings)
+	stOn.focusID = ctrlDoneDefaultSettings
+	win.onKeyDown(vkSpace)
+	win.onKeyDown(vkReturn)
+	if settingsOpened != 3 {
+		t.Fatalf("点击及键盘激活默认应用设置按钮应触发 3 次回调，实际 %d 次", settingsOpened)
+	}
+	if stOn.phase != phaseDone {
+		t.Fatalf("打开系统默认应用设置不应改变完成页状态")
 	}
 }
 

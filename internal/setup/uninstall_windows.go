@@ -125,9 +125,12 @@ func performUninstallWith(opts UninstallOptions, report func(float64, string), d
 		}
 	}
 
-	emit(0.52, "正在清理“打开方式”菜单…")
+	emit(0.52, "正在清理“打开方式”与默认关联…")
 	if err := unregisterOpenWith(deps.reg); err != nil {
 		return fmt.Errorf("清理“打开方式”注册表失败：%w", err)
+	}
+	if err := unregisterDefaultApp(deps.reg); err != nil {
+		return fmt.Errorf("清理默认文件关联失败：%w", err)
 	}
 	deps.notifyShell()
 
