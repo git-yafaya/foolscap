@@ -1,6 +1,10 @@
-﻿Unicode true
+﻿# 本文件定义稿纸 Windows 安装与卸载包结构、默认磁盘选择、“打开方式”注册及卸载清理流程。
+
+Unicode true
 
 !include "wails_tools.nsh"
+!include "LogicLib.nsh"
+!include "FileFunc.nsh"
 
 # 版本号必须为四段数字
 VIProductVersion "${INFO_PRODUCTVERSION}.0"
@@ -37,17 +41,25 @@ ManifestDPIAware true
 
 !insertmacro FOOLSCAP_UNINSTALL_SUPPORT
 
+# 磁盘检测常量：仅选择非只读且剩余空间不少于 30 MB 的本地固定磁盘（DRIVE_FIXED = 3）
+!define FOOLSCAP_DRIVE_LETTER_A        65
+!define FOOLSCAP_DRIVE_LETTER_Z        90
+!define FOOLSCAP_DRIVE_FIXED           3
+!define FOOLSCAP_FILE_READ_ONLY_VOLUME 0x00080000
+!define FOOLSCAP_MIN_FREE_BYTES        31457280
+
 Name "${INFO_PRODUCTNAME}"
 OutFile "..\..\bin\${INFO_PROJECTNAME}-${ARCH}-installer.exe"
 !ifdef WAILS_INSTALL_SCOPE
   !if "${WAILS_INSTALL_SCOPE}" == "user"
-    InstallDir "$LOCALAPPDATA\Programs\${INFO_PRODUCTNAME}"
+    !define FOOLSCAP_DEFAULT_INSTDIR "$LOCALAPPDATA\Programs\${INFO_PRODUCTNAME}"
   !else
-    InstallDir "$PROGRAMFILES64\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
+    !define FOOLSCAP_DEFAULT_INSTDIR "$PROGRAMFILES64\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
   !endif
 !else
-  InstallDir "$PROGRAMFILES64\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
+  !define FOOLSCAP_DEFAULT_INSTDIR "$PROGRAMFILES64\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
 !endif
+InstallDir "${FOOLSCAP_DEFAULT_INSTDIR}"
 ShowInstDetails show
 ShowUnInstDetails show
 
@@ -144,8 +156,96 @@ ShowUnInstDetails show
     System::Call 'Shell32::SHChangeNotify(i 0x08000000, i 0, p 0, p 0)'
 !macroend
 
+# 校验系统架构，并按“命令行 /D= 参数 → 已安装目录 → 首个可用非系统固定磁盘 → 系统盘默认路径”确定初始安装目录
 Function .onInit
     !insertmacro wails.checkArchitecture
+
+    ${If} $INSTDIR != "${FOOLSCAP_DEFAULT_INSTDIR}"
+        Return
+    ${EndIf}
+
+    Push $0
+    Push $1
+    Push $2
+    Push $3
+    Push $4
+
+    # NSIS 启动时会将 /D= 从 $CMDLINE 剥离；若用户显式传入 /D=默认路径，读取原始命令行保留其选择
+    StrCpy $0 ""
+    System::Call 'kernel32::GetCommandLineW() p .r0'
+    ${If} $0 P<> 0
+        System::Call '*$0(&w${NSIS_MAX_STRLEN} .r0)'
+        ClearErrors
+        ${GetOptionsS} "$0" "/D=" $1
+        ${IfNot} ${Errors}
+            StrCpy $2 $1 1 -1
+            ${If} $2 == "\"
+                StrCpy $1 $1 -1
+            ${EndIf}
+            ${If} $1 == $INSTDIR
+                Goto foolscap_oninit_done
+            ${EndIf}
+        ${EndIf}
+    ${EndIf}
+
+    SetRegView 64
+    !ifdef WAILS_INSTALL_SCOPE
+      !if "${WAILS_INSTALL_SCOPE}" == "user"
+        ReadRegStr $0 HKCU "${UNINST_KEY}" "InstallLocation"
+      !else
+        ReadRegStr $0 HKLM "${UNINST_KEY}" "InstallLocation"
+      !endif
+    !else
+        ReadRegStr $0 HKLM "${UNINST_KEY}" "InstallLocation"
+    !endif
+    ${If} $0 != ""
+        StrCpy $1 $0 1 -1
+        ${If} $1 == "\"
+            StrCpy $0 $0 -1
+        ${EndIf}
+        ${If} $0 != ""
+            StrCpy $INSTDIR $0
+            Goto foolscap_oninit_done
+        ${EndIf}
+    ${EndIf}
+
+    StrCpy $0 $WINDIR 3
+    ${For} $1 ${FOOLSCAP_DRIVE_LETTER_A} ${FOOLSCAP_DRIVE_LETTER_Z}
+        IntFmt $2 "%c:\" $1
+        ${If} $2 != $0
+            System::Call 'kernel32::GetDriveTypeW(w r2) i .r3'
+            ${If} $3 = ${FOOLSCAP_DRIVE_FIXED}
+                StrCpy $4 0
+                System::Call 'kernel32::GetVolumeInformationW(w r2, p 0, i 0, p 0, p 0, *i .r4, p 0, i 0) i .r3'
+                IntOp $4 $4 & ${FOOLSCAP_FILE_READ_ONLY_VOLUME}
+                ${If} $3 <> 0
+                ${AndIf} $4 = 0
+                    StrCpy $4 0
+                    System::Call 'kernel32::GetDiskFreeSpaceExW(w r2, *l .r4, *l, *l) i .r3'
+                    ${If} $3 <> 0
+                    ${AndIf} $4 L>= ${FOOLSCAP_MIN_FREE_BYTES}
+                        !ifdef WAILS_INSTALL_SCOPE
+                          !if "${WAILS_INSTALL_SCOPE}" == "user"
+                            StrCpy $INSTDIR "$2Programs\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
+                          !else
+                            StrCpy $INSTDIR "$2Program Files\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
+                          !endif
+                        !else
+                          StrCpy $INSTDIR "$2Program Files\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
+                        !endif
+                        ${ExitFor}
+                    ${EndIf}
+                ${EndIf}
+            ${EndIf}
+        ${EndIf}
+    ${Next}
+
+    foolscap_oninit_done:
+    Pop $4
+    Pop $3
+    Pop $2
+    Pop $1
+    Pop $0
 FunctionEnd
 
 Section
@@ -182,7 +282,14 @@ Section "uninstall"
     Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
     !insertmacro wails.deleteUninstaller
     RMDir "$INSTDIR"
-    ${If} $INSTDIR == "$PROGRAMFILES64\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
-        RMDir "$INSTDIR\.."
+
+    Push $0
+    Push $1
+    ${GetParent} "$INSTDIR" $0
+    ${GetFileName} "$0" $1
+    ${If} $1 == "${INFO_COMPANYNAME}"
+        RMDir "$0"
     ${EndIf}
+    Pop $1
+    Pop $0
 SectionEnd
