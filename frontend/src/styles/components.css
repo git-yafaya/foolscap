@@ -1,7 +1,7 @@
 /* 通用部件：输入框、按钮、菜单、分段选择、确认框和提示条，对应 src/ui。 */
 /* 输入框聚焦只加深边框 */
-.search-field, .menu-filter { border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); }
-.search-field:focus-within, .menu-filter:focus { border-color: var(--line-strong); }
+.search-field, .menu-filter, .palette-hex { border: 1px solid var(--line); border-radius: var(--radius); background: var(--raised); }
+.search-field:focus-within, .menu-filter:focus, .palette-hex:focus { border-color: var(--line-strong); }
 input { user-select: text; }
 input::placeholder { color: var(--muted); }
 input::selection { background: var(--selection); }
@@ -24,7 +24,7 @@ input::selection { background: var(--selection); }
 .menu-empty { padding: 4px 12px 12px; }
 .menu-filter { flex: none; height: 32px; margin: 6px 6px 1px; padding: 0 10px; }
 .menu hr { margin: 5px 8px; border: 0; border-top: 1px solid var(--line); }
-.menu-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 38px; padding: 0 5px 0 30px; }
+.menu-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 34px; padding: 0 5px 0 30px; }
 
 .segmented, .stepper { position: relative; display: flex; border-radius: var(--radius); background: var(--hover); }
 .segmented .indicator { top: 2px; bottom: 2px; border-radius: 4px; background: color-mix(in oklab, var(--raised), var(--ink) 14%); }
@@ -34,10 +34,38 @@ input::selection { background: var(--selection); }
 
 /* 确认框与提示条 */
 dialog { width: min(400px, calc(100vw - 32px)); padding: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); color: inherit; box-shadow: 0 16px 48px rgb(0 0 0 / 0.24); animation: pop var(--ease); }
-dialog::backdrop { background: rgb(0 0 0 / 0.28); animation: fade var(--ease); }
+dialog:modal { overscroll-behavior: contain; }
+dialog::backdrop { overflow: hidden; background: rgb(0 0 0 / 0.28); overscroll-behavior: contain; animation: fade var(--ease); }
 .dialog-body { padding: 20px; }
 dialog h2 { margin: 0 0 6px; font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
 dialog p { margin: 0; color: var(--muted); }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 20px; }
 .dialog-actions .danger { margin-right: auto; }
 .toast { position: fixed; bottom: 42px; left: 50%; z-index: 20; max-width: min(520px, calc(100vw - 32px)); padding: 9px 16px; border-radius: 8px; background: var(--ink); color: var(--paper); translate: -50%; animation: fade var(--ease); }
+
+/* 主题色板（主菜单与自定义调色盘） */
+.menu-palette { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; padding: 2px 5px 1px 30px; }
+.menu-palette > span { flex: none; line-height: 25px; white-space: nowrap; }
+.palette-grid { display: grid; grid-template-columns: repeat(3, minmax(74px, 1fr)); gap: 3px; }
+.palette-chip { display: inline-flex; align-items: center; gap: 5px; height: 25px; padding: 0 6px; border: 1px solid transparent; border-radius: var(--radius); color: var(--muted); font-size: 12px; white-space: nowrap; }
+.palette-chip:hover { background: var(--hover); color: var(--ink); }
+.palette-chip[aria-checked='true'], .palette-chip[aria-pressed='true'] { border-color: var(--line-strong); background: var(--hover); color: var(--ink); font-weight: 600; }
+.palette-swatch { display: inline-grid; flex: none; place-items: center; width: 13px; height: 13px; border: 1px solid var(--line-strong); border-radius: 50%; background: var(--swatch-paper); forced-color-adjust: none; }
+.palette-swatch::after { width: 5px; height: 5px; border-radius: 50%; background: var(--swatch-accent); content: ''; }
+:root[data-theme='system'] .palette-swatch[data-adaptive] { color-scheme: light dark; }
+:root[data-theme='light'] .palette-swatch[data-adaptive] { color-scheme: light; }
+:root[data-theme='dark'] .palette-swatch[data-adaptive] { color-scheme: dark; }
+
+.palette-dialog { width: min(420px, calc(100vw - 32px)); }
+.palette-starters { display: flex; flex-wrap: wrap; gap: 4px; margin: 12px 0 14px; }
+.palette-starters .palette-chip { height: 26px; padding: 0 8px; border-color: var(--line); }
+.palette-starters .palette-chip[aria-pressed='true'] { border-color: var(--line-strong); }
+.palette-fields { display: grid; gap: 10px; }
+.palette-row { display: grid; grid-template-columns: 1fr auto auto; align-items: center; gap: 10px; }
+.palette-picker { position: relative; display: block; width: 32px; height: 32px; border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--swatch-color); forced-color-adjust: none; }
+.palette-picker:has(:focus-visible) { outline: 1.5px solid color-mix(in oklab, transparent, var(--ink) 50%); outline-offset: 1px; }
+.palette-picker input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; opacity: 0; cursor: pointer; }
+.palette-hex { width: 96px; height: 32px; padding: 0 10px; font: 13px/1 var(--font-text); letter-spacing: 0.02em; }
+.palette-hex[aria-invalid='true'] { border-color: var(--danger); }
+.palette-contrast { margin-top: 14px; font-size: 12px; font-variant-numeric: tabular-nums; }
+.palette-contrast.warning { color: var(--danger); }

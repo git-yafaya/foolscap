@@ -30,7 +30,7 @@ Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，�
 - 编码与换行符：UTF-8、UTF-8 BOM、UTF-16 LE/BE、GBK，可转换，也可按另一种编码重新读取；CRLF、LF、CR 保存时沿用原文件写法。
 - Markdown 阅读模式：在标题栏切换“编辑 / 阅读”，或按 `Ctrl+E`；支持表格、任务清单、代码块上色与一键复制；桌面端支持相对路径本地图片（校验扩展名与文件头，上限 20 MB），外链仅允许 `http`、`https` 与 `mailto`。
 - Windows 集成：命令行参数打开（支持中文与空格路径）、单实例唤醒并新建标签页、Wails 原生文件拖放、Go 原生无边框安装与卸载程序（默认仅注册“打开方式”不改动默认程序，另提供可选勾选项与静默开关 `/DEFAULT` 将常见文本与 Markdown 文件设为默认程序，卸载时自动恢复原关联；零外部打包工具依赖）。
-- 查找替换、自动换行、行号、字号、浅色与深色；禁用 WebView2 页面缩放，由编辑器统一处理快捷键。
+- 查找替换、自动换行、行号、字号、浅色与深色、内置纸墨主题（稿纸、象牙白、宣纸、月白、净白）与自定义三色调色盘（`--paper`、`--ink`、`--accent`）；禁用 WebView2 页面缩放，由编辑器统一处理快捷键。
 
 ### 代码结构
 
@@ -58,9 +58,10 @@ frontend/
       encoding.js    字节与文本互转
       languages.js   后缀与语言的对应关系
       highlight.js   代码配色，编辑和阅读共用
+      themes.js      内置纸墨主题、自定义三色校验与对比度计算
     app/           操作流程：命令表、打开保存关闭、草稿、偏好
     editor/        CodeMirror 封装、查找替换、代码块
-    views/         界面区域：标签页、状态栏、主菜单、正文与阅读页、快捷键、窗口
+    views/         界面区域：标签页、状态栏、主菜单、调色盘、正文与阅读页、快捷键、窗口
     ui/            通用部件：菜单、确认框、提示条、分段选择、复制按钮
     styles/        样式，与 views 和 ui 对应；种子色在 tokens.css
   test/            单元测试和架构测试
@@ -88,7 +89,7 @@ frontend/
 | 新增系统功能 | `platform.js` |
 | 新增偏好 | `app/preferences.js` 的 `DEFAULTS` |
 | 新增界面区域 | `views/` 新建模块，订阅 `workspace` 事件，在 `main.js` 接入 |
-| 修改主题 | `styles/tokens.css` |
+| 修改或新增主题 | `core/themes.js`（预设三色与对比度校验）、`styles/tokens.css`（`--paper`、`--ink`、`--accent` 种子色）、`views/palette.js`（自定义三色调色盘） |
 
 ### 必须守住的约定
 

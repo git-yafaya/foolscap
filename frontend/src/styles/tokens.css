@@ -33,5 +33,31 @@
   --ease: 160ms cubic-bezier(0.2, 0, 0, 1);
 }
 
+:root[data-palette='ivory'] {
+  --paper: light-dark(#faf7f0, #1e1b18);
+  --ink: light-dark(#2b2620, #e8e1d5);
+  --accent: light-dark(#9a5b25, #d89a5b);
+}
+
+:root[data-palette='rice'] {
+  --paper: light-dark(#f3ede0, #1c1916);
+  --ink: light-dark(#28231e, #e4dccf);
+  --accent: light-dark(#a33e35, #df7568);
+}
+
+:root[data-palette='moonlight'] {
+  --paper: light-dark(#f2f5f9, #151a22);
+  --ink: light-dark(#1c2532, #dae2ec);
+  --accent: light-dark(#2b5f9e, #6aa3e8);
+}
+
+:root[data-palette='snow'] {
+  --paper: light-dark(#ffffff, #141517);
+  --ink: light-dark(#1b1d1f, #e5e7eb);
+  --accent: light-dark(#355c7d, #7aa2c7);
+}
+
 :root[data-theme='light'] { color-scheme: light; }
 :root[data-theme='dark'] { color-scheme: dark; }
+:root[data-palette='custom'][data-scheme='light'] { color-scheme: light; }
+:root[data-palette='custom'][data-scheme='dark'] { color-scheme: dark; }

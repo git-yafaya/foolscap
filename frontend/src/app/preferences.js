@@ -1,33 +1,101 @@
 // 本模块负责用户偏好：读取、修改、存储，并在变化时通知界面。
+import { DEFAULT_CUSTOM_COLORS, isValidPaletteId, sanitizeCustomColors } from '../core/themes.js'
 
 const FONT = { min: 10, max: 32, default: 15 }
-const DEFAULTS = { theme: 'system', fontSize: FONT.default, wrap: true, lineNumbers: true }
+const THEMES = new Set(['system', 'light', 'dark'])
+const DEFAULTS = {
+  theme: 'system',
+  palette: 'foolscap',
+  customColors: { ...DEFAULT_CUSTOM_COLORS },
+  fontSize: FONT.default,
+  wrap: true,
+  lineNumbers: true,
+}
+
+const clampFont = (size) => Math.min(FONT.max, Math.max(FONT.min, size))
+
+const cloneValues = (values) => ({ ...values, customColors: { ...values.customColors } })
+
+/** 校验并补全持久化读取到的偏好，兼容旧版本和损坏字段。 */
+function sanitizePreferences(saved) {
+  const raw = saved && typeof saved === 'object' && !Array.isArray(saved) ? saved : {}
+  return {
+    theme: THEMES.has(raw.theme) ? raw.theme : DEFAULTS.theme,
+    palette: isValidPaletteId(raw.palette) ? raw.palette : DEFAULTS.palette,
+    customColors: sanitizeCustomColors(raw.customColors, DEFAULT_CUSTOM_COLORS),
+    fontSize: typeof raw.fontSize === 'number' && Number.isFinite(raw.fontSize) ? clampFont(raw.fontSize) : DEFAULTS.fontSize,
+    wrap: typeof raw.wrap === 'boolean' ? raw.wrap : DEFAULTS.wrap,
+    lineNumbers: typeof raw.lineNumbers === 'boolean' ? raw.lineNumbers : DEFAULTS.lineNumbers,
+  }
+}
+
+/** 校验单个偏好写入值；无效时返回 undefined 以保留当前有效值。 */
+function normalizeEntry(key, value, current) {
+  switch (key) {
+    case 'theme':
+      return THEMES.has(value) ? value : undefined
+    case 'palette':
+      return isValidPaletteId(value) ? value : undefined
+    case 'customColors':
+      return value && typeof value === 'object' && !Array.isArray(value)
+        ? sanitizeCustomColors(value, current.customColors)
+        : undefined
+    case 'fontSize':
+      return typeof value === 'number' && Number.isFinite(value) ? clampFont(value) : undefined
+    case 'wrap':
+    case 'lineNumbers':
+      return typeof value === 'boolean' ? value : undefined
+    default:
+      return undefined
+  }
+}
 
 export async function loadPreferences({ platform, onError }) {
-  const values = { ...DEFAULTS, ...(await platform.load('preferences')) }
+  let saved = null
+  try {
+    saved = await platform.load('preferences')
+  } catch (error) {
+    onError?.(error)
+  }
+  const values = sanitizePreferences(saved)
   const listeners = []
 
+  /** 批量更新多个偏好，只通知界面并写入存储一次。 */
+  function update(patch) {
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return
+    let applied = false
+    for (const [key, value] of Object.entries(patch)) {
+      const next = normalizeEntry(key, value, values)
+      if (next === undefined) continue
+      values[key] = next
+      applied = true
+    }
+    if (!applied) return
+    const snapshot = cloneValues(values)
+    listeners.forEach((listener) => listener(snapshot))
+    platform.store('preferences', snapshot).catch(onError)
+  }
+
   function set(key, value) {
-    values[key] = value
-    listeners.forEach((listener) => listener(values))
-    platform.store('preferences', values).catch(onError)
+    update({ [key]: value })
   }
 
   return {
-    get: (key) => values[key],
+    get: (key) => (key === 'customColors' ? { ...values.customColors } : values[key]),
     set,
+    update,
     toggle: (key) => set(key, !values[key]),
 
     /** step 为 0 时恢复默认字号。 */
     zoom(step) {
       const size = step ? values.fontSize + step : FONT.default
-      set('fontSize', Math.min(FONT.max, Math.max(FONT.min, size)))
+      set('fontSize', clampFont(size))
     },
 
     /** 立即用当前值调用一次，之后每次变化再调用。 */
     subscribe(listener) {
       listeners.push(listener)
-      listener(values)
+      listener(cloneValues(values))
     },
   }
 }

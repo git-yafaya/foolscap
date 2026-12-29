@@ -7,6 +7,7 @@ import { createFiles } from '../src/app/files.js'
 import { loadPreferences } from '../src/app/preferences.js'
 import { isDirty } from '../src/core/document.js'
 import { encode } from '../src/core/encoding.js'
+import { DEFAULT_CUSTOM_COLORS } from '../src/core/themes.js'
 import { createWorkspace } from '../src/core/workspace.js'
 
 /** 用内存代替系统，choice 是确认框里要点的按钮。 */
@@ -103,7 +104,92 @@ test('偏好会存下，字号不超出范围', async () => {
   assert.equal(preferences.get('fontSize'), 32)
   preferences.zoom(0)
   preferences.toggle('wrap')
-  assert.deepEqual(JSON.parse(storage.preferences), { theme: 'system', fontSize: 15, wrap: false, lineNumbers: true })
+  assert.deepEqual(JSON.parse(storage.preferences), {
+    theme: 'system',
+    palette: 'foolscap',
+    customColors: { ...DEFAULT_CUSTOM_COLORS },
+    fontSize: 15,
+    wrap: false,
+    lineNumbers: true,
+  })
+})
+
+test('偏好兼容旧存储与损坏字段，并校验 palette 与 customColors 写入', async () => {
+  // 旧版存储缺少 palette 和 customColors，读取后自动补齐默认值
+  const legacy = setup()
+  legacy.storage.preferences = JSON.stringify({ theme: 'dark', fontSize: 18, wrap: false, lineNumbers: false })
+  const legacyPrefs = await loadPreferences({ platform: legacy.platform, onError: assert.fail })
+  assert.equal(legacyPrefs.get('theme'), 'dark')
+  assert.equal(legacyPrefs.get('palette'), 'foolscap')
+  assert.deepEqual(legacyPrefs.get('customColors'), DEFAULT_CUSTOM_COLORS)
+  assert.equal(legacyPrefs.get('fontSize'), 18)
+
+  // 损坏字段回退到安全默认值，合法部分保留并规范化
+  const corrupt = setup()
+  corrupt.storage.preferences = JSON.stringify({
+    theme: 'neon',
+    palette: 'unknown',
+    customColors: { paper: ' #FFF ', ink: 'not-hex', accent: '2f7a5c' },
+    fontSize: 999,
+    wrap: 'yes',
+    lineNumbers: null,
+  })
+  const corruptPrefs = await loadPreferences({ platform: corrupt.platform, onError: assert.fail })
+  assert.equal(corruptPrefs.get('theme'), 'system')
+  assert.equal(corruptPrefs.get('palette'), 'foolscap')
+  assert.deepEqual(corruptPrefs.get('customColors'), {
+    paper: '#ffffff',
+    ink: DEFAULT_CUSTOM_COLORS.ink,
+    accent: '#2f7a5c',
+  })
+  assert.equal(corruptPrefs.get('fontSize'), 32)
+  assert.equal(corruptPrefs.get('wrap'), true)
+  assert.equal(corruptPrefs.get('lineNumbers'), true)
+
+  // 读取抛错时上报 onError 并回退到默认偏好
+  const errors = []
+  const broken = setup()
+  broken.platform.load = async () => { throw new SyntaxError('Unexpected token') }
+  const brokenPrefs = await loadPreferences({ platform: broken.platform, onError: (error) => errors.push(error) })
+  assert.equal(errors.length, 1)
+  assert.equal(brokenPrefs.get('palette'), 'foolscap')
+
+  // set 校验 palette 和 customColors；update 原子写入只触发一次通知与落盘
+  const fresh = setup()
+  let storeCalls = 0
+  const baseStore = fresh.platform.store
+  fresh.platform.store = async (key, value) => {
+    storeCalls += 1
+    return baseStore(key, value)
+  }
+  const prefs = await loadPreferences({ platform: fresh.platform, onError: assert.fail })
+  const seen = []
+  prefs.subscribe((values) => seen.push(values))
+  assert.equal(seen.length, 1)
+
+  prefs.set('palette', 'ivory')
+  assert.equal(prefs.get('palette'), 'ivory')
+  prefs.set('palette', 'not-a-palette')
+  assert.equal(prefs.get('palette'), 'ivory')
+  prefs.set('customColors', 'not-an-object')
+  assert.deepEqual(prefs.get('customColors'), DEFAULT_CUSTOM_COLORS)
+
+  const storesBefore = storeCalls
+  const seenBefore = seen.length
+  prefs.update({
+    palette: 'custom',
+    customColors: { paper: '#181818', ink: '#ECECEC', accent: '7bc6a4' },
+  })
+  assert.equal(storeCalls, storesBefore + 1)
+  assert.equal(seen.length, seenBefore + 1)
+  assert.equal(prefs.get('palette'), 'custom')
+  assert.deepEqual(prefs.get('customColors'), { paper: '#181818', ink: '#ececec', accent: '#7bc6a4' })
+  assert.equal(JSON.parse(fresh.storage.preferences).palette, 'custom')
+
+  // 外部修改 get('customColors') 返回值不会污染内部状态
+  const leaked = prefs.get('customColors')
+  leaked.paper = '#000000'
+  assert.equal(prefs.get('customColors').paper, '#181818')
 })
 
 test('快捷键不重复，查找前会退出阅读模式', async () => {

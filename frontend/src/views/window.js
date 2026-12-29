@@ -1,9 +1,25 @@
 // 本模块负责整个窗口的事：主题与字号、窗口按钮、拖入文件和退出前的保护。
+import { isDarkColor, sanitizeCustomColors } from '../core/themes.js'
 import { byId, icon } from '../ui/dom.js'
 
-export function applyAppearance({ theme, fontSize }) {
-  document.documentElement.dataset.theme = theme
-  document.documentElement.style.setProperty('--font-size', `${fontSize}px`)
+const SEED_PROPERTIES = ['--paper', '--ink', '--accent']
+
+/** 将外观偏好应用到根元素；切回预设时清除内联种子色，避免遮挡样式表主题。 */
+export function applyAppearance({ theme, fontSize, palette = 'foolscap', customColors } = {}) {
+  const root = document.documentElement
+  root.dataset.theme = theme
+  root.style.setProperty('--font-size', `${fontSize}px`)
+  root.dataset.palette = palette
+  if (palette === 'custom') {
+    const colors = sanitizeCustomColors(customColors)
+    root.style.setProperty('--paper', colors.paper)
+    root.style.setProperty('--ink', colors.ink)
+    root.style.setProperty('--accent', colors.accent)
+    root.dataset.scheme = isDarkColor(colors.paper) ? 'dark' : 'light'
+    return
+  }
+  for (const name of SEED_PROPERTIES) root.style.removeProperty(name)
+  delete root.dataset.scheme
 }
 
 export function renderIcons() {
