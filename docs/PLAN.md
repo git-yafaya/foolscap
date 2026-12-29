@@ -21,7 +21,7 @@
 
 ## 当前进度
 
-Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，可执行文件 `build/bin/foolscap.exe` 已在 Windows 11 上构建并通过实测，并已在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布 `v0.1.0`–`v0.6.1` 预编译 Windows x64 安装包；浏览器预览模式继续保留可用。
+Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，可执行文件 `build/bin/foolscap.exe` 已在 Windows 11 上构建并通过实测，并已在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布 `v0.1.0`–`v0.6.2` 预编译 Windows x64 安装包；浏览器预览模式继续保留可用。
 
 - 桌面窗口：Wails v2.17.5 无边框窗口、自定义标题栏（左上角“打开 / 菜单”与标签页合一、右上角“编辑 / 阅读”切换、置顶按钮 `#pin` 与窗口按钮）、标题栏空白处双击最大化 / 三击就近贴靠左或右半屏（还原最大化并按 DWM 扩展边框内缩补偿）、高分屏清单与图标（`build/appicon.png`、`build/windows/icon.ico`）。
 - 文件读写与安全：原始字节读写（编码转换仅在 `core/encoding.js`）、同目录临时文件 + `MoveFileEx` 原子保存、按当前语言自动匹配保存后缀（未命名文档 `Ctrl+S` 与另存为预填规范后缀，已保存文件手动切换语言后保存可一键安全重命名并校验同名覆盖）、切回窗口批量检查外部修改（`StatFiles`，未改动静默热重载、已改动单次询问保留或重载）、外部修改时间冲突提示与强制覆盖、单文件 100 MB 上限。
@@ -172,8 +172,8 @@ frontend/
 | `resolveLocalLink` | 解析 Markdown 中的本地相对路径与 `file://` 链接，拦截 UNC/设备路径、目录及可执行/二进制文件后返回规范路径供新标签页打开 |
 | `readLocalImage` | 按 `.md` 所在目录读取相对路径图片，校验后缀与文件头魔数，上限 20 MB |
 | `setAlwaysOnTop` / `rememberWindowSide` / `snapNearestHalf` | 切换窗口置顶状态；记录双击前窗口偏向并在三击时还原最大化、补偿 DWM 透明边框后贴靠左/右半屏 |
-| `getAppVersion` / `getPreviousVersion` / `checkForUpdate` / `downloadAndApplyUpdate` | 查询当前版本、安装程序记录的升级前版本与 GitHub Releases 最新版（代理失败直连回退）；校验下载地址白名单与 SHA-256 后提权静默安装并重拉起 |
-| `listSystemFonts` / `getFontsState` / `downloadManagedFont` / `loadCachedFont` / `importLocalFont` / `removeImportedFont` | 经 Win32 `EnumFontFamiliesExW` 枚举本机字体；按白名单流式下载并魔数校验 4 款 `SIL OFL 1.1` 开源字体至 `%AppData%\Foolscap\fonts\` 离线缓存；支持本地 `.ttf`/`.otf`/`.woff2` 导入与移除 |
+| `getAppVersion` / `getPreviousVersion` / `checkForUpdate` / `downloadAndApplyUpdate` | 查询当前版本、安装程序记录的升级前版本与 GitHub Releases 最新版（代理失败直连回退）；校验下载地址白名单与 SHA-256、流式空闲断流超时（慢速稳定下载不受总时长截断）后提权静默安装并重拉起 |
+| `listSystemFonts` / `getFontsState` / `downloadManagedFont` / `loadCachedFont` / `importLocalFont` / `removeImportedFont` | 经 Win32 `EnumFontFamiliesExW` 枚举本机字体；按白名单流式下载（支持多镜像快速切源与空闲断流超时）并魔数校验 4 款 `SIL OFL 1.1` 开源字体至 `%AppData%\Foolscap\fonts\` 离线缓存；支持本地 `.ttf`/`.otf`/`.woff2` 导入与移除 |
 
 - 恢复草稿时，未改动的文件从磁盘重新读取且不在 `drafts.json` 中重复保存正文；文件已不存在时提示并跳过；草稿损坏时安全降级不阻塞启动。
 - 关闭窗口前经 `OnBeforeClose` 等待草稿刷写完毕再调用 `ConfirmClose` 退出。
@@ -185,7 +185,7 @@ frontend/
 - 已支持命令行参数打开文件（含中文、空格路径）并自动去重过滤选项开关。
 - 已接入 `SingleInstanceLock`，再次打开文件时唤醒现有窗口（仅在最小化时还原，避免取消最大化）并在新标签页打开；实测第二实例转发耗时 **22 ms**。
 - 已用纯 Go 原生无边框安装与卸载程序完全替代 NSIS（零外部打包工具依赖、安装阶段不依赖 WebView2）：
-  - **安装与卸载核心（`internal/setup/`）**：首次安装默认优先选择首个可用非系统固定磁盘的纯英文目录（如 `D:\Foolscap`，单盘环境回退至 `C:\Program Files\Foolscap`，覆盖安装与 `/D=` 参数保留原路径，目录浏览自动追加 `\Foolscap`）；支持 `/S`、`/D=`、`/DEFAULT`、`/PURGE` 以及供应用内更新衔接的 `--wait-pid=<PID>`、`--relaunch` 命令行开关（静默升级时经 `WaitForAppExit` 等待主进程与单实例互斥体释放，并通过 `DetectExistingInstallPreferences` 自动保留已有快捷方式与文件关联偏好）；通过单实例互斥体拦截运行中主程序；自动检查并按需引导 WebView2；原子写入 `foolscap.exe` 与 `uninstall.exe`；通过 COM `IShellLinkW` 创建开始菜单与可选桌面快捷方式；默认注册 `HKLM\Software\Classes\Applications\foolscap.exe` 与 33 种常见文本/代码后缀的 `OpenWithList` 并调用 `SHChangeNotify`，不改动用户默认程序；若勾选“设为默认程序”（或静默安装传入 `/DEFAULT`），则额外注册 `Foolscap.Document` ProgID、Windows 默认应用 `Capabilities` 及 11 种安全文本/Markdown/配置后缀（不含 `.html`/`.bat`/`.cmd`/`.ps1`/`.sh`），备份既有默认关联并在卸载时自动恢复，若系统 `UserChoice` 保护生效则在安装完成页提供“默认应用设置…”快捷跳转；卸载程序在交互模式下自动复制到 `%TEMP%` 重拉起并在退出时延迟自删（静默卸载延迟自删），可选清理 `%AppData%\Foolscap` 草稿偏好与 `%AppData%\foolscap.exe` WebView2 缓存（默认不勾选以保留草稿），并仅删除自身文件后非递归 `os.Remove` 清理安装目录；内置纯 Go AMD64 COFF `.syso` 生成器嵌入多尺寸 `icon.ico`、`PerMonitorV2` + `requireAdministrator` 清单与 `VS_VERSIONINFO`。
+  - **安装与卸载核心（`internal/setup/`）**：首次安装默认优先选择首个可用非系统固定磁盘的纯英文目录（如 `D:\Foolscap`，单盘环境回退至 `C:\Program Files\Foolscap`，覆盖安装保留原路径，目录浏览与 `/D=` 参数在末级非 `Foolscap` 且非已注册原安装目录时均自动追加 `\Foolscap`，安装入口前置拦截盘符根与 UNC 根路径避免误收紧共享目录权限）；支持 `/S`、`/D=`、`/DEFAULT`、`/PURGE` 以及供应用内更新衔接的 `--wait-pid=<PID>`、`--relaunch` 命令行开关（静默升级时经 `WaitForAppExit` 等待主进程与单实例互斥体释放，并通过 `DetectExistingInstallPreferences` 自动保留已有快捷方式与文件关联偏好；`--relaunch` 模式安装失败时弹出中文错误提示并在旧程序仍存在时尝试重拉起）；通过单实例互斥体拦截运行中主程序；自动检查并按需引导 WebView2；原子写入 `foolscap.exe` 与 `uninstall.exe`；通过 COM `IShellLinkW` 创建开始菜单与可选桌面快捷方式；默认注册 `HKLM\Software\Classes\Applications\foolscap.exe` 与 33 种常见文本/代码后缀的 `OpenWithList` 并调用 `SHChangeNotify`，不改动用户默认程序；若勾选“设为默认程序”（或静默安装传入 `/DEFAULT`），则额外注册 `Foolscap.Document` ProgID、Windows 默认应用 `Capabilities` 及 11 种安全文本/Markdown/配置后缀（不含 `.html`/`.bat`/`.cmd`/`.ps1`/`.sh`），备份既有默认关联并在卸载时自动恢复，若系统 `UserChoice` 保护生效则在安装完成页提供“默认应用设置…”快捷跳转；卸载程序在交互模式下自动复制到 `%TEMP%` 重拉起并在退出时延迟自删（静默卸载延迟自删），可选清理 `%AppData%\Foolscap` 草稿偏好与 `%AppData%\foolscap.exe` WebView2 缓存（默认不勾选以保留草稿），并仅删除自身文件后非递归 `os.Remove` 清理安装目录；内置纯 Go AMD64 COFF `.syso` 生成器嵌入多尺寸 `icon.ico`、`PerMonitorV2` + `requireAdministrator` 清单与 `VS_VERSIONINFO`。
   - **无边框绿格稿纸界面（`internal/setupui/`）**：基于 Win32 + DWM 圆角阴影 + 双缓冲 GDI+ 抗锯齿渲染（480×388 逻辑像素，支持 Per-Monitor DPI v2 与 `WM_DPICHANGED`，无闪烁）、严格复用 `tokens.css` 绿格稿纸色板与 `icon.svg` 矢量图标、调用现代 COM `IFileOpenDialog` 目录选择器并支持完整键盘导航。
   - **构建产物（`cmd/installer/`、`cmd/uninstaller/`、`build/windows/build_installer.ps1`）**：已通过 `pwsh -File build/windows/build_installer.ps1` 在 Windows 11 上构建生成 `build/bin/foolscap-amd64-installer.exe`（`13,600,256 B` / 约 **12.97 MiB**，内嵌 zlib 压缩的 `foolscap.exe` 与 `uninstall.exe`，并在构建结束自动清理临时 `.syso` 与暂存载荷；无 `embedpayload` 标签时使用空占位，保证全新克隆下 `go vet ./...` 与 `go test ./...` 直接通过）。
 
@@ -207,7 +207,8 @@ frontend/
     - [`v0.4.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.4.0)：`foolscap-0.4.0-amd64-installer.exe`（13,810,176 B / 约 13.17 MiB，新增类 iA Writer Markdown 静态微渲染与 H1–H6 六级配色、精细代码高亮、国内免代理多镜像按需下载 SIL OFL 1.1 字体与自定义字体弹窗、全局常驻阅读模式、桌面本地文件链接与 `#章节` 跳转、左上角主菜单与「显示」浮层、「关于」弹窗及跨版本升级自动展示更新内容）。
     - [`v0.5.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.5.0)：`foolscap-0.5.0-amd64-installer.exe`（13,814,272 B / 约 13.17 MiB，新增中英双字体自由混搭与 `unicode-range` 隔离、140 余种语言保存后缀自动匹配与安全原子重命名、语言搜索框滚动裁切修复及中英文 README 与 2×2 图集重塑）。
     - [`v0.6.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.6.0)：`foolscap-0.6.0-amd64-installer.exe`（13,830,656 B / 约 13.19 MiB，新增智能输入辅助与三层中文输入法防冲突保护、标签页拖拽与右键菜单、`Ctrl+Shift+T` 恢复标签与最近打开、`Ctrl+G` 跳转到行、阅读模式直接勾选任务与 `Ctrl+P` 分页打印、窗口获焦外部修改同步、无损 `Big5` / `Shift_JIS` 编解码及 GitHub Actions Windows CI 流水线）。
-    - [`v0.6.1`](https://github.com/git-yafaya/foolscap/releases/tag/v0.6.1)（最新）：`foolscap-0.6.1-amd64-installer.exe`（13,831,168 B / 约 13.19 MiB，开源许可证切换为 GNU GPL v3.0，修复 Windows 8.3 短路径临时目录快捷方式测试并接入 CI 状态徽章）。
+    - [`v0.6.1`](https://github.com/git-yafaya/foolscap/releases/tag/v0.6.1)：`foolscap-0.6.1-amd64-installer.exe`（13,831,168 B / 约 13.19 MiB，开源许可证切换为 GNU GPL v3.0，修复 Windows 8.3 短路径临时目录快捷方式测试并接入 CI 状态徽章）。
+    - [`v0.6.2`](https://github.com/git-yafaya/foolscap/releases/tag/v0.6.2)（最新）：`foolscap-0.6.2-amd64-installer.exe`（13,838,848 B / 约 13.20 MiB，修复慢速网络下载总时长封顶改为 30 秒断流超时、应用内更新失败提示与自动重开恢复，以及 `/D=` 自动补齐 `\Foolscap` 与盘符/UNC 根目录保护，关闭 Issues `#6`–`#8`）。
 - **待人工验证**：
   - 交互 GUI 手测：标题栏鼠标拖动与 Aero Snap 贴边、100% / 150% / 200% 多屏 DPI 跨屏拖动、微软拼音输入法候选框位置、资源管理器直接拖放文件到窗口。
   - 实机运行 `build/bin/foolscap-amd64-installer.exe` 验证安装流程、右键“打开方式”菜单、可选设为默认程序（含系统默认应用设置跳转与卸载恢复）与卸载向导（运行中拦截提示、默认保留草稿与勾选清理 `%AppData%\Foolscap`）；未签名程序可能触发 SmartScreen 警告，发布说明与 README 已写明。

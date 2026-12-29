@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.6.1'
+export const CURRENT_VERSION = '0.6.2'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,51 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.6.2',
+    previousVersion: '0.6.1',
+    date: '2026-12-29',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.6.2`,
+    summary: [
+      '稿纸 0.6.2 集中修复了应用内更新与安装程序的三项可靠性与安全问题：慢速网络下改为断流超时避免中途失败、更新失败时弹出说明并自动重开恢复稿纸，以及命令行 `/D=` 目录自动补齐 `\\Foolscap` 与根目录保护。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、偏好与字体缓存自动保留',
+            body: '覆盖安装或应用内更新升级后，未保存草稿、主题配色、双字体搭配及本地字体缓存均原样保留。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'fix',
+        label: '安全与修复',
+        layout: 'cards',
+        items: [
+          {
+            title: '慢速网络下载改为断流超时',
+            body: '移除应用内更新安装包与托管开源字体下载的总时长封顶，改为连续 30 秒无数据到达才中断并清理临时文件（字体镜像断流时独立取消并自动切源），避免慢速网络下下载中途被掐断。',
+          },
+          {
+            title: '更新失败提示与自动重开恢复',
+            body: '带 `--relaunch` 执行应用内更新时，若等待旧进程退出超时或安装出错，弹窗说明具体原因并提供手动下载指引；若旧进程已退出且原目录下 `foolscap.exe` 仍在则自动重新打开稿纸、完整恢复草稿（单独 `/S` 静默安装保持不弹窗）。',
+          },
+          {
+            title: '`/D=` 目录安全补齐与根目录保护',
+            body: '命令行 `/D=` 指定目录未以 `Foolscap` 结尾且非注册表既有安装路径时自动追加 `\\Foolscap`，并在写入任何文件前与权限加固入口双重拦截盘符根目录与 UNC 共享根目录，防止误收紧共用目录或盘符根目录权限。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.6.1',
     previousVersion: '0.6.0',
