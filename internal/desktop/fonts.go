@@ -31,7 +31,6 @@ const (
 	managedFontsDirName         = "managed"
 	importedFontsDirName        = "imported"
 	importedManifestName        = "manifest.json"
-	fontDownloadTimeout         = 90 * time.Second
 	fontResponseHeaderTimeout   = 8 * time.Second
 	maxManagedFontBytes         = 45 * 1024 * 1024
 	maxImportedFontBytes        = 50 * 1024 * 1024
@@ -246,27 +245,7 @@ func (a *App) DownloadManagedFont(fontID string) (*FontBinaryPayload, error) {
 			lastErr = err
 			continue
 		}
-		resp, closeIdle, reqErr := a.doHTTPWithProxyFallbackOptions(
-			context.Background(),
-			http.MethodGet,
-			src.URL,
-			headers,
-			fontDownloadTimeout,
-			fontResponseHeaderTimeout,
-			checkRedirect,
-		)
-		if reqErr != nil {
-			lastErr = reqErr
-			continue
-		}
-		var body []byte
-		var readErr error
-		if src.TarEntry != "" {
-			body, readErr = readFontFromTarGzResponse(resp, src.TarEntry, maxManagedFontBytes)
-		} else {
-			body, readErr = readBoundedFontBody(resp, maxManagedFontBytes)
-		}
-		closeIdle()
+		body, readErr := a.fetchManagedFontSource(src, headers, checkRedirect)
 		if readErr != nil {
 			lastErr = readErr
 			continue
@@ -583,12 +562,45 @@ func findCachedManagedFontPath(managedDir, id string) string {
 	return ""
 }
 
-func readBoundedFontBody(resp *http.Response, limit int64) ([]byte, error) {
+// fetchManagedFontSource 对单个字体镜像发起无总时长上限的流式下载，使用空闲读超时确保慢速稳定传输成功、停滞镜像及时切换。
+func (a *App) fetchManagedFontSource(
+	src managedFontSource,
+	headers map[string]string,
+	checkRedirect func(*http.Request, []*http.Request) error,
+) ([]byte, error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	resp, closeIdle, reqErr := a.doHTTPWithProxyFallbackOptions(
+		ctx,
+		http.MethodGet,
+		src.URL,
+		headers,
+		0,
+		fontResponseHeaderTimeout,
+		checkRedirect,
+	)
+	if reqErr != nil {
+		return nil, reqErr
+	}
+	defer closeIdle()
 	defer resp.Body.Close()
+
 	if resp.StatusCode != http.StatusOK {
 		return nil, fmt.Errorf("服务器返回异常状态码 %d", resp.StatusCode)
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+
+	idleReader := newIdleTimeoutReader(resp.Body, cancel, a.effectiveDownloadIdleTimeout())
+	defer idleReader.Stop()
+
+	if src.TarEntry != "" {
+		return extractFontFromTarGz(idleReader, src.TarEntry, maxManagedFontBytes)
+	}
+	return readBoundedFontReader(idleReader, maxManagedFontBytes)
+}
+
+func readBoundedFontReader(r io.Reader, limit int64) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, err
 	}
@@ -596,15 +608,6 @@ func readBoundedFontBody(resp *http.Response, limit int64) ([]byte, error) {
 		return nil, errors.New("字体文件大小异常")
 	}
 	return data, nil
-}
-
-// readFontFromTarGzResponse 流式解压白名单 npm 镜像 .tgz 并按精确条目名提取字体文件，严格限制压缩与解压上限防止炸弹。
-func readFontFromTarGzResponse(resp *http.Response, targetEntry string, maxFontBytes int64) ([]byte, error) {
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("镜像服务器返回异常状态码 %d", resp.StatusCode)
-	}
-	return extractFontFromTarGz(resp.Body, targetEntry, maxFontBytes)
 }
 
 func extractFontFromTarGz(r io.Reader, targetEntry string, maxFontBytes int64) ([]byte, error) {

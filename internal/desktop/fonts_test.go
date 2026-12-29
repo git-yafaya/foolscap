@@ -17,6 +17,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 )
 
@@ -435,6 +436,99 @@ func TestManagedFontDownloadFallbackTarGzRejectFakeAndOfflineCache(t *testing.T)
 	directPayload, err := app.DownloadManagedFont("jetbrains-mono")
 	if err != nil || directPayload.Base64Data != payload.Base64Data {
 		t.Fatalf("expected dead-proxy direct fallback to succeed, got err=%v", err)
+	}
+}
+
+func TestManagedFontIdleTimeoutSlowSteadyAndMirrorFailover(t *testing.T) {
+	chunk := []byte("0123456789abcdef")
+	validSlowWOFF2 := append([]byte("wOF2"), bytes.Repeat(chunk, 7)...)
+	validMirror2WOFF2 := append([]byte("wOF2"), []byte("mirror2-recovered-font")...)
+
+	stallRelease := make(chan struct{})
+	defer close(stallRelease)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher, _ := w.(http.Flusher)
+		switch r.URL.Path {
+		case "/slow-steady.woff2":
+			w.WriteHeader(http.StatusOK)
+			for off := 0; off < len(validSlowWOFF2); off += 16 {
+				end := min(off+16, len(validSlowWOFF2))
+				if _, err := w.Write(validSlowWOFF2[off:end]); err != nil {
+					return
+				}
+				if flusher != nil {
+					flusher.Flush()
+				}
+				time.Sleep(25 * time.Millisecond)
+			}
+		case "/stalled-mirror.woff2":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write([]byte("wOF2"))
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-stallRelease:
+			}
+		case "/backup-mirror.woff2":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(validMirror2WOFF2)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	srvURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowTestHost := func(u *url.URL) bool {
+		return u != nil && u.Host == srvURL.Host
+	}
+
+	app := NewApp(nil)
+	app.dataDir = filepath.Join(t.TempDir(), "Foolscap")
+	app.allowFontURL = allowTestHost
+	app.downloadIdleTimeout = 70 * time.Millisecond
+	app.managedFontCatalog = map[string]managedFontSpec{
+		"slow-font": {
+			ID:      "slow-font",
+			Label:   "Slow Font",
+			Family:  "Slow Font",
+			Sources: []managedFontSource{{URL: srv.URL + "/slow-steady.woff2"}},
+		},
+		"stalled-failover": {
+			ID:     "stalled-failover",
+			Label:  "Failover Font",
+			Family: "Failover Font",
+			Sources: []managedFontSource{
+				{URL: srv.URL + "/stalled-mirror.woff2"},
+				{URL: srv.URL + "/backup-mirror.woff2"},
+			},
+		},
+	}
+
+	// 慢速但稳定持续传输（~200ms > 70ms 空闲上限）必须成功。
+	slowPayload, err := app.DownloadManagedFont("slow-font")
+	if err != nil {
+		t.Fatalf("slow steady font download failed: %v", err)
+	}
+	gotSlow, err := base64.StdEncoding.DecodeString(slowPayload.Base64Data)
+	if err != nil || !bytes.Equal(gotSlow, validSlowWOFF2) {
+		t.Fatalf("slow steady font bytes mismatch: err=%v len=%d", err, len(gotSlow))
+	}
+
+	// 主镜像在读取响应体中途停滞后，应触发空闲超时取消并自动切换到备用镜像下载成功。
+	failoverPayload, err := app.DownloadManagedFont("stalled-failover")
+	if err != nil {
+		t.Fatalf("stalled mirror failover failed: %v", err)
+	}
+	gotFailover, err := base64.StdEncoding.DecodeString(failoverPayload.Base64Data)
+	if err != nil || !bytes.Equal(gotFailover, validMirror2WOFF2) {
+		t.Fatalf("failover font bytes mismatch: err=%v got=%q", err, gotFailover)
 	}
 }
 

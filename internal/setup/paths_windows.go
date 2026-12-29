@@ -51,10 +51,19 @@ func ResolveUninstallDir(cli UninstallCLIArgs) string {
 }
 
 func defaultInstallDirWith(cliDir string, deps pathProbeDeps) string {
-	if cleaned := cleanInstallDir(cliDir); cleaned != "" {
-		return cleaned
+	existing := cleanInstallDir(deps.readInstalledDir())
+	if isVolumeRoot(existing) {
+		existing = ""
 	}
-	if existing := cleanInstallDir(deps.readInstalledDir()); existing != "" {
+	if cleaned := cleanInstallDir(cliDir); cleaned != "" {
+		// 若命令行 /D= 与已登记的既有安装目录完全一致，则原地覆盖升级，避免迁移用户自定义目录。
+		if existing != "" && strings.EqualFold(cleaned, existing) {
+			return existing
+		}
+		// 否则与图形界面目录选择器一致，自动补齐 \Foolscap 子目录，避免污染共享目录或盘符根目录。
+		return NormalizeSelectedFolder(cleaned)
+	}
+	if existing != "" {
 		return existing
 	}
 
@@ -178,4 +187,26 @@ func isInsideOrEqualDir(target, base string) bool {
 		prefix += `\`
 	}
 	return len(ct) > len(prefix) && strings.EqualFold(ct[:len(prefix)], prefix)
+}
+
+// isVolumeRoot 判断路径是否为盘符根目录（如 D:\、\\?\D:\、\\.\D:\）或 UNC 共享根目录（如 \\server\share）。
+func isVolumeRoot(raw string) bool {
+	cleaned := cleanInstallDir(raw)
+	if cleaned == "" {
+		return false
+	}
+	trimmed := cleaned
+	if hasFoldPrefix(trimmed, `\\?\UNC\`) || hasFoldPrefix(trimmed, `\\.\UNC\`) {
+		rest := strings.Trim(trimmed[len(`\\?\UNC\`):], `\`)
+		return len(strings.Split(rest, `\`)) <= 2
+	}
+	if strings.HasPrefix(trimmed, `\\?\`) || strings.HasPrefix(trimmed, `\\.\`) {
+		trimmed = trimmed[4:]
+	}
+	vol := filepath.VolumeName(trimmed)
+	if vol == "" {
+		return false
+	}
+	rest := strings.Trim(trimmed[len(vol):], `\`)
+	return rest == ""
 }

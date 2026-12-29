@@ -17,6 +17,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"foolscap/internal/setup"
@@ -30,19 +31,20 @@ const (
 	githubReleaseAssetHost = "release-assets.githubusercontent.com"
 	installerAssetSuffix   = "-amd64-installer.exe"
 
-	updateAPITimeout       = 10 * time.Second
-	updateDownloadTimeout  = 60 * time.Second
-	updateDialTimeout      = 5 * time.Second
-	maxResponseHdrTimeout  = 15 * time.Second
-	maxUpdateRedirects     = 5
-	maxUpdateResponseBytes = 2 * 1024 * 1024
-	maxInstallerBytes      = 200 * 1024 * 1024
-	sha256HexLength        = 64
+	updateAPITimeout           = 10 * time.Second
+	defaultDownloadIdleTimeout = 30 * time.Second
+	updateDialTimeout          = 5 * time.Second
+	maxResponseHdrTimeout      = 15 * time.Second
+	maxUpdateRedirects         = 5
+	maxUpdateResponseBytes     = 2 * 1024 * 1024
+	maxInstallerBytes          = 200 * 1024 * 1024
+	sha256HexLength            = 64
 )
 
 var (
 	errUntrustedUpdateURL  = errors.New("更新安装包来源不受信任，已拒绝下载。")
 	errTooManyUpdateRedirs = errors.New("更新下载重定向次数过多。")
+	errDownloadIdleTimeout = errors.New("下载长时间无响应，请检查网络后重试。")
 )
 
 // UpdateInfo 表示 GitHub Releases 最新版本的检查结果与安装包下载信息。
@@ -182,7 +184,19 @@ func (a *App) DownloadAndApplyUpdate(info UpdateInfo) (bool, error) {
 		return nil
 	}
 
-	resp, closeIdle, err := a.doHTTPWithProxyFallback(context.Background(), http.MethodGet, info.AssetURL, headers, updateDownloadTimeout, checkRedirect)
+	// 安装包下载不设总时长上限，仅约束连接、握手、响应头与连续无数据空闲超时，避免慢速网络下载到一半中断。
+	downloadCtx, cancelDownload := context.WithCancel(context.Background())
+	defer cancelDownload()
+
+	resp, closeIdle, err := a.doHTTPWithProxyFallbackOptions(
+		downloadCtx,
+		http.MethodGet,
+		info.AssetURL,
+		headers,
+		0,
+		maxResponseHdrTimeout,
+		checkRedirect,
+	)
 	if err != nil {
 		if errors.Is(err, errUntrustedUpdateURL) {
 			return false, errUntrustedUpdateURL
@@ -219,9 +233,15 @@ func (a *App) DownloadAndApplyUpdate(info UpdateInfo) (bool, error) {
 		}
 	}()
 
+	idleReader := newIdleTimeoutReader(resp.Body, cancelDownload, a.effectiveDownloadIdleTimeout())
+	defer idleReader.Stop()
+
 	hasher := sha256.New()
-	written, err := io.Copy(io.MultiWriter(outFile, hasher), io.LimitReader(resp.Body, maxInstallerBytes+1))
+	written, err := io.Copy(io.MultiWriter(outFile, hasher), io.LimitReader(idleReader, maxInstallerBytes+1))
 	if err != nil {
+		if errors.Is(err, errDownloadIdleTimeout) {
+			return false, errors.New("下载更新安装包长时间无响应，请检查网络后重试。")
+		}
 		return false, errors.New("下载更新安装包中断，请稍后重试。")
 	}
 	if written == 0 || written > maxInstallerBytes {
@@ -257,6 +277,77 @@ func (a *App) effectiveVersion() string {
 		return a.currentVersion
 	}
 	return setup.Version
+}
+
+func (a *App) effectiveDownloadIdleTimeout() time.Duration {
+	if a.downloadIdleTimeout > 0 {
+		return a.downloadIdleTimeout
+	}
+	return defaultDownloadIdleTimeout
+}
+
+// idleTimeoutReader 监控响应体读取期间的连续无数据空闲时长；有数据即重置计时，持续停滞时取消请求上下文以解除阻塞。
+type idleTimeoutReader struct {
+	r        io.Reader
+	timeout  time.Duration
+	mu       sync.Mutex
+	timer    *time.Timer
+	timedOut bool
+	closed   bool
+}
+
+func newIdleTimeoutReader(r io.Reader, cancel context.CancelFunc, timeout time.Duration) *idleTimeoutReader {
+	if timeout <= 0 {
+		timeout = defaultDownloadIdleTimeout
+	}
+	ir := &idleTimeoutReader{
+		r:       r,
+		timeout: timeout,
+	}
+	ir.timer = time.AfterFunc(timeout, func() {
+		ir.mu.Lock()
+		if ir.closed {
+			ir.mu.Unlock()
+			return
+		}
+		ir.timedOut = true
+		ir.mu.Unlock()
+		if cancel != nil {
+			cancel()
+		}
+	})
+	return ir
+}
+
+func (ir *idleTimeoutReader) Read(p []byte) (int, error) {
+	n, err := ir.r.Read(p)
+	if n > 0 {
+		ir.mu.Lock()
+		if !ir.closed && ir.timer != nil {
+			ir.timer.Reset(ir.timeout)
+		}
+		ir.mu.Unlock()
+	}
+	if err != nil && !errors.Is(err, io.EOF) {
+		ir.mu.Lock()
+		wasTimedOut := ir.timedOut
+		ir.mu.Unlock()
+		if wasTimedOut {
+			return n, errDownloadIdleTimeout
+		}
+	}
+	return n, err
+}
+
+func (ir *idleTimeoutReader) Stop() {
+	ir.mu.Lock()
+	ir.closed = true
+	t := ir.timer
+	ir.timer = nil
+	ir.mu.Unlock()
+	if t != nil {
+		t.Stop()
+	}
 }
 
 // doHTTPWithProxyFallback 优先按环境变量代理发起请求；若代理连接失败则自动回退直连重试一次。
@@ -346,7 +437,11 @@ func newUpdateTransport(proxyFunc func(*http.Request) (*url.URL, error), timeout
 	if maxHdrTimeout <= 0 {
 		maxHdrTimeout = maxResponseHdrTimeout
 	}
-	headerTimeout := min(timeout, maxHdrTimeout)
+	// 当 timeout == 0（流式下载不设总时长上限）时仍保留 ResponseHeaderTimeout，避免响应头阶段无限阻塞。
+	headerTimeout := maxHdrTimeout
+	if timeout > 0 {
+		headerTimeout = min(timeout, maxHdrTimeout)
+	}
 	return &http.Transport{
 		Proxy: proxyFunc,
 		DialContext: (&net.Dialer{

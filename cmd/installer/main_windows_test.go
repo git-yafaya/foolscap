@@ -7,7 +7,9 @@ import (
 	"bytes"
 	"compress/zlib"
 	"errors"
+	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -242,6 +244,9 @@ func TestDefaultInstallRunnerWiring(t *testing.T) {
 	if r.waitForExit == nil || r.detectInstallPrefs == nil {
 		t.Fatal("defaultInstallRunner 未接入自动更新退出等待或既有安装偏好探测函数")
 	}
+	if r.showError == nil || r.fileExists == nil {
+		t.Fatal("defaultInstallRunner 未接入失败错误弹窗或可执行文件存在性检查函数")
+	}
 }
 
 func TestRunInstallerAutoUpdateFlags(t *testing.T) {
@@ -363,9 +368,10 @@ func TestRunInstallerAutoUpdateFlags(t *testing.T) {
 		}
 	})
 
-	t.Run("等待旧进程退出超时返回 ExitCodeRunning 且不安装不重启", func(t *testing.T) {
+	t.Run("等待旧进程退出超时返回 ExitCodeRunning 且弹窗提示不安装不重启", func(t *testing.T) {
 		performCalled := false
 		launchCalled := false
+		var shownTitle, shownMsg string
 		code := runInstaller([]string{"/S", "--wait-pid=1234", "--relaunch"}, installRunner{
 			defaultDir:   func(string) string { return `D:\Foolscap` },
 			normalizeDir: setup.NormalizeSelectedFolder,
@@ -381,6 +387,11 @@ func TestRunInstallerAutoUpdateFlags(t *testing.T) {
 				launchCalled = true
 				return nil
 			},
+			showError: func(title, msg string) {
+				shownTitle = title
+				shownMsg = msg
+			},
+			fileExists:     func(string) bool { return true },
 			runUI:          func(setupui.Config) int { return 0 },
 			appCompressed:  appZ,
 			uninstCompress: uninstZ,
@@ -392,10 +403,16 @@ func TestRunInstallerAutoUpdateFlags(t *testing.T) {
 		if performCalled || launchCalled {
 			t.Fatalf("超时后不应执行安装或重启：perform=%v launch=%v", performCalled, launchCalled)
 		}
+		if shownTitle == "" || !strings.Contains(shownMsg, manualDownloadURL) {
+			t.Fatalf("等待超时时应向用户展示错误提示与手动下载地址：title=%q msg=%q", shownTitle, shownMsg)
+		}
 	})
 
-	t.Run("静默更新安装失败时不触发 relaunch", func(t *testing.T) {
-		launchCalled := false
+	t.Run("带 --relaunch 更新安装失败时弹窗提示并重新打开原稿纸", func(t *testing.T) {
+		var order []string
+		var shownTitle, shownMsg string
+		var checkedExePath, launchedDir string
+
 		code := runInstaller([]string{"/S", "--wait-pid=1234", "--relaunch"}, installRunner{
 			defaultDir:   func(string) string { return `D:\Foolscap` },
 			normalizeDir: setup.NormalizeSelectedFolder,
@@ -407,6 +424,57 @@ func TestRunInstallerAutoUpdateFlags(t *testing.T) {
 			perform: func(setup.InstallOptions, []byte, []byte, func(float64, string)) error {
 				return errors.New("disk full")
 			},
+			fileExists: func(p string) bool {
+				checkedExePath = p
+				return true
+			},
+			showError: func(title, msg string) {
+				order = append(order, "dialog")
+				shownTitle = title
+				shownMsg = msg
+			},
+			launchApp: func(dir string) error {
+				order = append(order, "relaunch")
+				launchedDir = dir
+				return nil
+			},
+			runUI:          func(setupui.Config) int { return 0 },
+			appCompressed:  appZ,
+			uninstCompress: uninstZ,
+		})
+
+		if code != exitCodeError {
+			t.Fatalf("期望退出码 %d，实际 %d", exitCodeError, code)
+		}
+		wantExe := filepath.Join(`D:\Foolscap`, setup.ExeName)
+		if checkedExePath != wantExe {
+			t.Fatalf("检查可执行文件路径 = %q, want %q", checkedExePath, wantExe)
+		}
+		if shownTitle == "" || !strings.Contains(shownMsg, "disk full") || !strings.Contains(shownMsg, manualDownloadURL) {
+			t.Fatalf("失败提示内容缺少原因或手动下载地址：title=%q msg=%q", shownTitle, shownMsg)
+		}
+		if launchedDir != `D:\Foolscap` {
+			t.Fatalf("期望重新打开原稿纸 D:\\Foolscap，实际 %q", launchedDir)
+		}
+		if !reflect.DeepEqual(order, []string{"dialog", "relaunch"}) {
+			t.Fatalf("失败恢复调用顺序 = %v, want [dialog relaunch]", order)
+		}
+	})
+
+	t.Run("带 --relaunch 更新安装失败但原可执行文件不存在时仅弹窗不重启", func(t *testing.T) {
+		shown := false
+		launchCalled := false
+
+		code := runInstaller([]string{"/S", "--wait-pid=1234", "--relaunch"}, installRunner{
+			defaultDir:   func(string) string { return `D:\Foolscap` },
+			normalizeDir: setup.NormalizeSelectedFolder,
+			waitForExit:  func(int, time.Duration) error { return nil },
+			isAppRunning: func() bool { return false },
+			perform: func(setup.InstallOptions, []byte, []byte, func(float64, string)) error {
+				return errors.New("write denied")
+			},
+			fileExists: func(string) bool { return false },
+			showError:  func(string, string) { shown = true },
 			launchApp: func(string) error {
 				launchCalled = true
 				return nil
@@ -419,8 +487,38 @@ func TestRunInstallerAutoUpdateFlags(t *testing.T) {
 		if code != exitCodeError {
 			t.Fatalf("期望退出码 %d，实际 %d", exitCodeError, code)
 		}
-		if launchCalled {
-			t.Fatal("安装失败时不应调用 launchApp")
+		if !shown || launchCalled {
+			t.Fatalf("预期仅弹窗不重启：shown=%v launchCalled=%v", shown, launchCalled)
+		}
+	})
+
+	t.Run("普通 /S（无 --relaunch）安装失败时不弹窗也不重启并保持原退出码", func(t *testing.T) {
+		shown := false
+		launchCalled := false
+
+		code := runInstaller([]string{"/S"}, installRunner{
+			defaultDir:   func(string) string { return `D:\Foolscap` },
+			normalizeDir: setup.NormalizeSelectedFolder,
+			isAppRunning: func() bool { return false },
+			perform: func(setup.InstallOptions, []byte, []byte, func(float64, string)) error {
+				return errors.New("disk full")
+			},
+			fileExists: func(string) bool { return true },
+			showError:  func(string, string) { shown = true },
+			launchApp: func(string) error {
+				launchCalled = true
+				return nil
+			},
+			runUI:          func(setupui.Config) int { return 0 },
+			appCompressed:  appZ,
+			uninstCompress: uninstZ,
+		})
+
+		if code != exitCodeError {
+			t.Fatalf("期望退出码 %d，实际 %d", exitCodeError, code)
+		}
+		if shown || launchCalled {
+			t.Fatalf("普通 /S 失败不应弹窗或重启：shown=%v launchCalled=%v", shown, launchCalled)
 		}
 	})
 

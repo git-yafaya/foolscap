@@ -16,6 +16,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"foolscap/internal/setup"
 )
@@ -569,6 +570,118 @@ func TestDownloadAndApplyUpdateSHA256AndUACAndRedirectBlock(t *testing.T) {
 		}
 		if filepath.Dir(gotPath) != tmpDir {
 			t.Fatalf("sanitized installer escaped target dir: got %q, want dir %q", gotPath, tmpDir)
+		}
+	})
+}
+
+func TestDownloadIdleTimeoutSlowSteadySucceedsAndStallAborts(t *testing.T) {
+	// 验证 newUpdateTransport 在 timeout=0 时仍保留 ResponseHeaderTimeout。
+	tr := newUpdateTransport(nil, 0, maxResponseHdrTimeout)
+	if tr.ResponseHeaderTimeout != maxResponseHdrTimeout {
+		t.Fatalf("ResponseHeaderTimeout with timeout=0 = %v, want %v", tr.ResponseHeaderTimeout, maxResponseHdrTimeout)
+	}
+
+	chunk := []byte("0123456789abcdef")
+	fullPayload := bytes.Repeat(chunk, 8)
+	sum := sha256.Sum256(fullPayload)
+	validHash := hex.EncodeToString(sum[:])
+
+	stallRelease := make(chan struct{})
+	defer close(stallRelease)
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		flusher, _ := w.(http.Flusher)
+		switch r.URL.Path {
+		case "/slow-steady":
+			w.WriteHeader(http.StatusOK)
+			for i := 0; i < 8; i++ {
+				if _, err := w.Write(chunk); err != nil {
+					return
+				}
+				if flusher != nil {
+					flusher.Flush()
+				}
+				// 每块间隔 25ms，8 块总耗时 ~200ms，远超 70ms 的空闲上限，但每次读取均有数据到达。
+				time.Sleep(25 * time.Millisecond)
+			}
+		case "/stalled":
+			w.WriteHeader(http.StatusOK)
+			_, _ = w.Write(chunk)
+			if flusher != nil {
+				flusher.Flush()
+			}
+			select {
+			case <-r.Context().Done():
+			case <-stallRelease:
+			}
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	srvURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowTestHost := func(u *url.URL) bool {
+		return u != nil && u.Host == srvURL.Host
+	}
+
+	t.Run("slow_but_steady_download_longer_than_idle_window_succeeds", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		app := NewApp(nil)
+		app.updateDownloadDir = tmpDir
+		app.allowUpdateURL = allowTestHost
+		app.downloadIdleTimeout = 70 * time.Millisecond
+
+		launched := false
+		app.launchInstaller = func(string, string, string) (bool, error) {
+			launched = true
+			return true, nil
+		}
+
+		started, err := app.DownloadAndApplyUpdate(UpdateInfo{
+			LatestVersion: "0.6.2",
+			AssetURL:      srv.URL + "/slow-steady",
+			SHA256:        validHash,
+		})
+		if err != nil || !started || !launched {
+			t.Fatalf("expected slow steady download to succeed, got started=%v launched=%v err=%v", started, launched, err)
+		}
+		got, err := os.ReadFile(filepath.Join(tmpDir, "foolscap-update-0.6.2-installer.exe"))
+		if err != nil || !bytes.Equal(got, fullPayload) {
+			t.Fatalf("slow steady payload mismatch: err=%v len=%d", err, len(got))
+		}
+	})
+
+	t.Run("stalled_download_times_out_and_deletes_partial_temp_file", func(t *testing.T) {
+		tmpDir := t.TempDir()
+		app := NewApp(nil)
+		app.updateDownloadDir = tmpDir
+		app.allowUpdateURL = allowTestHost
+		app.downloadIdleTimeout = 60 * time.Millisecond
+
+		launched := false
+		app.launchInstaller = func(string, string, string) (bool, error) {
+			launched = true
+			return true, nil
+		}
+
+		started, err := app.DownloadAndApplyUpdate(UpdateInfo{
+			LatestVersion: "0.6.2",
+			AssetURL:      srv.URL + "/stalled",
+			SHA256:        validHash,
+		})
+		if err == nil || started || launched {
+			t.Fatalf("expected stalled download to fail without launching, got started=%v launched=%v err=%v", started, launched, err)
+		}
+		if !strings.Contains(err.Error(), "无响应") {
+			t.Fatalf("expected idle timeout message, got %q", err.Error())
+		}
+		partialPath := filepath.Join(tmpDir, "foolscap-update-0.6.2-installer.exe")
+		if _, statErr := os.Stat(partialPath); !os.IsNotExist(statErr) {
+			t.Fatalf("expected partial temp installer to be cleaned up on idle timeout, statErr=%v", statErr)
 		}
 	})
 }

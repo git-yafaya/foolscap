@@ -5,17 +5,31 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"path/filepath"
 	"time"
+	"unsafe"
 
 	"foolscap/internal/setup"
 	"foolscap/internal/setupui"
+	"golang.org/x/sys/windows"
 )
 
 const (
-	exitCodeOK      = 0
-	exitCodeError   = 1
-	waitExitTimeout = 15 * time.Second
+	exitCodeOK        = 0
+	exitCodeError     = 1
+	waitExitTimeout   = 15 * time.Second
+	manualDownloadURL = "https://github.com/git-yafaya/foolscap/releases/latest"
+
+	mbOK            = 0x00000000
+	mbIconError     = 0x00000010
+	mbSetForeground = 0x00010000
+)
+
+var (
+	modUser32       = windows.NewLazySystemDLL("user32.dll")
+	procMessageBoxW = modUser32.NewProc("MessageBoxW")
 )
 
 type installRunner struct {
@@ -26,6 +40,8 @@ type installRunner struct {
 	detectInstallPrefs       func(bool) setup.InstallOptions
 	perform                  func(setup.InstallOptions, []byte, []byte, func(float64, string)) error
 	launchApp                func(string) error
+	showError                func(title, msg string)
+	fileExists               func(path string) bool
 	hasConflictingUserChoice func() bool
 	openDefaultAppsSettings  func() error
 	runUI                    func(setupui.Config) int
@@ -42,12 +58,36 @@ func defaultInstallRunner() installRunner {
 		detectInstallPrefs:       setup.DetectExistingInstallPreferences,
 		perform:                  setup.PerformInstall,
 		launchApp:                setup.LaunchInstalledApp,
+		showError:                showNativeErrorDialog,
+		fileExists:               isRegularFileExisting,
 		hasConflictingUserChoice: setup.HasConflictingUserChoice,
 		openDefaultAppsSettings:  setup.OpenDefaultAppsSettings,
 		runUI:                    setupui.Run,
 		appCompressed:            compressedAppPayload,
 		uninstCompress:           compressedUninstallPayload,
 	}
+}
+
+func showNativeErrorDialog(title, msg string) {
+	titlePtr, err := windows.UTF16PtrFromString(title)
+	if err != nil {
+		return
+	}
+	msgPtr, err := windows.UTF16PtrFromString(msg)
+	if err != nil {
+		return
+	}
+	_, _, _ = procMessageBoxW.Call(
+		0,
+		uintptr(unsafe.Pointer(msgPtr)),
+		uintptr(unsafe.Pointer(titlePtr)),
+		mbOK|mbIconError|mbSetForeground,
+	)
+}
+
+func isRegularFileExisting(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir()
 }
 
 func main() {
@@ -59,9 +99,54 @@ func runInstaller(args []string, r installRunner) int {
 	cli := setup.ParseInstallArgs(args)
 	initialDir := r.defaultDir(cli.InstallDir)
 
+	checkFileExists := r.fileExists
+	if checkFileExists == nil {
+		checkFileExists = isRegularFileExisting
+	}
+
+	// 应用内更新（带 --relaunch）失败时弹出错误说明；若原主程序已退出且可执行文件仍在，则重新打开原稿纸以免窗口凭空消失。
+	handleRelaunchFailure := func(err error, allowReopen bool) {
+		if !cli.Relaunch {
+			return
+		}
+		exePath := filepath.Join(initialDir, setup.ExeName)
+		canReopen := allowReopen && initialDir != "" && r.launchApp != nil && checkFileExists(exePath)
+
+		if r.showError != nil {
+			var msg string
+			switch {
+			case !allowReopen:
+				msg = fmt.Sprintf(
+					"自动更新未能继续：%v\n\n请先关闭全部稿纸窗口后重试，或前往以下页面手动下载最新安装包：\n%s",
+					err,
+					manualDownloadURL,
+				)
+			case canReopen:
+				msg = fmt.Sprintf(
+					"自动更新安装失败：%v\n\n点击“确定”后将为您重新打开原版本稿纸，您也可以手动下载最新安装包覆盖安装：\n%s",
+					err,
+					manualDownloadURL,
+				)
+			default:
+				msg = fmt.Sprintf(
+					"自动更新安装失败：%v\n\n请前往以下页面手动下载最新安装包覆盖安装：\n%s",
+					err,
+					manualDownloadURL,
+				)
+			}
+			r.showError(setup.AppName+"自动更新失败", msg)
+		}
+
+		if canReopen {
+			_ = r.launchApp(initialDir)
+		}
+	}
+
 	if (cli.WaitPID > 0 || cli.Relaunch) && r.waitForExit != nil {
 		// 仅在静默模式下按等待失败直接返回退出码；交互模式继续进入向导，由界面向用户展示运行中提示与重试入口。
 		if err := r.waitForExit(cli.WaitPID, waitExitTimeout); err != nil && cli.Silent {
+			// 等待旧进程退出超时说明旧稿纸仍在运行，此时只弹窗提示而不重复拉起。
+			handleRelaunchFailure(err, false)
 			if errors.Is(err, setup.ErrAppRunning) {
 				return setup.ExitCodeRunning
 			}
@@ -90,6 +175,7 @@ func runInstaller(args []string, r installRunner) int {
 
 	if cli.Silent {
 		if r.isAppRunning() {
+			handleRelaunchFailure(setup.ErrAppRunning, false)
 			return setup.ExitCodeRunning
 		}
 		opts := setup.InstallOptions{
@@ -104,8 +190,10 @@ func runInstaller(args []string, r installRunner) int {
 		err := execute(opts, nil)
 		if err != nil {
 			if errors.Is(err, setup.ErrAppRunning) {
+				handleRelaunchFailure(err, false)
 				return setup.ExitCodeRunning
 			}
+			handleRelaunchFailure(err, true)
 			return exitCodeError
 		}
 		if cli.Relaunch && r.launchApp != nil {

@@ -93,10 +93,10 @@ The installer is written to `build/bin/foolscap-amd64-installer.exe` (pass `-Ski
 | Flag | Description |
 | --- | --- |
 | `/S` | Silent install; preserves existing shortcut and file-association preferences on upgrade. Exits with code `2` if Foolscap is currently running. |
-| `/D=<path>` | Set the installation directory (supports unquoted trailing paths containing spaces). |
+| `/D=<path>` | Set the installation directory (supports unquoted trailing paths containing spaces). Unless the path already ends with `Foolscap` or matches the existing registered install directory, `\Foolscap` is appended automatically (e.g. `/D=D:\Tools` → `D:\Tools\Foolscap`, `/D=D:\` → `D:\Foolscap`) so shared folders and drive roots are never tightened. |
 | `/DEFAULT` | In silent mode, also registers Foolscap as the default app for 11 safe text, Markdown, and config extensions (backed up and restored on uninstall). |
 | `--wait-pid=<pid>` | Wait for the given process ID to exit before installing (used by in-app silent updates). |
-| `--relaunch` | Automatically relaunch Foolscap after a silent install succeeds. |
+| `--relaunch` | Automatically relaunch Foolscap after a silent install succeeds; on update failure, shows an error dialog and reopens the existing app if still present on disk. |
 
 ### Uninstaller flags (`uninstall.exe`)
 

@@ -32,6 +32,9 @@ func MaterializeExistingNonAppACLs(dir string) error {
 	if cleanDir == "" {
 		return fmt.Errorf("安装目录路径为空，无法固化已有条目权限。")
 	}
+	if isVolumeRoot(cleanDir) {
+		return fmt.Errorf("禁止修改磁盘或网络共享根目录“%s”的权限。", cleanDir)
+	}
 
 	entries, err := os.ReadDir(cleanDir)
 	if err != nil {
@@ -63,6 +66,9 @@ func HardenInstallPermissions(dir string, binaryPaths ...string) error {
 	cleanDir := cleanInstallDir(dir)
 	if cleanDir == "" {
 		return fmt.Errorf("安装目录路径为空，无法加固目录权限。")
+	}
+	if isVolumeRoot(cleanDir) {
+		return fmt.Errorf("禁止修改磁盘或网络共享根目录“%s”的权限。", cleanDir)
 	}
 
 	dirSD, err := windows.SecurityDescriptorFromString(installDirSDDL)

@@ -16,6 +16,7 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -217,6 +218,7 @@ type App struct {
 	updateAPIURL        string
 	currentVersion      string
 	updateDownloadDir   string
+	downloadIdleTimeout time.Duration
 	openBrowser         func(ctx context.Context, url string)
 	setAlwaysOnTopFn    func(ctx context.Context, pinned bool)
 	updateProxyFunc     func(*http.Request) (*url.URL, error)

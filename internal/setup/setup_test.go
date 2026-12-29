@@ -275,6 +275,154 @@ func TestDefaultInstallDirPriority(t *testing.T) {
 		}
 	})
 
+	t.Run("命令行 /D= 指向共享目录或盘符根目录时自动追加 Foolscap 子目录", func(t *testing.T) {
+		deps := pathProbeDeps{
+			readInstalledDir: func() string { return `E:\Old\Foolscap` },
+			systemDriveRoot:  func() string { return `C:\` },
+			getDriveType:     func(string) uint32 { return windows.DRIVE_FIXED },
+			getVolumeFlags:   func(string) (uint32, bool) { return 0, true },
+			getFreeBytes:     func(string) (uint64, bool) { return 100 << 20, true },
+			programFilesDir:  func() string { return `C:\Program Files` },
+		}
+		if got := defaultInstallDirWith(`D:\Tools`, deps); got != `D:\Tools\Foolscap` {
+			t.Fatalf("/D=D:\\Tools = %q, want D:\\Tools\\Foolscap", got)
+		}
+		if got := defaultInstallDirWith(`D:\`, deps); got != `D:\Foolscap` {
+			t.Fatalf("/D=D:\\ = %q, want D:\\Foolscap", got)
+		}
+		if got := defaultInstallDirWith(`D:`, deps); got != `D:\Foolscap` {
+			t.Fatalf("/D=D: = %q, want D:\\Foolscap", got)
+		}
+	})
+
+	t.Run("命令行 /D= 匹配已登记的自定义安装目录时原地升级不追加子目录", func(t *testing.T) {
+		deps := pathProbeDeps{
+			readInstalledDir: func() string { return `D:\MyCustomEditor` },
+			systemDriveRoot:  func() string { return `C:\` },
+			getDriveType:     func(string) uint32 { return windows.DRIVE_FIXED },
+			getVolumeFlags:   func(string) (uint32, bool) { return 0, true },
+			getFreeBytes:     func(string) (uint64, bool) { return 100 << 20, true },
+			programFilesDir:  func() string { return `C:\Program Files` },
+		}
+		if got := defaultInstallDirWith(`d:\mycustomeditor\`, deps); got != `D:\MyCustomEditor` {
+			t.Fatalf("匹配既有自定义目录应原地升级，got %q, want D:\\MyCustomEditor", got)
+		}
+		if got := defaultInstallDirWith("", deps); got != `D:\MyCustomEditor` {
+			t.Fatalf("未传 /D= 时应原地升级，got %q, want D:\\MyCustomEditor", got)
+		}
+	})
+
+	t.Run("isVolumeRoot 与 PerformInstall 拦截磁盘根及 UNC 共享根", func(t *testing.T) {
+		for _, root := range []string{
+			`D:\`,
+			`C:\`,
+			`D:`,
+			`\\?\D:\`,
+			`\\.\D:\`,
+			`\\server\share`,
+			`\\server\share\`,
+			`\\?\UNC\server\share`,
+			`\\?\unc\server\share\`,
+		} {
+			if !isVolumeRoot(root) {
+				t.Errorf("isVolumeRoot(%q) = false, want true", root)
+			}
+		}
+		for _, nonRoot := range []string{
+			`D:\Foolscap`,
+			`D:\Tools\Foolscap`,
+			`\\?\D:\Foolscap`,
+			`\\server\share\Foolscap`,
+			`\\?\UNC\server\share\Foolscap`,
+		} {
+			if isVolumeRoot(nonRoot) {
+				t.Errorf("isVolumeRoot(%q) = true, want false", nonRoot)
+			}
+		}
+
+		hardenCalled := false
+		ensureCalled := false
+		err := performInstallWith(
+			InstallOptions{InstallDir: `D:\`},
+			[]byte("app"),
+			[]byte("uninst"),
+			nil,
+			installDeps{
+				isAppRunning: func() bool { return false },
+				ensureWebView2: func(func(string)) error {
+					ensureCalled = true
+					return nil
+				},
+				reg: newMemRegStore(),
+				hardenPermissions: func(string, ...string) error {
+					hardenCalled = true
+					return nil
+				},
+			},
+		)
+		if err == nil {
+			t.Fatal("PerformInstall 安装到 D:\\ 根目录应立即报错")
+		}
+		if ensureCalled || hardenCalled {
+			t.Fatalf("根目录被拦截前不应执行后续步骤：ensureCalled=%v hardenCalled=%v", ensureCalled, hardenCalled)
+		}
+		if err := HardenInstallPermissions(`D:\`); err == nil {
+			t.Fatal("HardenInstallPermissions 应拒绝修改 D:\\ 根目录权限")
+		}
+		if err := MaterializeExistingNonAppACLs(`\\server\share`); err == nil {
+			t.Fatal("MaterializeExistingNonAppACLs 应拒绝操作 UNC 共享根目录")
+		}
+	})
+
+	t.Run("/D= 指向已有共享目录时仅在 Foolscap 子目录内写入与加固，原目录权限不受影响", func(t *testing.T) {
+		sharedDir := filepath.Join(t.TempDir(), "Tools")
+		if err := os.MkdirAll(sharedDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		startMenuLnk := filepath.Join(t.TempDir(), AppName+".lnk")
+
+		resolved := defaultInstallDirWith(sharedDir, pathProbeDeps{
+			readInstalledDir: func() string { return "" },
+		})
+		wantDir := filepath.Join(sharedDir, CompanyName)
+		if resolved != wantDir {
+			t.Fatalf("resolved = %q, want %q", resolved, wantDir)
+		}
+
+		var hardenedDir string
+		err := performInstallWith(
+			InstallOptions{InstallDir: resolved},
+			[]byte("app"),
+			[]byte("uninst"),
+			nil,
+			installDeps{
+				isAppRunning:   func() bool { return false },
+				ensureWebView2: func(func(string)) error { return nil },
+				reg:            newMemRegStore(),
+				notifyShell:    func() {},
+				createShortcut: CreateShortcut,
+				startMenuPaths: func() []string { return []string{startMenuLnk} },
+				desktopPaths:   func() []string { return nil },
+				hardenPermissions: func(dir string, _ ...string) error {
+					hardenedDir = dir
+					return nil
+				},
+			},
+		)
+		if err != nil {
+			t.Fatalf("performInstallWith 失败：%v", err)
+		}
+		if hardenedDir != wantDir {
+			t.Fatalf("加固目录 = %q, want %q（不应触碰父级共享目录 %q）", hardenedDir, wantDir, sharedDir)
+		}
+		if _, err := os.Stat(filepath.Join(sharedDir, ExeName)); !os.IsNotExist(err) {
+			t.Fatalf("不应直接将主程序写入共享父目录 %q", sharedDir)
+		}
+		if _, err := os.Stat(filepath.Join(wantDir, ExeName)); err != nil {
+			t.Fatalf("主程序未写入目标子目录 %q：%v", wantDir, err)
+		}
+	})
+
 	t.Run("复用已有注册表安装位置", func(t *testing.T) {
 		deps := pathProbeDeps{
 			readInstalledDir: func() string { return `E:\Existing\Foolscap\` },

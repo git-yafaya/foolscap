@@ -48,6 +48,9 @@ func performInstallWith(
 	if installDir == "" || !filepath.IsAbs(installDir) {
 		return fmt.Errorf("安装位置无效，请选择完整的本地目录路径。")
 	}
+	if isVolumeRoot(installDir) {
+		return fmt.Errorf("不能直接安装到磁盘或网络共享根目录“%s”，请选择子目录（例如 %s）。", installDir, NormalizeSelectedFolder(installDir))
+	}
 	if len(appPayload) == 0 || len(uninstPayload) == 0 {
 		return fmt.Errorf("安装包内嵌程序数据不完整，无法继续安装。")
 	}
