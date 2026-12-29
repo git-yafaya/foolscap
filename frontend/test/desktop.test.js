@@ -55,7 +55,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   await assert.rejects(platform.openLink('javascript:alert(1)'), /只支持打开网页和邮件链接/)
   await assert.rejects(platform.openLink('file:///C:/Windows/win.ini'), /只支持打开网页和邮件链接/)
 
-  // 模拟 Wails window.go.main.App 与 window.runtime
+  // 模拟 Wails window.go.desktop.App 与 window.runtime
   const events = new Map()
   let dropCallback = null
   let dropUseTarget = undefined
@@ -64,6 +64,19 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   const stored = new Map()
   const sampleBytes = Uint8Array.of(0xe7, 0xa8, 0xbf, 0xe7, 0xba, 0xb8)
   const sampleB64 = platform.bytesToBase64(sampleBytes)
+
+  const appBindings = {
+    OpenFiles: async () => [{ name: 'a.txt', path: 'C:\\a.txt', bytes: sampleB64, modTime: 123 }],
+    ReadFile: async (path) => (path === 'C:\\a.txt' ? { name: 'a.txt', path, bytes: sampleB64, modTime: 456 } : null),
+    ReadFiles: async (paths) => paths.map((path) => ({ name: 'b.txt', path, bytes: sampleB64, modTime: 789 })),
+    SaveFile: async (req) => ({ name: req.name, path: req.path || `C:\\${req.name}`, modTime: 999, conflict: false, echoed: req }),
+    Load: async (key) => stored.get(key) ?? '',
+    Store: async (key, raw) => { stored.set(key, raw) },
+    OpenLink: async (url) => { openedLinks.push(`go:${url}`) },
+    ReadLocalImage: async (_doc, src) => (src.endsWith('.png') ? 'data:image/png;base64,AAAA' : 'javascript:bad'),
+    ConsumeStartupFiles: async () => [{ name: 'cli.md', path: 'C:\\cli.md', bytes: sampleB64, modTime: 321 }],
+    ConfirmClose: async () => { closeConfirmed++ },
+  }
 
   const mockWin = {
     open: (url) => openedLinks.push(`browser:${url}`),
@@ -78,19 +91,8 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
       Quit: () => {},
     },
     go: {
-      main: {
-        App: {
-          OpenFiles: async () => [{ name: 'a.txt', path: 'C:\\a.txt', bytes: sampleB64, modTime: 123 }],
-          ReadFile: async (path) => (path === 'C:\\a.txt' ? { name: 'a.txt', path, bytes: sampleB64, modTime: 456 } : null),
-          ReadFiles: async (paths) => paths.map((path) => ({ name: 'b.txt', path, bytes: sampleB64, modTime: 789 })),
-          SaveFile: async (req) => ({ name: req.name, path: req.path || `C:\\${req.name}`, modTime: 999, conflict: false, echoed: req }),
-          Load: async (key) => stored.get(key) ?? '',
-          Store: async (key, raw) => { stored.set(key, raw) },
-          OpenLink: async (url) => { openedLinks.push(`go:${url}`) },
-          ReadLocalImage: async (_doc, src) => (src.endsWith('.png') ? 'data:image/png;base64,AAAA' : 'javascript:bad'),
-          ConsumeStartupFiles: async () => [{ name: 'cli.md', path: 'C:\\cli.md', bytes: sampleB64, modTime: 321 }],
-          ConfirmClose: async () => { closeConfirmed++ },
-        },
+      desktop: {
+        App: appBindings,
       },
     },
   }
@@ -149,6 +151,25 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     await platform.confirmClose()
     assert.equal(closeConfirmed, 1)
   })
+
+  // 兼容旧版 window.go.main.App 命名空间，且优先使用 window.go.desktop.App
+  await withWindow({ go: { main: { App: appBindings } } }, null, async () => {
+    assert.equal(platform.canReadPaths(), true)
+    assert.equal((await platform.readFileByPath('C:\\a.txt')).modTime, 456)
+  })
+
+  await withWindow(
+    {
+      go: {
+        desktop: { App: { ReadFile: async (path) => ({ name: 'd.txt', path, bytes: sampleB64, modTime: 111 }) } },
+        main: { App: { ReadFile: async (path) => ({ name: 'm.txt', path, bytes: sampleB64, modTime: 222 }) } },
+      },
+    },
+    null,
+    async () => {
+      assert.equal((await platform.readFileByPath('C:\\a.txt')).modTime, 111)
+    },
+  )
 })
 
 test('关闭窗口保护与原生文件拖放：桌面版先写草稿、风险时确认，且拖放不阻断冒泡', async () => {

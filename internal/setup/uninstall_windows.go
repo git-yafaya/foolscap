@@ -18,20 +18,29 @@ import (
 )
 
 const (
-	tempUninstPrefix     = "foolscap-uninst-"
-	uninstRemoveAttempts = 20
-	uninstRemoveInterval = 100 * time.Millisecond
+	tempUninstPrefix                = "foolscap-uninst-"
+	uninstRemoveAttempts            = 20
+	uninstRemoveInterval            = 100 * time.Millisecond
+	userDataSkippedCrossAccountNote = "已从本机移除稿纸；当前为跨账号管理员授权，未自动清理原账号数据（位于 %AppData%\\Foolscap）。"
 )
+
+// UninstallOutcome 描述卸载执行后的实际清理结果，供完成页如实反馈给用户。
+type UninstallOutcome struct {
+	UserDataPurged      bool
+	UserDataSkippedNote string
+}
 
 type uninstallDeps struct {
 	isAppRunning         func() bool
 	reg                  regStore
 	notifyShell          func()
 	shortcutPaths        func() []string
-	userConfigDir        func() (string, error)
+	resolveUser          func() InitiatingUser
 	currentExePath       func() (string, error)
 	chdirToTemp          func() error
 	scheduleDelayedClean func(filePath, emptyDirPath string) error
+	removeUninstFile     func(path string) error
+	removeAll            func(path string) error
 }
 
 // MaybeRelaunchUninstallerFromTemp 在交互式卸载且未从临时副本启动时，复制自身到 %TEMP% 并重拉起，以释放原安装目录文件锁。
@@ -88,12 +97,19 @@ func ScheduleSelfDeleteIfTemp() error {
 	return scheduleDelayedDelete(exePath, "")
 }
 
-// PerformUninstall 按序执行卸载；仅删除稿纸自身写入的文件与注册表项，非递归移除安装目录，并默认保留用户草稿。
-func PerformUninstall(opts UninstallOptions, report func(float64, string)) error {
+// PerformUninstallDetailed 按序执行卸载并返回详细清理结果；仅删除稿纸自身写入的文件与注册表项，非递归移除安装目录。
+func PerformUninstallDetailed(opts UninstallOptions, report func(float64, string)) (UninstallOutcome, error) {
 	return performUninstallWith(opts, report, defaultUninstallDeps())
 }
 
-func performUninstallWith(opts UninstallOptions, report func(float64, string), deps uninstallDeps) error {
+// PerformUninstall 按序执行卸载；仅删除稿纸自身写入的文件与注册表项，非递归移除安装目录，并默认保留用户草稿。
+func PerformUninstall(opts UninstallOptions, report func(float64, string)) error {
+	_, err := PerformUninstallDetailed(opts, report)
+	return err
+}
+
+func performUninstallWith(opts UninstallOptions, report func(float64, string), deps uninstallDeps) (UninstallOutcome, error) {
+	var outcome UninstallOutcome
 	emit := func(progress float64, status string) {
 		if report != nil {
 			report(progress, status)
@@ -102,19 +118,19 @@ func performUninstallWith(opts UninstallOptions, report func(float64, string), d
 
 	installDir := cleanInstallDir(opts.InstallDir)
 	if installDir == "" || !filepath.IsAbs(installDir) {
-		return fmt.Errorf("卸载目录无效。")
+		return outcome, fmt.Errorf("卸载目录无效。")
 	}
 
 	emit(0.05, "正在检查运行状态…")
 	if deps.isAppRunning() {
-		return fmt.Errorf("%w", ErrAppRunning)
+		return outcome, fmt.Errorf("%w", ErrAppRunning)
 	}
 
 	// 优先移除主程序；若文件仍被占用，则在改动注册表与用户数据前提前中止，保持系统状态一致。
 	emit(0.18, "正在移除程序文件…")
 	exePath := filepath.Join(installDir, ExeName)
 	if err := removeFileIgnoreNotExist(exePath); err != nil {
-		return fmt.Errorf("移除程序文件失败，请确认稿纸未在运行：%w", err)
+		return outcome, fmt.Errorf("移除程序文件失败，请确认稿纸未在运行：%w", err)
 	}
 
 	emit(0.34, "正在移除快捷方式…")
@@ -125,46 +141,75 @@ func performUninstallWith(opts UninstallOptions, report func(float64, string), d
 		}
 	}
 
-	emit(0.52, "正在清理“打开方式”与默认关联…")
+	emit(0.50, "正在清理“打开方式”与默认关联…")
 	if err := unregisterOpenWith(deps.reg); err != nil {
-		return fmt.Errorf("清理“打开方式”注册表失败：%w", err)
+		return outcome, fmt.Errorf("清理“打开方式”注册表失败：%w", err)
 	}
 	if err := unregisterDefaultApp(deps.reg); err != nil {
-		return fmt.Errorf("清理默认文件关联失败：%w", err)
+		return outcome, fmt.Errorf("清理默认文件关联失败：%w", err)
 	}
 	deps.notifyShell()
 
-	emit(0.68, "正在清理卸载信息…")
-	if err := deleteUninstallRegistry(deps.reg); err != nil {
-		return fmt.Errorf("清理卸载注册表信息失败：%w", err)
+	resolveUserFn := deps.resolveUser
+	if resolveUserFn == nil {
+		resolveUserFn = ResolveInitiatingUser
 	}
-
+	removeAllFn := deps.removeAll
+	if removeAllFn == nil {
+		removeAllFn = os.RemoveAll
+	}
 	if opts.PurgeUserData {
-		emit(0.80, "正在删除草稿、偏好与缓存数据…")
-		if err := purgeCurrentUserData(deps.userConfigDir); err != nil {
-			return err
+		emit(0.65, "正在删除草稿、偏好与缓存数据…")
+		user := resolveUserFn()
+		appDataDir := cleanInstallDir(user.AppDataDir)
+		if user.Resolved && appDataDir != "" {
+			if err := purgeUserDataInDir(appDataDir, removeAllFn); err != nil {
+				return outcome, err
+			}
+			outcome.UserDataPurged = true
+		} else if !user.SameAccount {
+			// 跨账号管理员授权且未能可靠定位发起用户的 %AppData% 时，绝不误删当前管理员数据，由完成页如实说明。
+			outcome.UserDataPurged = false
+			outcome.UserDataSkippedNote = userDataSkippedCrossAccountNote
+		} else {
+			return outcome, fmt.Errorf("无法定位当前用户数据目录，已取消清理。")
 		}
 	}
 
-	emit(0.90, "正在清理卸载程序与安装目录…")
+	removeUninstFn := deps.removeUninstFile
+	if removeUninstFn == nil {
+		removeUninstFn = removeFileWithRetry
+	}
 	uninstPath := filepath.Join(installDir, UninstallExeName)
 	curExe, _ := deps.currentExePath()
 	if samePath(curExe, uninstPath) {
-		// 静默卸载等直接从安装目录运行的场景，切出目录并交由隐藏 cmd.exe 在本进程退出后删除 uninstall.exe 与空目录。
+		// 静默卸载直接从安装目录运行时，先在所有同步清理全部成功后移除卸载条目，再安排退出后自删。
+		emit(0.82, "正在清理卸载信息…")
+		if err := deleteUninstallRegistry(deps.reg); err != nil {
+			return outcome, fmt.Errorf("清理卸载注册表信息失败：%w", err)
+		}
+		emit(0.92, "正在清理卸载程序与安装目录…")
 		_ = deps.chdirToTemp()
 		if err := deps.scheduleDelayedClean(uninstPath, installDir); err != nil {
-			return fmt.Errorf("安排延迟清理卸载程序失败：%w", err)
+			return outcome, fmt.Errorf("安排延迟清理卸载程序失败：%w", err)
 		}
 	} else {
-		if err := removeFileWithRetry(uninstPath); err != nil {
-			return fmt.Errorf("移除卸载程序失败：%w", err)
+		emit(0.78, "正在清理卸载程序与安装目录…")
+		if err := removeUninstFn(uninstPath); err != nil {
+			return outcome, fmt.Errorf("移除卸载程序失败：%w", err)
 		}
 		// 严禁使用 os.RemoveAll：仅当安装目录为空时非递归移除，保留用户自行放入的其他文件。
 		_ = os.Remove(installDir)
+
+		// 在程序文件与用户数据均移除成功后再删卸载条目，避免中途失败后无法从系统设置重试卸载。
+		emit(0.92, "正在清理卸载信息…")
+		if err := deleteUninstallRegistry(deps.reg); err != nil {
+			return outcome, fmt.Errorf("程序文件已移除，但清理系统卸载列表条目失败（%w），可在系统“已安装的应用”中手动移除", err)
+		}
 	}
 
 	emit(1.0, "卸载完成。")
-	return nil
+	return outcome, nil
 }
 
 func defaultUninstallDeps() uninstallDeps {
@@ -179,19 +224,17 @@ func defaultUninstallDeps() uninstallDeps {
 			}
 			return all
 		},
-		userConfigDir:        os.UserConfigDir,
+		resolveUser:          ResolveInitiatingUser,
 		currentExePath:       os.Executable,
 		chdirToTemp:          func() error { return os.Chdir(os.TempDir()) },
 		scheduleDelayedClean: scheduleDelayedDelete,
+		removeUninstFile:     removeFileWithRetry,
+		removeAll:            os.RemoveAll,
 	}
 }
 
-func purgeCurrentUserData(userConfigDirFn func() (string, error)) error {
-	cfgDir, err := userConfigDirFn()
-	if err != nil {
-		return fmt.Errorf("无法定位当前用户数据目录：%w", err)
-	}
-	cfgDir = cleanInstallDir(cfgDir)
+func purgeUserDataInDir(appDataDir string, removeAllFn func(string) error) error {
+	cfgDir := cleanInstallDir(appDataDir)
 	if cfgDir == "" {
 		return fmt.Errorf("当前用户数据目录为空，已取消清理。")
 	}
@@ -201,7 +244,7 @@ func purgeCurrentUserData(userConfigDirFn func() (string, error)) error {
 		filepath.Join(cfgDir, ExeName),
 	}
 	for _, target := range targets {
-		if err := os.RemoveAll(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if err := removeAllFn(target); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("清理用户数据目录“%s”失败：%w", target, err)
 		}
 	}

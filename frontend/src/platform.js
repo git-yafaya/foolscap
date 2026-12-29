@@ -4,7 +4,7 @@
 const B64_BYTES_CHUNK = 32766
 const B64_CHARS_CHUNK = 43688
 
-const goApp = () => (typeof window !== 'undefined' ? window.go?.main?.App : undefined)
+const goApp = () => (typeof window !== 'undefined' ? (window.go?.desktop?.App ?? window.go?.main?.App) : undefined)
 const wailsRuntime = () => (typeof window !== 'undefined' ? window.runtime : undefined)
 
 /** 字节数组转 Base64 字符串，分块处理以支持大文件。 */

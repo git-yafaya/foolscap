@@ -1,5 +1,5 @@
 // 本文件实现前端与桌面系统交互的全部绑定方法，仅读写原始字节，不参与文本编码转换。
-package main
+package desktop
 
 import (
 	"bytes"
@@ -96,15 +96,15 @@ func NewApp(startupPaths []string) *App {
 	}
 }
 
-// startup 在窗口初始化完成时记录上下文。
-func (a *App) startup(ctx context.Context) {
+// Startup 在窗口初始化完成时记录上下文。
+func (a *App) Startup(ctx context.Context) {
 	a.mu.Lock()
 	a.ctx = ctx
 	a.mu.Unlock()
 }
 
-// beforeClose 在前端就绪后拦截直接关闭，通知前端先刷写草稿再调用 ConfirmClose。
-func (a *App) beforeClose(ctx context.Context) (prevent bool) {
+// BeforeClose 在前端就绪后拦截直接关闭，通知前端先刷写草稿再调用 ConfirmClose。
+func (a *App) BeforeClose(ctx context.Context) (prevent bool) {
 	a.mu.Lock()
 	shouldIntercept := !a.allowClose && a.frontendReady
 	a.mu.Unlock()
@@ -118,9 +118,9 @@ func (a *App) beforeClose(ctx context.Context) (prevent bool) {
 	return true
 }
 
-// onSecondInstanceLaunch 唤醒现有窗口，并将第二个实例携带的文件路径交给前端。
-func (a *App) onSecondInstanceLaunch(data options.SecondInstanceData) {
-	paths := resolveCLIPaths(data.Args, data.WorkingDirectory)
+// OnSecondInstanceLaunch 唤醒现有窗口，并将第二个实例携带的文件路径交给前端。
+func (a *App) OnSecondInstanceLaunch(data options.SecondInstanceData) {
+	paths := ResolveCLIPaths(data.Args, data.WorkingDirectory)
 
 	a.mu.Lock()
 	ctx := a.ctx
@@ -613,8 +613,8 @@ func isValidAVIF(data []byte) bool {
 	return false
 }
 
-// resolveCLIPaths 将命令行参数过滤掉选项开关后解析为去重的绝对路径。
-func resolveCLIPaths(args []string, workingDir string) []string {
+// ResolveCLIPaths 将命令行参数过滤掉选项开关后解析为去重的绝对路径。
+func ResolveCLIPaths(args []string, workingDir string) []string {
 	if len(args) == 0 {
 		return nil
 	}

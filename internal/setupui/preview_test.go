@@ -2,6 +2,7 @@
 package setupui
 
 import (
+	"image"
 	"image/png"
 	"os"
 	"path/filepath"
@@ -427,4 +428,335 @@ func TestZeroGDILeaksAcrossFrames(t *testing.T) {
 	if after > before {
 		t.Fatalf("检测到 GDI 句柄泄漏: 渲染 %d 帧前=%d, 渲染后=%d", frames, before, after)
 	}
+}
+
+// TestDoneDetailTextOverrideAndRender 验证 DoneDetailText 回调求值、默认回退、双行换行无裁切及零 GDI 泄漏。
+func TestDoneDetailTextOverrideAndRender(t *testing.T) {
+	const crossAccountMsg = `已从本机移除稿纸；当前为跨账号管理员授权，未自动清理原账号数据（位于 %AppData%\Foolscap）。`
+
+	if err := acquireGdiplus(); err != nil {
+		t.Fatalf("初始化 GDI+ 失败: %v", err)
+	}
+	defer releaseGdiplus()
+
+	t.Run("callback_caching_and_fallback", func(t *testing.T) {
+		c, err := newOffscreenCanvas(scaleSize(logicalWidth, previewDPI), scaleSize(logicalHeight, previewDPI), previewDPI)
+		if err != nil {
+			t.Fatalf("创建离屏画布失败: %v", err)
+		}
+		defer c.close()
+
+		// 1. 卸载模式下 DoneDetailText 仅在进入 phaseDone 后求值一次，并接收最终 Options。
+		calls := 0
+		var gotOpts Options
+		st := newUIState(Config{
+			Mode:       ModeUninstall,
+			InitialDir: `D:\Foolscap`,
+			DoneDetailText: func(opts Options) string {
+				calls++
+				gotOpts = opts
+				return crossAccountMsg
+			},
+		})
+		st.opts.PurgeUserData = true
+
+		// Ready 与 Progress 阶段不应调用 DoneDetailText。
+		if got := resolveDoneDetail(st); got != "" || calls != 0 {
+			t.Fatalf("phaseReady 不应触发 DoneDetailText: got=%q calls=%d", got, calls)
+		}
+		st.phase = phaseProgress
+		if got := resolveDoneDetail(st); got != "" || calls != 0 {
+			t.Fatalf("phaseProgress 不应触发 DoneDetailText: got=%q calls=%d", got, calls)
+		}
+
+		// 模拟 onAsyncDone 失败回退：不应调用 DoneDetailText。
+		win := &setupWindow{st: st, execErr: windows.ERROR_ACCESS_DENIED, execDone: true}
+		win.onAsyncDone()
+		if st.phase != phaseReady || calls != 0 {
+			t.Fatalf("执行失败回退不应触发 DoneDetailText: phase=%v calls=%d", st.phase, calls)
+		}
+
+		// 模拟 onAsyncDone 成功进入 phaseDone：立即求值一次并缓存，重复绘制不重复调用。
+		st.phase = phaseProgress
+		win.execErr = nil
+		win.execDone = true
+		win.onAsyncDone()
+		if st.phase != phaseDone || calls != 1 {
+			t.Fatalf("进入 phaseDone 应立即求值一次 DoneDetailText: phase=%v calls=%d", st.phase, calls)
+		}
+		if !gotOpts.PurgeUserData || gotOpts.InstallDir != `D:\Foolscap` {
+			t.Fatalf("DoneDetailText 收到的 Options 不符: %+v", gotOpts)
+		}
+
+		l := computeLayout(st)
+		if got := doneDetailString(c, st, l.doneDetail.W); got != crossAccountMsg {
+			t.Fatalf("自定义完成文案未生效: got %q, want %q", got, crossAccountMsg)
+		}
+		renderUI(c, st)
+		renderUI(c, st)
+		if calls != 1 {
+			t.Fatalf("重绘完成页不应重复调用 DoneDetailText，实际调用 %d 次", calls)
+		}
+
+		// 2. 回调返回空串或空白时回退默认文案。
+		blankCalls := 0
+		stBlank := newUIState(Config{
+			Mode:       ModeUninstall,
+			InitialDir: `D:\Foolscap`,
+			DoneDetailText: func(opts Options) string {
+				blankCalls++
+				return "   "
+			},
+		})
+		stBlank.opts.PurgeUserData = true
+		stBlank.phase = phaseDone
+		if got := doneDetailString(c, stBlank, l.doneDetail.W); got != "已从本机移除稿纸及个人数据。" {
+			t.Fatalf("空白回调应回退勾选清理的默认文案，实际: %q", got)
+		}
+		// 再次读取应命中缓存不重复调用。
+		_ = doneDetailString(c, stBlank, l.doneDetail.W)
+		if blankCalls != 1 {
+			t.Fatalf("返回空白时也应缓存避免重绘反复调用，实际 %d 次", blankCalls)
+		}
+
+		stNoPurge := newUIState(Config{Mode: ModeUninstall, InitialDir: `D:\Foolscap`})
+		stNoPurge.phase = phaseDone
+		if got := doneDetailString(c, stNoPurge, l.doneDetail.W); got != "已从本机移除稿纸。" {
+			t.Fatalf("未提供回调且未勾选清理应返回默认文案，实际: %q", got)
+		}
+
+		// 3. 安装模式下同样支持 DoneDetailText 覆盖默认 “已安装至 …”。
+		const customInstallMsg = "已安装至自定义目录，并保留既有用户配置。"
+		stInst := newUIState(Config{
+			Mode:       ModeInstall,
+			InitialDir: `D:\Foolscap`,
+			DoneDetailText: func(opts Options) string {
+				return customInstallMsg
+			},
+		})
+		stInst.phase = phaseDone
+		if got := doneDetailString(c, stInst, l.doneDetail.W); got != customInstallMsg {
+			t.Fatalf("安装模式自定义完成文案未生效: got %q, want %q", got, customInstallMsg)
+		}
+	})
+
+	t.Run("layout_bounds_and_visual_wrap_no_clip", func(t *testing.T) {
+		// 校验普通完成页与默认应用提示完成页的几何区域无重叠且高度满足双行显示。
+		for _, tc := range []struct {
+			name        string
+			mode        Mode
+			state       string
+			hasHintRect bool
+		}{
+			{name: "uninstall_done", mode: ModeUninstall, state: "done"},
+			{name: "install_done", mode: ModeInstall, state: "done"},
+			{name: "install_done_default", mode: ModeInstall, state: "done-default-prompt", hasHintRect: true},
+		} {
+			st := newUIState(Config{Mode: tc.mode, Version: "0.1.0", InitialDir: `D:\Foolscap`})
+			if !applyPreviewState(st, tc.state) {
+				t.Fatalf("应用预览状态失败: %s", tc.state)
+			}
+			l := computeLayout(st)
+			if l.doneDetail.H < 36 || l.doneDetail.H > 44 {
+				t.Fatalf("%s doneDetail 高度应适配双行文本 (36-44px), got %.1f", tc.name, l.doneDetail.H)
+			}
+			if l.doneBadgeY+22 >= l.doneHeadline.Y {
+				t.Fatalf("%s 徽章与标题重叠: badgeBottom=%.1f headlineY=%.1f", tc.name, l.doneBadgeY+22, l.doneHeadline.Y)
+			}
+			if l.doneHeadline.Y+l.doneHeadline.H >= l.doneDetail.Y {
+				t.Fatalf("%s 标题与副标题重叠: headlineBottom=%.1f detailY=%.1f", tc.name, l.doneHeadline.Y+l.doneHeadline.H, l.doneDetail.Y)
+			}
+			if l.doneDetail.Y+l.doneDetail.H >= l.doneCard.Y+l.doneCard.H {
+				t.Fatalf("%s 副标题超出卡片下边界: detailBottom=%.1f cardBottom=%.1f", tc.name, l.doneDetail.Y+l.doneDetail.H, l.doneCard.Y+l.doneCard.H)
+			}
+			if tc.hasHintRect {
+				if l.doneDetail.Y+l.doneDetail.H >= l.doneDefaultHint.Y {
+					t.Fatalf("%s 副标题与默认应用提示重叠: detailBottom=%.1f hintY=%.1f", tc.name, l.doneDetail.Y+l.doneDetail.H, l.doneDefaultHint.Y)
+				}
+				if l.doneDefaultHint.Y+l.doneDefaultHint.H >= l.doneCard.Y+l.doneCard.H {
+					t.Fatalf("%s 默认应用提示超出卡片下边界", tc.name)
+				}
+			}
+		}
+
+		// 在 100% (96 DPI) 与 150% (144 DPI) 下渲染长双行自定义文案，验证双行均实际落墨且不越界。
+		outDir := t.TempDir()
+		exportDir := strings.TrimSpace(os.Getenv("FOOLSCAP_PREVIEW_OUT_DIR"))
+
+		for _, dpi := range []int{baseDPI, previewDPI} {
+			defaultPath := filepath.Join(outDir, "uninstall_done_default.png")
+			customPath := filepath.Join(outDir, "uninstall_done_custom.png")
+
+			if err := RenderPreviewPNG(Config{
+				Mode:       ModeUninstall,
+				Version:    "0.1.0",
+				InitialDir: `D:\Foolscap`,
+			}, "done", dpi, defaultPath); err != nil {
+				t.Fatalf("渲染默认卸载完成页 (dpi=%d) 失败: %v", dpi, err)
+			}
+
+			if err := RenderPreviewPNG(Config{
+				Mode:       ModeUninstall,
+				Version:    "0.1.0",
+				InitialDir: `D:\Foolscap`,
+				DoneDetailText: func(opts Options) string {
+					return crossAccountMsg
+				},
+			}, "done", dpi, customPath); err != nil {
+				t.Fatalf("渲染自定义卸载完成页 (dpi=%d) 失败: %v", dpi, err)
+			}
+
+			if exportDir != "" && dpi == previewDPI {
+				data, err := os.ReadFile(customPath)
+				if err != nil {
+					t.Fatalf("读取自定义预览图失败: %v", err)
+				}
+				if err := os.MkdirAll(exportDir, 0o755); err != nil {
+					t.Fatalf("创建导出目录失败: %v", err)
+				}
+				if err := os.WriteFile(filepath.Join(exportDir, "uninstall_done_custom.png"), data, 0o644); err != nil {
+					t.Fatalf("导出自定义预览图失败: %v", err)
+				}
+			}
+
+			defImg := decodeTestPNG(t, defaultPath)
+			cusImg := decodeTestPNG(t, customPath)
+
+			st := newUIState(Config{Mode: ModeUninstall, InitialDir: `D:\Foolscap`})
+			applyPreviewState(st, "done")
+			l := computeLayout(st)
+			scale := float64(dpi) / float64(baseDPI)
+
+			// 校验自定义图与默认图在副标题区域存在明显像素差异，且双行文本确实落在上下两个独立行带中（避免退化为单行截断）。
+			diffPixels := 0
+			x0 := int(float64(l.doneDetail.X) * scale)
+			x1 := int(float64(l.doneDetail.X+l.doneDetail.W) * scale)
+			y0 := int(float64(l.doneDetail.Y) * scale)
+			y1 := int(float64(l.doneDetail.Y+l.doneDetail.H) * scale)
+			band1End := int(float64(l.doneDetail.Y+14) * scale)
+			band2Start := int(float64(l.doneDetail.Y+26) * scale)
+
+			upperBandInk := 0
+			lowerBandInk := 0
+			for y := y0; y < y1; y++ {
+				for x := x0; x < x1; x++ {
+					if defImg.At(x, y) != cusImg.At(x, y) {
+						diffPixels++
+					}
+					r, g, b, _ := cusImg.At(x, y).RGBA()
+					// 卡片底色为 #F8FAF7；明显深于底色的像素视为文字墨迹。
+					if r>>8 < 0xE8 || g>>8 < 0xEC || b>>8 < 0xE8 {
+						if y < band1End {
+							upperBandInk++
+						} else if y >= band2Start {
+							lowerBandInk++
+						}
+					}
+				}
+			}
+			if diffPixels < 100 {
+				t.Fatalf("dpi=%d 自定义 DoneDetailText 与默认渲染差异过小 (%d 像素)", dpi, diffPixels)
+			}
+			if upperBandInk < 30 || lowerBandInk < 30 {
+				t.Fatalf("dpi=%d 长副标题未按双行完整渲染（疑退化为单行截断）: upperBandInk=%d, lowerBandInk=%d", dpi, upperBandInk, lowerBandInk)
+			}
+
+			// 校验标题与副标题之间、副标题与卡片底边之间的安全缓冲带无墨迹溢出。
+			gapTop := int(float64(l.doneHeadline.Y+l.doneHeadline.H+1) * scale)
+			gapBot := int(float64(l.doneDetail.Y-1) * scale)
+			for y := gapTop; y < gapBot; y++ {
+				for x := x0; x < x1; x++ {
+					r, g, b, _ := cusImg.At(x, y).RGBA()
+					if r>>8 != 0xF8 || g>>8 != 0xFA || b>>8 != 0xF7 {
+						t.Fatalf("dpi=%d 标题与副标题缓冲带 (%d,%d) 出现碰撞像素 #%02X%02X%02X", dpi, x, y, r>>8, g>>8, b>>8)
+					}
+				}
+			}
+			botMarginTop := int(float64(l.doneDetail.Y+l.doneDetail.H+2) * scale)
+			botMarginEnd := int(float64(l.doneCard.Y+l.doneCard.H-3) * scale)
+			for y := botMarginTop; y < botMarginEnd; y++ {
+				for x := x0; x < x1; x++ {
+					r, g, b, _ := cusImg.At(x, y).RGBA()
+					if r>>8 != 0xF8 || g>>8 != 0xFA || b>>8 != 0xF7 {
+						t.Fatalf("dpi=%d 副标题溢出至卡片底部留白 (%d,%d): #%02X%02X%02X", dpi, x, y, r>>8, g>>8, b>>8)
+					}
+				}
+			}
+		}
+
+		// 验证安装模式 done-default-prompt 下携带自定义双行文案也能正常渲染。
+		defaultPromptCustomPath := filepath.Join(outDir, "install_done_default_custom.png")
+		if err := RenderPreviewPNG(Config{
+			Mode:       ModeInstall,
+			Version:    "0.1.0",
+			InitialDir: `D:\Foolscap`,
+			DoneDetailText: func(opts Options) string {
+				return `已安装至 D:\Foolscap，并已注册文件关联与右键“打开方式”菜单项。`
+			},
+		}, "done-default-prompt", previewDPI, defaultPromptCustomPath); err != nil {
+			t.Fatalf("渲染带自定义文案的默认应用提示完成页失败: %v", err)
+		}
+		if exportDir != "" {
+			if data, err := os.ReadFile(defaultPromptCustomPath); err == nil {
+				_ = os.WriteFile(filepath.Join(exportDir, "install_done_default_custom.png"), data, 0o644)
+			}
+		}
+	})
+
+	t.Run("zero_gdi_leaks_custom_done", func(t *testing.T) {
+		procGetGuiResources := modUser32.NewProc("GetGuiResources")
+		const grGDIObjects = 0
+		currentProc := uintptr(windows.CurrentProcess())
+
+		st := newUIState(Config{
+			Mode:       ModeUninstall,
+			Version:    "0.1.0",
+			InitialDir: `D:\Foolscap`,
+			DoneDetailText: func(opts Options) string {
+				return crossAccountMsg
+			},
+		})
+		applyPreviewState(st, "done")
+		w := scaleSize(logicalWidth, previewDPI)
+		h := scaleSize(logicalHeight, previewDPI)
+
+		for i := 0; i < 3; i++ {
+			c, err := newOffscreenCanvas(w, h, previewDPI)
+			if err != nil {
+				t.Fatalf("创建离屏画布失败: %v", err)
+			}
+			renderUI(c, st)
+			c.close()
+		}
+
+		before, _, _ := procGetGuiResources.Call(currentProc, grGDIObjects)
+		const frames = 40
+		for i := 0; i < frames; i++ {
+			c, err := newOffscreenCanvas(w, h, previewDPI)
+			if err != nil {
+				t.Fatalf("第 %d 帧创建画布失败: %v", i, err)
+			}
+			renderUI(c, st)
+			c.close()
+		}
+		after, _, _ := procGetGuiResources.Call(currentProc, grGDIObjects)
+		if after > before {
+			t.Fatalf("自定义完成页渲染存在 GDI 句柄泄漏: 前=%d, 后=%d", before, after)
+		}
+	})
+}
+
+// decodeTestPNG 读取并解码测试生成的 PNG 图像。
+func decodeTestPNG(t *testing.T, path string) image.Image {
+	t.Helper()
+	f, err := os.Open(path)
+	if err != nil {
+		t.Fatalf("打开 PNG 失败: %v", err)
+	}
+	defer f.Close()
+	img, err := png.Decode(f)
+	if err != nil {
+		t.Fatalf("解码 PNG 失败: %v", err)
+	}
+	return img
 }

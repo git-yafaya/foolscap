@@ -44,6 +44,7 @@ const (
 
 // regStore 抽象注册表读写接口，便于在单元测试中隔离宿主机真实注册表。
 type regStore interface {
+	keyExists(root regRoot, path string) (bool, error)
 	getString(root regRoot, path, name string) (string, error)
 	setString(root regRoot, path, name, value string) error
 	setDWORD(root regRoot, path, name string, value uint32) error
@@ -93,6 +94,19 @@ func isRegNotExist(err error) bool {
 	return errors.Is(err, registry.ErrNotExist) ||
 		errors.Is(err, windows.ERROR_FILE_NOT_FOUND) ||
 		errors.Is(err, windows.ERROR_PATH_NOT_FOUND)
+}
+
+func (w winRegStore) keyExists(root regRoot, path string) (bool, error) {
+	base, fullPath := w.resolve(root, path)
+	k, err := registry.OpenKey(base, fullPath, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		if isRegNotExist(err) {
+			return false, nil
+		}
+		return false, err
+	}
+	_ = k.Close()
+	return true, nil
 }
 
 func (w winRegStore) getString(root regRoot, path, name string) (string, error) {
@@ -230,6 +244,26 @@ func registerOpenWith(store regStore, installDir string) error {
 	return nil
 }
 
+// updateExistingOpenWithTarget 若系统已存在 Applications\foolscap.exe 注册项，则将其图标与打开命令更新到新安装目录。
+func updateExistingOpenWithTarget(store regStore, installDir string) (bool, error) {
+	exists, err := store.keyExists(regHKLM, openWithAppKeyPath)
+	if err != nil {
+		return false, fmt.Errorf("检查既有“打开方式”注册项失败：%w", err)
+	}
+	if !exists {
+		return false, nil
+	}
+	exePath := filepath.Join(installDir, ExeName)
+	command := fmt.Sprintf(`"%s" "%%1"`, exePath)
+	if err := store.setString(regHKLM, openWithAppKeyPath+`\DefaultIcon`, "", exePath+",0"); err != nil {
+		return false, fmt.Errorf("更新打开方式图标失败：%w", err)
+	}
+	if err := store.setString(regHKLM, openWithAppKeyPath+`\shell\open\command`, "", command); err != nil {
+		return false, fmt.Errorf("更新打开方式命令失败：%w", err)
+	}
+	return true, nil
+}
+
 // unregisterOpenWith 仅移除稿纸自身注册的 OpenWithList 项与 Applications\foolscap.exe 子树。
 func unregisterOpenWith(store regStore) error {
 	var firstErr error
@@ -306,6 +340,26 @@ func registerDefaultApp(store regStore, installDir string) error {
 	return nil
 }
 
+// updateExistingDefaultAppTarget 若系统已存在 Foolscap.Document 文档类型，则将其图标与打开命令更新到新安装目录。
+func updateExistingDefaultAppTarget(store regStore, installDir string) (bool, error) {
+	exists, err := store.keyExists(regHKLM, progIDKeyPath)
+	if err != nil {
+		return false, fmt.Errorf("检查既有默认程序注册项失败：%w", err)
+	}
+	if !exists {
+		return false, nil
+	}
+	exePath := filepath.Join(installDir, ExeName)
+	command := fmt.Sprintf(`"%s" "%%1"`, exePath)
+	if err := store.setString(regHKLM, progIDKeyPath+`\DefaultIcon`, "", exePath+",0"); err != nil {
+		return false, fmt.Errorf("更新默认文档图标失败：%w", err)
+	}
+	if err := store.setString(regHKLM, progIDKeyPath+`\shell\open\command`, "", command); err != nil {
+		return false, fmt.Errorf("更新默认文档打开命令失败：%w", err)
+	}
+	return true, nil
+}
+
 // unregisterDefaultApp 清理稿纸的默认程序注册，并在当前默认关联仍指向稿纸时还原先前备份的关联。
 func unregisterDefaultApp(store regStore) error {
 	var firstErr error
@@ -340,9 +394,25 @@ func unregisterDefaultApp(store regStore) error {
 	return firstErr
 }
 
-// HasConflictingUserChoice 检查 .txt 或 .md 是否存在指向其他程序的 Windows UserChoice 锁定项。
+// HasConflictingUserChoice 检查发起安装用户的 .txt 或 .md 是否存在指向其他程序的 Windows UserChoice 锁定项。
+// 跨账号提权时读取发起用户配置单元，若无法确定发起用户则返回 false，避免误读当前管理员的 HKCU。
 func HasConflictingUserChoice() bool {
-	return hasConflictingUserChoiceWith(winRegStore{})
+	return hasConflictingUserChoiceForUser(ResolveInitiatingUser(), OpenInitiatingUserKey)
+}
+
+func hasConflictingUserChoiceForUser(
+	user InitiatingUser,
+	openKeyFn func(user InitiatingUser, relPath string, access uint32) (registry.Key, error),
+) bool {
+	if !user.SameAccount && strings.TrimSpace(user.SID) == "" {
+		return false
+	}
+	for _, ext := range userChoiceCheckExtensions {
+		if progID, ok := readUserChoiceProgIDForUser(user, ext, openKeyFn); ok && !strings.EqualFold(progID, ProgID) {
+			return true
+		}
+	}
+	return false
 }
 
 func hasConflictingUserChoiceWith(store regStore) bool {
@@ -354,13 +424,38 @@ func hasConflictingUserChoiceWith(store regStore) bool {
 	return false
 }
 
-func readUserChoiceProgID(store regStore, ext string) (string, bool) {
+func userChoicePaths(ext string) []string {
 	// Windows 11 24H2 起优先使用 UserChoiceLatest\ProgId，旧版本回退读取 UserChoice。
-	paths := []string{
+	return []string{
 		fmt.Sprintf(`Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\%s\UserChoiceLatest\ProgId`, ext),
 		fmt.Sprintf(`Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\%s\UserChoice`, ext),
 	}
-	for _, path := range paths {
+}
+
+func readUserChoiceProgIDForUser(
+	user InitiatingUser,
+	ext string,
+	openKeyFn func(user InitiatingUser, relPath string, access uint32) (registry.Key, error),
+) (string, bool) {
+	for _, path := range userChoicePaths(ext) {
+		k, err := openKeyFn(user, path, registry.QUERY_VALUE|registry.WOW64_64KEY)
+		if err != nil {
+			continue
+		}
+		progID, _, getErr := k.GetStringValue("ProgId")
+		_ = k.Close()
+		if getErr != nil {
+			continue
+		}
+		if trimmed := strings.TrimSpace(progID); trimmed != "" {
+			return trimmed, true
+		}
+	}
+	return "", false
+}
+
+func readUserChoiceProgID(store regStore, ext string) (string, bool) {
+	for _, path := range userChoicePaths(ext) {
 		progID, err := store.getString(regHKCU, path, "ProgId")
 		if err != nil {
 			continue

@@ -4,6 +4,7 @@
 package setup
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"os/exec"
@@ -14,13 +15,15 @@ import (
 )
 
 type installDeps struct {
-	isAppRunning   func() bool
-	ensureWebView2 func(report func(string)) error
-	reg            regStore
-	notifyShell    func()
-	createShortcut func(lnkPath, targetPath, workingDir, description, iconPath string) error
-	startMenuPaths func() []string
-	desktopPaths   func() []string
+	isAppRunning      func() bool
+	ensureWebView2    func(report func(string)) error
+	reg               regStore
+	notifyShell       func()
+	createShortcut    func(lnkPath, targetPath, workingDir, description, iconPath string) error
+	startMenuPaths    func() []string
+	desktopPaths      func() []string
+	materializeACLs   func(dir string) error
+	hardenPermissions func(dir string, binaryPaths ...string) error
 }
 
 // PerformInstall 按序执行稿纸安装，并通过 report 回调汇报进度（0.0~1.0）与状态说明。
@@ -49,6 +52,9 @@ func performInstallWith(
 		return fmt.Errorf("安装包内嵌程序数据不完整，无法继续安装。")
 	}
 
+	// 写入任何文件或注册表前先读取旧安装位置，待新版本完整安装成功后再迁移或清理旧目录。
+	oldInstallDir := readExistingInstallLocation(deps.reg)
+
 	emit(0.05, "正在检查运行状态…")
 	if deps.isAppRunning() {
 		return fmt.Errorf("%w", ErrAppRunning)
@@ -62,6 +68,10 @@ func performInstallWith(
 	}
 
 	emit(0.32, "正在创建安装目录…")
+	dirExisted := false
+	if info, err := os.Stat(installDir); err == nil && info.IsDir() {
+		dirExisted = true
+	}
 	if err := os.MkdirAll(installDir, 0o755); err != nil {
 		return fmt.Errorf("无法创建安装目录“%s”：%w", installDir, err)
 	}
@@ -74,9 +84,21 @@ func performInstallWith(
 		return fmt.Errorf("写入程序文件失败，请确认稿纸未在运行且具有管理员权限：%w", err)
 	}
 
-	emit(0.62, "正在写入卸载程序…")
+	emit(0.60, "正在写入卸载程序…")
 	if err := writeFileAtomic(uninstPath, uninstPayload); err != nil {
 		return fmt.Errorf("写入卸载程序失败：%w", err)
+	}
+
+	if dirExisted && deps.materializeACLs != nil {
+		if err := deps.materializeACLs(installDir); err != nil {
+			return fmt.Errorf("保留安装目录既有文件权限失败：%w", err)
+		}
+	}
+	if deps.hardenPermissions != nil {
+		emit(0.68, "正在设置安装目录权限…")
+		if err := deps.hardenPermissions(installDir, exePath, uninstPath); err != nil {
+			return fmt.Errorf("设置安装目录保护权限失败：%w", err)
+		}
 	}
 
 	emit(0.74, "正在创建快捷方式…")
@@ -96,6 +118,14 @@ func performInstallWith(
 			return err
 		}
 		needNotify = true
+	} else {
+		updated, err := updateExistingOpenWithTarget(deps.reg, installDir)
+		if err != nil {
+			return err
+		}
+		if updated {
+			needNotify = true
+		}
 	}
 
 	if opts.SetDefaultApp {
@@ -104,6 +134,14 @@ func performInstallWith(
 			return err
 		}
 		needNotify = true
+	} else {
+		updated, err := updateExistingDefaultAppTarget(deps.reg, installDir)
+		if err != nil {
+			return err
+		}
+		if updated {
+			needNotify = true
+		}
 	}
 
 	if needNotify {
@@ -115,6 +153,12 @@ func performInstallWith(
 	estimatedKB := uint32((totalBytes + 1023) / 1024)
 	if err := writeUninstallRegistry(deps.reg, installDir, estimatedKB); err != nil {
 		return err
+	}
+
+	// 新版本全部写入并注册成功后再清理旧目录中的程序文件，避免中途失败导致旧版不可用。
+	if oldInstallDir != "" && !samePath(oldInstallDir, installDir) {
+		emit(0.96, "正在清理旧安装位置的程序文件…")
+		cleanupOldInstallDir(oldInstallDir)
 	}
 
 	emit(1.0, "安装完成。")
@@ -167,13 +211,15 @@ func OpenDefaultAppsSettings() error {
 
 func defaultInstallDeps() installDeps {
 	return installDeps{
-		isAppRunning:   IsAppRunning,
-		ensureWebView2: EnsureWebView2,
-		reg:            winRegStore{},
-		notifyShell:    notifyShellAssocChanged,
-		createShortcut: CreateShortcut,
-		startMenuPaths: startMenuShortcutCandidates,
-		desktopPaths:   desktopShortcutCandidates,
+		isAppRunning:      IsAppRunning,
+		ensureWebView2:    EnsureWebView2,
+		reg:               winRegStore{},
+		notifyShell:       notifyShellAssocChanged,
+		createShortcut:    CreateShortcut,
+		startMenuPaths:    startMenuShortcutCandidates,
+		desktopPaths:      desktopShortcutCandidates,
+		materializeACLs:   MaterializeExistingNonAppACLs,
+		hardenPermissions: HardenInstallPermissions,
 	}
 }
 
@@ -240,6 +286,36 @@ func writeFileAtomic(targetPath string, data []byte) error {
 	}
 	committed = true
 	return nil
+}
+
+// cleanupOldInstallDir 仅移除旧安装目录中的两个程序文件，并在旧目录为空时非递归删除目录。
+func cleanupOldInstallDir(oldDir string) {
+	dir := cleanInstallDir(oldDir)
+	if dir == "" || !filepath.IsAbs(dir) {
+		return
+	}
+	_ = removeOldBinary(filepath.Join(dir, ExeName))
+	_ = removeOldBinary(filepath.Join(dir, UninstallExeName))
+	// 严禁使用 os.RemoveAll：仅当旧目录为空时移除，保留用户自行放入的其他文件。
+	_ = os.Remove(dir)
+}
+
+func removeOldBinary(path string) error {
+	err := os.Remove(path)
+	if err == nil || errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	// 清除只读属性后再重试，避免旧文件被标记只读导致残留。
+	if ptr, pErr := windows.UTF16PtrFromString(path); pErr == nil {
+		if attrs, aErr := windows.GetFileAttributes(ptr); aErr == nil && (attrs&windows.FILE_ATTRIBUTE_READONLY) != 0 {
+			_ = windows.SetFileAttributes(ptr, attrs&^windows.FILE_ATTRIBUTE_READONLY)
+			err = os.Remove(path)
+			if err == nil || errors.Is(err, os.ErrNotExist) {
+				return nil
+			}
+		}
+	}
+	return err
 }
 
 func unsafePointerUTF16(p *uint16) unsafe.Pointer {

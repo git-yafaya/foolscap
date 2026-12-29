@@ -40,7 +40,7 @@ go install github.com/wailsapp/wails/v2/cmd/wails@latest
 pwsh -File build/windows/build_installer.ps1
 ```
 
-生成的安装包位于 `build/bin/foolscap-amd64-installer.exe`（若 `build/bin/foolscap.exe` 已是最新，可追加 `-SkipWailsBuild`）。未签名的可执行文件与安装包在首次运行时可能触发 Windows SmartScreen 提示。
+生成的安装包位于 `build/bin/foolscap-amd64-installer.exe`（若 `build/bin/foolscap.exe` 已是最新，可追加 `-SkipWailsBuild`）。如需执行 3 阶段 Authenticode 代码签名（主程序、卸载程序与安装包），可传入 `-SignThumbprint` 或 `-SignPfxPath`（配合 `-SignPfxPassword` / `-TimestampUrl`，或环境变量 `FOOLSCAP_SIGN_THUMBPRINT` / `FOOLSCAP_SIGN_PFX` / `FOOLSCAP_SIGN_PASSWORD`）；未签名的可执行文件与安装包在首次运行时可能触发 Windows SmartScreen 提示。
 
 ## 浏览器预览
 

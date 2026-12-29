@@ -38,6 +38,20 @@ func (m *memRegStore) fullKey(root regRoot, path string) string {
 	return prefix + `\` + strings.ToLower(strings.Trim(path, `\`))
 }
 
+func (m *memRegStore) keyExists(root regRoot, path string) (bool, error) {
+	target := m.fullKey(root, path)
+	if _, ok := m.keys[target]; ok {
+		return true, nil
+	}
+	prefix := target + `\`
+	for k := range m.keys {
+		if strings.HasPrefix(k, prefix) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 func (m *memRegStore) getString(root regRoot, path, name string) (string, error) {
 	vals, ok := m.keys[m.fullKey(root, path)]
 	if !ok {
@@ -800,7 +814,7 @@ func TestPerformInstallAndUninstallFlow(t *testing.T) {
 	}
 
 	// 3. 默认卸载（PurgeUserData=false）：删除程序、快捷方式、注册表，保留用户文件与 %AppData%。
-	err = performUninstallWith(
+	_, err = performUninstallWith(
 		UninstallOptions{InstallDir: installDir, PurgeUserData: false},
 		nil,
 		uninstallDeps{
@@ -808,7 +822,7 @@ func TestPerformInstallAndUninstallFlow(t *testing.T) {
 			reg:                  store,
 			notifyShell:          func() { notifyCount++ },
 			shortcutPaths:        func() []string { return []string{startMenuLnk, desktopLnk} },
-			userConfigDir:        func() (string, error) { return fakeAppData, nil },
+			resolveUser:          func() InitiatingUser { return InitiatingUser{SameAccount: true, SID: "S-1-5-21-test", AppDataDir: fakeAppData, Resolved: true} },
 			currentExePath:       func() (string, error) { return fakeTempExe, nil },
 			scheduleDelayedClean: func(string, string) error { t.Fatalf("从临时副本卸载时不应触发延迟自删"); return nil },
 		},
@@ -840,7 +854,7 @@ func TestPerformInstallAndUninstallFlow(t *testing.T) {
 	_ = os.WriteFile(filepath.Join(installDir, ExeName), []byte("x"), 0o644)
 	_ = os.WriteFile(filepath.Join(installDir, UninstallExeName), []byte("y"), 0o644)
 
-	err = performUninstallWith(
+	_, err = performUninstallWith(
 		UninstallOptions{InstallDir: installDir, PurgeUserData: true},
 		nil,
 		uninstallDeps{
@@ -848,7 +862,7 @@ func TestPerformInstallAndUninstallFlow(t *testing.T) {
 			reg:                  store,
 			notifyShell:          func() {},
 			shortcutPaths:        func() []string { return nil },
-			userConfigDir:        func() (string, error) { return fakeAppData, nil },
+			resolveUser:          func() InitiatingUser { return InitiatingUser{SameAccount: true, SID: "S-1-5-21-test", AppDataDir: fakeAppData, Resolved: true} },
 			currentExePath:       func() (string, error) { return fakeTempExe, nil },
 			scheduleDelayedClean: func(string, string) error { return nil },
 		},
@@ -877,7 +891,7 @@ func TestPerformInstallAndUninstallFlow(t *testing.T) {
 
 	var scheduledFile, scheduledDir string
 	chdirCalled := false
-	err = performUninstallWith(
+	_, err = performUninstallWith(
 		UninstallOptions{InstallDir: silentDir, PurgeUserData: false},
 		nil,
 		uninstallDeps{
@@ -885,7 +899,7 @@ func TestPerformInstallAndUninstallFlow(t *testing.T) {
 			reg:            store,
 			notifyShell:    func() {},
 			shortcutPaths:  func() []string { return nil },
-			userConfigDir:  func() (string, error) { return fakeAppData, nil },
+			resolveUser:    func() InitiatingUser { return InitiatingUser{SameAccount: true, SID: "S-1-5-21-test", AppDataDir: fakeAppData, Resolved: true} },
 			currentExePath: func() (string, error) { return silentUninst, nil },
 			chdirToTemp:    func() error { chdirCalled = true; return nil },
 			scheduleDelayedClean: func(f, d string) error {
@@ -934,7 +948,7 @@ func TestPerformInstallAndUninstallFlow(t *testing.T) {
 		t.Fatalf("安装后 .txt 默认关联 = %q, err=%v", got, err)
 	}
 
-	err = performUninstallWith(
+	_, err = performUninstallWith(
 		UninstallOptions{InstallDir: defDir},
 		nil,
 		uninstallDeps{
@@ -942,7 +956,7 @@ func TestPerformInstallAndUninstallFlow(t *testing.T) {
 			reg:                  defStore,
 			notifyShell:          func() { defNotify++ },
 			shortcutPaths:        func() []string { return nil },
-			userConfigDir:        func() (string, error) { return fakeAppData, nil },
+			resolveUser:          func() InitiatingUser { return InitiatingUser{SameAccount: true, SID: "S-1-5-21-test", AppDataDir: fakeAppData, Resolved: true} },
 			currentExePath:       func() (string, error) { return fakeTempExe, nil },
 			scheduleDelayedClean: func(string, string) error { return nil },
 		},
@@ -956,6 +970,753 @@ func TestPerformInstallAndUninstallFlow(t *testing.T) {
 	if got, err := defStore.getString(regHKLM, `Software\Classes\.txt`, ""); err != nil || got != "txtfile" {
 		t.Fatalf("卸载后 .txt 应还原为 txtfile，实际 = %q, err=%v", got, err)
 	}
+}
+
+type failingDeleteTreeStore struct {
+	*memRegStore
+	failRoot regRoot
+	failPath string
+	err      error
+}
+
+func (f *failingDeleteTreeStore) deleteTree(root regRoot, path string) error {
+	if root == f.failRoot && strings.EqualFold(strings.Trim(path, `\`), strings.Trim(f.failPath, `\`)) {
+		return f.err
+	}
+	return f.memRegStore.deleteTree(root, path)
+}
+
+func TestUninstallPreservesRegistryEntryOnFailureAndAllowsRetry(t *testing.T) {
+	setupInstalled := func(t *testing.T) (string, string, string, *memRegStore) {
+		t.Helper()
+		tmp := t.TempDir()
+		installDir := filepath.Join(tmp, "Foolscap")
+		fakeAppData := filepath.Join(tmp, "appdata")
+		fakeTempExe := filepath.Join(tmp, "temp", "foolscap-uninst-123.exe")
+		store := newMemRegStore()
+
+		err := performInstallWith(
+			InstallOptions{InstallDir: installDir, RegisterOpenWith: true},
+			[]byte("app-v1"),
+			[]byte("uninst-v1"),
+			nil,
+			installDeps{
+				isAppRunning:   func() bool { return false },
+				ensureWebView2: func(func(string)) error { return nil },
+				reg:            store,
+				notifyShell:    func() {},
+				createShortcut: CreateShortcut,
+				startMenuPaths: func() []string { return []string{filepath.Join(tmp, "sm", AppName+".lnk")} },
+				desktopPaths:   func() []string { return nil },
+			},
+		)
+		if err != nil {
+			t.Fatalf("预置安装失败：%v", err)
+		}
+		draftDir := filepath.Join(fakeAppData, AppDataDirName)
+		wv2Dir := filepath.Join(fakeAppData, ExeName)
+		if err := os.MkdirAll(draftDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.MkdirAll(wv2Dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(draftDir, "draft.json"), []byte("{}"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(wv2Dir, "lock.dat"), []byte("wv2"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return installDir, fakeAppData, fakeTempExe, store
+	}
+
+	t.Run("模拟清理用户数据失败后保留卸载条目且重试成功", func(t *testing.T) {
+		installDir, fakeAppData, fakeTempExe, store := setupInstalled(t)
+		lockedTarget := filepath.Join(fakeAppData, ExeName)
+
+		_, err := performUninstallWith(
+			UninstallOptions{InstallDir: installDir, PurgeUserData: true},
+			nil,
+			uninstallDeps{
+				isAppRunning:         func() bool { return false },
+				reg:                  store,
+				notifyShell:          func() {},
+				shortcutPaths:        func() []string { return nil },
+				resolveUser:          func() InitiatingUser { return InitiatingUser{SameAccount: true, SID: "S-1-5-21-test", AppDataDir: fakeAppData, Resolved: true} },
+				currentExePath:       func() (string, error) { return fakeTempExe, nil },
+				scheduleDelayedClean: func(string, string) error { return nil },
+				removeUninstFile:     os.Remove,
+				removeAll: func(path string) error {
+					if samePath(path, lockedTarget) {
+						return errors.New("webview2 cache locked")
+					}
+					return os.RemoveAll(path)
+				},
+			},
+		)
+		if err == nil {
+			t.Fatal("模拟用户数据目录被锁定时应返回错误")
+		}
+		if got, rErr := store.getString(regHKLM, UninstallRegKey, "InstallLocation"); rErr != nil || !samePath(got, installDir) {
+			t.Fatalf("清理用户数据失败后卸载注册表条目应保持完整：got=%q err=%v", got, rErr)
+		}
+		if _, sErr := os.Stat(filepath.Join(installDir, UninstallExeName)); sErr != nil {
+			t.Fatalf("清理用户数据失败后 uninstall.exe 应保持完整以便重试：%v", sErr)
+		}
+
+		// 释放占用后重试卸载应全部成功并清理卸载条目。
+		outcome, err := performUninstallWith(
+			UninstallOptions{InstallDir: installDir, PurgeUserData: true},
+			nil,
+			uninstallDeps{
+				isAppRunning:         func() bool { return false },
+				reg:                  store,
+				notifyShell:          func() {},
+				shortcutPaths:        func() []string { return nil },
+				resolveUser:          func() InitiatingUser { return InitiatingUser{SameAccount: true, SID: "S-1-5-21-test", AppDataDir: fakeAppData, Resolved: true} },
+				currentExePath:       func() (string, error) { return fakeTempExe, nil },
+				scheduleDelayedClean: func(string, string) error { return nil },
+				removeUninstFile:     os.Remove,
+				removeAll:            os.RemoveAll,
+			},
+		)
+		if err != nil {
+			t.Fatalf("重试卸载失败：%v", err)
+		}
+		if !outcome.UserDataPurged {
+			t.Fatal("重试成功后应标记 UserDataPurged=true")
+		}
+		if exists, _ := store.keyExists(regHKLM, UninstallRegKey); exists {
+			t.Fatal("重试卸载成功后卸载注册表条目应已移除")
+		}
+		if _, err := os.Stat(installDir); !os.IsNotExist(err) {
+			t.Fatalf("重试卸载成功后空安装目录应已移除：%v", err)
+		}
+	})
+
+	t.Run("模拟删除uninstall.exe失败后保留卸载条目且重试成功", func(t *testing.T) {
+		installDir, fakeAppData, fakeTempExe, store := setupInstalled(t)
+
+		_, err := performUninstallWith(
+			UninstallOptions{InstallDir: installDir, PurgeUserData: false},
+			nil,
+			uninstallDeps{
+				isAppRunning:         func() bool { return false },
+				reg:                  store,
+				notifyShell:          func() {},
+				shortcutPaths:        func() []string { return nil },
+				resolveUser:          func() InitiatingUser { return InitiatingUser{SameAccount: true, SID: "S-1-5-21-test", AppDataDir: fakeAppData, Resolved: true} },
+				currentExePath:       func() (string, error) { return fakeTempExe, nil },
+				scheduleDelayedClean: func(string, string) error { return nil },
+				removeUninstFile: func(string) error {
+					return errors.New("uninstall.exe locked")
+				},
+			},
+		)
+		if err == nil {
+			t.Fatal("模拟删除 uninstall.exe 失败时应返回错误")
+		}
+		if got, rErr := store.getString(regHKLM, UninstallRegKey, "UninstallString"); rErr != nil || !strings.Contains(got, UninstallExeName) {
+			t.Fatalf("删除 uninstall.exe 失败后卸载注册表条目应仍存在：got=%q err=%v", got, rErr)
+		}
+		if _, sErr := os.Stat(filepath.Join(installDir, UninstallExeName)); sErr != nil {
+			t.Fatalf("模拟失败场景下 uninstall.exe 应仍在磁盘：%v", sErr)
+		}
+
+		// 重试卸载并放行删除。
+		_, err = performUninstallWith(
+			UninstallOptions{InstallDir: installDir, PurgeUserData: false},
+			nil,
+			uninstallDeps{
+				isAppRunning:         func() bool { return false },
+				reg:                  store,
+				notifyShell:          func() {},
+				shortcutPaths:        func() []string { return nil },
+				resolveUser:          func() InitiatingUser { return InitiatingUser{SameAccount: true, SID: "S-1-5-21-test", AppDataDir: fakeAppData, Resolved: true} },
+				currentExePath:       func() (string, error) { return fakeTempExe, nil },
+				scheduleDelayedClean: func(string, string) error { return nil },
+				removeUninstFile:     os.Remove,
+			},
+		)
+		if err != nil {
+			t.Fatalf("重试卸载失败：%v", err)
+		}
+		if exists, _ := store.keyExists(regHKLM, UninstallRegKey); exists {
+			t.Fatal("重试成功后卸载注册表条目应已移除")
+		}
+		if _, err := os.Stat(installDir); !os.IsNotExist(err) {
+			t.Fatalf("重试成功后空安装目录应已移除：%v", err)
+		}
+	})
+
+	t.Run("静默直跑模式清理用户数据失败时保留卸载条目且不调度延迟自删", func(t *testing.T) {
+		installDir, fakeAppData, _, store := setupInstalled(t)
+		uninstPath := filepath.Join(installDir, UninstallExeName)
+		delayedCalled := false
+
+		_, err := performUninstallWith(
+			UninstallOptions{InstallDir: installDir, PurgeUserData: true},
+			nil,
+			uninstallDeps{
+				isAppRunning:   func() bool { return false },
+				reg:            store,
+				notifyShell:    func() {},
+				shortcutPaths:  func() []string { return nil },
+				resolveUser:    func() InitiatingUser { return InitiatingUser{SameAccount: true, SID: "S-1-5-21-test", AppDataDir: fakeAppData, Resolved: true} },
+				currentExePath: func() (string, error) { return uninstPath, nil },
+				chdirToTemp:    func() error { return nil },
+				scheduleDelayedClean: func(string, string) error {
+					delayedCalled = true
+					return nil
+				},
+				removeAll: func(string) error { return errors.New("busy") },
+			},
+		)
+		if err == nil {
+			t.Fatal("清理用户数据失败应返回错误")
+		}
+		if delayedCalled {
+			t.Fatal("清理用户数据失败时不应调度延迟自删")
+		}
+		if exists, _ := store.keyExists(regHKLM, UninstallRegKey); !exists {
+			t.Fatal("静默模式清理用户数据失败后卸载注册表条目应仍存在")
+		}
+	})
+
+	t.Run("uninstall.exe已删除后清理卸载注册表失败返回明确手动移除提示", func(t *testing.T) {
+		installDir, fakeAppData, fakeTempExe, baseStore := setupInstalled(t)
+		failStore := &failingDeleteTreeStore{
+			memRegStore: baseStore,
+			failRoot:    regHKLM,
+			failPath:    UninstallRegKey,
+			err:         errors.New("registry access denied"),
+		}
+
+		_, err := performUninstallWith(
+			UninstallOptions{InstallDir: installDir, PurgeUserData: false},
+			nil,
+			uninstallDeps{
+				isAppRunning:         func() bool { return false },
+				reg:                  failStore,
+				notifyShell:          func() {},
+				shortcutPaths:        func() []string { return nil },
+				resolveUser:          func() InitiatingUser { return InitiatingUser{SameAccount: true, SID: "S-1-5-21-test", AppDataDir: fakeAppData, Resolved: true} },
+				currentExePath:       func() (string, error) { return fakeTempExe, nil },
+				scheduleDelayedClean: func(string, string) error { return nil },
+				removeUninstFile:     os.Remove,
+			},
+		)
+		if err == nil {
+			t.Fatal("卸载注册表删除失败应返回错误")
+		}
+		msg := err.Error()
+		if !strings.Contains(msg, "程序文件已移除") || !strings.Contains(msg, "已安装的应用") || !strings.Contains(msg, "registry access denied") {
+			t.Fatalf("错误提示未说明程序已移除与手动处理方式：%q", msg)
+		}
+	})
+}
+
+func TestRelocatedReinstallMigrationAndCleanup(t *testing.T) {
+	tmp := t.TempDir()
+	dirA := filepath.Join(tmp, "DirA", "Foolscap")
+	dirB := filepath.Join(tmp, "DirB", "Foolscap")
+	dirC := filepath.Join(tmp, "DirC", "Foolscap")
+	smLnk := filepath.Join(tmp, "sm", AppName+".lnk")
+
+	store := newMemRegStore()
+	notifyCount := 0
+	newDeps := func() installDeps {
+		return installDeps{
+			isAppRunning:   func() bool { return false },
+			ensureWebView2: func(func(string)) error { return nil },
+			reg:            store,
+			notifyShell:    func() { notifyCount++ },
+			createShortcut: CreateShortcut,
+			startMenuPaths: func() []string { return []string{smLnk} },
+			desktopPaths:   func() []string { return nil },
+		}
+	}
+
+	// 1. 先安装到目录 A，并启用打开方式与默认程序关联。
+	if err := performInstallWith(
+		InstallOptions{InstallDir: dirA, RegisterOpenWith: true, SetDefaultApp: true},
+		[]byte("app-A"),
+		[]byte("uninst-A"),
+		nil,
+		newDeps(),
+	); err != nil {
+		t.Fatalf("安装到 A 失败：%v", err)
+	}
+	userFileInA := filepath.Join(dirA, "user-note.txt")
+	if err := os.WriteFile(userFileInA, []byte("precious"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. 模拟新位置安装中途失败（目标路径 B 被普通文件占用导致建目录失败，或快捷方式创建失败）：
+	// A 的程序文件与注册表必须完全不受影响。
+	blockedDir := filepath.Join(tmp, "BlockedFile")
+	if err := os.WriteFile(blockedDir, []byte("not-a-dir"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := performInstallWith(
+		InstallOptions{InstallDir: blockedDir},
+		[]byte("app-fail"),
+		[]byte("uninst-fail"),
+		nil,
+		newDeps(),
+	); err == nil {
+		t.Fatal("安装到无效目录应失败")
+	}
+
+	failShortcutDeps := newDeps()
+	failShortcutDeps.createShortcut = func(string, string, string, string, string) error {
+		return errors.New("shortcut failed")
+	}
+	if err := performInstallWith(
+		InstallOptions{InstallDir: dirB, RegisterOpenWith: true, SetDefaultApp: true},
+		[]byte("app-B-fail"),
+		[]byte("uninst-B-fail"),
+		nil,
+		failShortcutDeps,
+	); err == nil {
+		t.Fatal("快捷方式创建失败时应中止安装")
+	}
+	if got, err := os.ReadFile(filepath.Join(dirA, ExeName)); err != nil || string(got) != "app-A" {
+		t.Fatalf("B 安装失败后 A 的主程序应完好：%q err=%v", string(got), err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dirA, UninstallExeName)); err != nil || string(got) != "uninst-A" {
+		t.Fatalf("B 安装失败后 A 的卸载程序应完好：%q err=%v", string(got), err)
+	}
+	wantCmdA := fmt.Sprintf(`"%s" "%%1"`, filepath.Join(dirA, ExeName))
+	if got, _ := store.getString(regHKLM, progIDKeyPath+`\shell\open\command`, ""); got != wantCmdA {
+		t.Fatalf("B 安装失败后 Foolscap.Document 应仍指向 A：got=%q want=%q", got, wantCmdA)
+	}
+	if got, _ := store.getString(regHKLM, openWithAppKeyPath+`\shell\open\command`, ""); got != wantCmdA {
+		t.Fatalf("B 安装失败后 Applications\\foolscap.exe 应仍指向 A：got=%q want=%q", got, wantCmdA)
+	}
+	if got := readExistingInstallLocation(store); !samePath(got, dirA) {
+		t.Fatalf("B 安装失败后卸载条目安装位置应仍为 A：got=%q", got)
+	}
+
+	// 3. 正式从 A 改装到 B，刻意不勾选 RegisterOpenWith 与 SetDefaultApp：
+	// 旧注册项必须迁移到 B，A 的两个程序文件被清理，A 中用户文件与目录保留。
+	notifyBefore := notifyCount
+	if err := performInstallWith(
+		InstallOptions{InstallDir: dirB, RegisterOpenWith: false, SetDefaultApp: false},
+		[]byte("app-B"),
+		[]byte("uninst-B"),
+		nil,
+		newDeps(),
+	); err != nil {
+		t.Fatalf("改装到 B 失败：%v", err)
+	}
+	if notifyCount <= notifyBefore {
+		t.Fatal("迁移既有文件关联后应触发 Shell 关联刷新通知")
+	}
+	if _, err := os.Stat(filepath.Join(dirA, ExeName)); !os.IsNotExist(err) {
+		t.Fatalf("改装到 B 后 A 中的 foolscap.exe 应已清理")
+	}
+	if _, err := os.Stat(filepath.Join(dirA, UninstallExeName)); !os.IsNotExist(err) {
+		t.Fatalf("改装到 B 后 A 中的 uninstall.exe 应已清理")
+	}
+	if got, err := os.ReadFile(userFileInA); err != nil || string(got) != "precious" {
+		t.Fatalf("改装到 B 不应删除 A 中的用户文件：%q err=%v", string(got), err)
+	}
+
+	wantIconB := filepath.Join(dirB, ExeName) + ",0"
+	wantCmdB := fmt.Sprintf(`"%s" "%%1"`, filepath.Join(dirB, ExeName))
+	if got, _ := store.getString(regHKLM, progIDKeyPath+`\DefaultIcon`, ""); got != wantIconB {
+		t.Fatalf("Foolscap.Document DefaultIcon 未迁移到 B：got=%q want=%q", got, wantIconB)
+	}
+	if got, _ := store.getString(regHKLM, progIDKeyPath+`\shell\open\command`, ""); got != wantCmdB {
+		t.Fatalf("Foolscap.Document command 未迁移到 B：got=%q want=%q", got, wantCmdB)
+	}
+	if got, _ := store.getString(regHKLM, openWithAppKeyPath+`\DefaultIcon`, ""); got != wantIconB {
+		t.Fatalf("Applications\\foolscap.exe DefaultIcon 未迁移到 B：got=%q want=%q", got, wantIconB)
+	}
+	if got, _ := store.getString(regHKLM, openWithAppKeyPath+`\shell\open\command`, ""); got != wantCmdB {
+		t.Fatalf("Applications\\foolscap.exe command 未迁移到 B：got=%q want=%q", got, wantCmdB)
+	}
+	if got := readExistingInstallLocation(store); !samePath(got, dirB) {
+		t.Fatalf("卸载条目安装位置未更新为 B：got=%q", got)
+	}
+
+	// 4. 从无用户文件的 B 再次改装到 C：B 的两个程序文件与空目录 B 应一并清理。
+	if err := performInstallWith(
+		InstallOptions{InstallDir: dirC, RegisterOpenWith: false, SetDefaultApp: false},
+		[]byte("app-C"),
+		[]byte("uninst-C"),
+		nil,
+		newDeps(),
+	); err != nil {
+		t.Fatalf("改装到 C 失败：%v", err)
+	}
+	if _, err := os.Stat(dirB); !os.IsNotExist(err) {
+		t.Fatalf("改装到 C 后空的旧目录 B 应被非递归移除")
+	}
+	wantCmdC := fmt.Sprintf(`"%s" "%%1"`, filepath.Join(dirC, ExeName))
+	if got, _ := store.getString(regHKLM, progIDKeyPath+`\shell\open\command`, ""); got != wantCmdC {
+		t.Fatalf("改装到 C 后 Foolscap.Document command = %q, want %q", got, wantCmdC)
+	}
+
+	// 5. 全新注册表下未勾选任何关联选项时，不应凭空创建 Foolscap.Document 或 Applications\foolscap.exe。
+	freshStore := newMemRegStore()
+	freshNotify := 0
+	if err := performInstallWith(
+		InstallOptions{InstallDir: filepath.Join(tmp, "Fresh"), RegisterOpenWith: false, SetDefaultApp: false},
+		[]byte("app-F"),
+		[]byte("uninst-F"),
+		nil,
+		installDeps{
+			isAppRunning:   func() bool { return false },
+			ensureWebView2: func(func(string)) error { return nil },
+			reg:            freshStore,
+			notifyShell:    func() { freshNotify++ },
+			createShortcut: CreateShortcut,
+			startMenuPaths: func() []string { return []string{filepath.Join(tmp, "sm-fresh", AppName+".lnk")} },
+			desktopPaths:   func() []string { return nil },
+		},
+	); err != nil {
+		t.Fatalf("全新无关联安装失败：%v", err)
+	}
+	if freshNotify != 0 {
+		t.Fatalf("全新无关联安装不应触发 Shell 通知：notify=%d", freshNotify)
+	}
+	if exists, _ := freshStore.keyExists(regHKLM, progIDKeyPath); exists {
+		t.Fatal("全新未勾选默认程序时不应创建 Foolscap.Document")
+	}
+	if exists, _ := freshStore.keyExists(regHKLM, openWithAppKeyPath); exists {
+		t.Fatal("全新未勾选打开方式时不应创建 Applications\\foolscap.exe")
+	}
+}
+
+func TestPerformInstallHardensPermissionsAndPreservesExistingUserFiles(t *testing.T) {
+	t.Run("全新目录仅加固权限不调用既有文件权限固化", func(t *testing.T) {
+		tmp := t.TempDir()
+		installDir := filepath.Join(tmp, "FreshFoolscap")
+		store := newMemRegStore()
+
+		materializeCalled := false
+		var hardenedDir string
+		var hardenedBins []string
+		err := performInstallWith(
+			InstallOptions{InstallDir: installDir},
+			[]byte("app"),
+			[]byte("uninst"),
+			nil,
+			installDeps{
+				isAppRunning:   func() bool { return false },
+				ensureWebView2: func(func(string)) error { return nil },
+				reg:            store,
+				notifyShell:    func() {},
+				createShortcut: CreateShortcut,
+				startMenuPaths: func() []string { return []string{filepath.Join(tmp, "sm", AppName+".lnk")} },
+				desktopPaths:   func() []string { return nil },
+				materializeACLs: func(string) error {
+					materializeCalled = true
+					return nil
+				},
+				hardenPermissions: func(dir string, binaryPaths ...string) error {
+					hardenedDir = dir
+					hardenedBins = append([]string{}, binaryPaths...)
+					return nil
+				},
+			},
+		)
+		if err != nil {
+			t.Fatalf("全新安装失败：%v", err)
+		}
+		if materializeCalled {
+			t.Fatal("目录在安装前不存在时不应调用 materializeACLs")
+		}
+		if !samePath(hardenedDir, installDir) || len(hardenedBins) != 2 ||
+			!samePath(hardenedBins[0], filepath.Join(installDir, ExeName)) ||
+			!samePath(hardenedBins[1], filepath.Join(installDir, UninstallExeName)) {
+			t.Fatalf("hardenPermissions 参数异常：dir=%q bins=%v", hardenedDir, hardenedBins)
+		}
+	})
+
+	t.Run("已存在目录真实执行权限固化与受保护DACL加固并安全清理", func(t *testing.T) {
+		tmp := t.TempDir()
+		installDir := filepath.Join(tmp, "ExistingFoolscap")
+		if err := os.MkdirAll(installDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		userNote := filepath.Join(installDir, "my-doc.txt")
+		if err := os.WriteFile(userNote, []byte("original"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		exePath := filepath.Join(installDir, ExeName)
+		uninstPath := filepath.Join(installDir, UninstallExeName)
+		// 确保非提权测试进程退出前解除受保护 DACL，避免 t.TempDir() 清理失败。
+		t.Cleanup(func() {
+			resetUnprotectedDACLForTest(userNote, exePath, uninstPath, installDir)
+		})
+
+		var callOrder []string
+		err := performInstallWith(
+			InstallOptions{InstallDir: installDir},
+			[]byte("app-bytes"),
+			[]byte("uninst-bytes"),
+			nil,
+			installDeps{
+				isAppRunning:   func() bool { return false },
+				ensureWebView2: func(func(string)) error { return nil },
+				reg:            newMemRegStore(),
+				notifyShell:    func() {},
+				createShortcut: CreateShortcut,
+				startMenuPaths: func() []string { return []string{filepath.Join(tmp, "sm", AppName+".lnk")} },
+				desktopPaths:   func() []string { return nil },
+				materializeACLs: func(dir string) error {
+					callOrder = append(callOrder, "materialize")
+					return MaterializeExistingNonAppACLs(dir)
+				},
+				hardenPermissions: func(dir string, binaryPaths ...string) error {
+					callOrder = append(callOrder, "harden")
+					return HardenInstallPermissions(dir, binaryPaths...)
+				},
+			},
+		)
+		if err != nil {
+			t.Fatalf("已存在目录安装失败：%v", err)
+		}
+		if len(callOrder) != 2 || callOrder[0] != "materialize" || callOrder[1] != "harden" {
+			t.Fatalf("权限调用顺序不符合预期：%v", callOrder)
+		}
+
+		// 验证目录与两个程序文件均已启用受保护 DACL 且 Users 仅拥有读取执行权限。
+		assertHardenedACEs(t, installDir, windows.OBJECT_INHERIT_ACE|windows.CONTAINER_INHERIT_ACE)
+		assertHardenedACEs(t, exePath, 0)
+		assertHardenedACEs(t, uninstPath, 0)
+
+		// 验证安装前目录中用户自建文件已固化独立权限且仍可正常读写。
+		noteControl, _ := inspectObjectDACL(t, userNote)
+		if (noteControl & windows.SE_DACL_PROTECTED) == 0 {
+			t.Fatalf("已有用户文件未固化为受保护 DACL（control=0x%04X）", noteControl)
+		}
+		if err := os.WriteFile(userNote, []byte("updated-by-user"), 0o644); err != nil {
+			t.Fatalf("加固安装目录后已有用户文件丧失写入权限：%v", err)
+		}
+	})
+}
+
+func TestUninstallCrossAccountUserDataPurge(t *testing.T) {
+	t.Run("跨账号已解析发起用户时仅清理原用户数据绝不碰管理员数据", func(t *testing.T) {
+		tmp := t.TempDir()
+		installDir := filepath.Join(tmp, "Foolscap")
+		adminAppData := filepath.Join(tmp, "AdminAppData")
+		stdAppData := filepath.Join(tmp, "StdAppData")
+		fakeTempExe := filepath.Join(tmp, "temp", "foolscap-uninst-77.exe")
+		store := newMemRegStore()
+
+		if err := os.MkdirAll(installDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(installDir, ExeName), []byte("a"), 0o644)
+		_ = os.WriteFile(filepath.Join(installDir, UninstallExeName), []byte("u"), 0o644)
+		_ = writeUninstallRegistry(store, installDir, 1024)
+
+		adminDraft := filepath.Join(adminAppData, AppDataDirName, "admin-draft.json")
+		stdDraft := filepath.Join(stdAppData, AppDataDirName, "std-draft.json")
+		stdWV2 := filepath.Join(stdAppData, ExeName, "cache.dat")
+		for _, p := range []string{adminDraft, stdDraft, stdWV2} {
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(p, []byte("data"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}
+
+		outcome, err := performUninstallWith(
+			UninstallOptions{InstallDir: installDir, PurgeUserData: true},
+			nil,
+			uninstallDeps{
+				isAppRunning:   func() bool { return false },
+				reg:            store,
+				notifyShell:    func() {},
+				shortcutPaths:  func() []string { return nil },
+				resolveUser:    func() InitiatingUser { return InitiatingUser{SameAccount: false, SID: "S-1-5-21-std", AppDataDir: stdAppData, Resolved: true} },
+				currentExePath: func() (string, error) { return fakeTempExe, nil },
+				removeUninstFile: os.Remove,
+				removeAll:      os.RemoveAll,
+			},
+		)
+		if err != nil {
+			t.Fatalf("跨账号已解析卸载失败：%v", err)
+		}
+		if !outcome.UserDataPurged || outcome.UserDataSkippedNote != "" {
+			t.Fatalf("跨账号已解析卸载结果异常：%+v", outcome)
+		}
+		if _, err := os.Stat(adminDraft); err != nil {
+			t.Fatalf("跨账号卸载误删了管理员数据：%v", err)
+		}
+		if _, err := os.Stat(filepath.Join(stdAppData, AppDataDirName)); !os.IsNotExist(err) {
+			t.Fatal("跨账号卸载未清理发起用户的 Foolscap 数据目录")
+		}
+		if _, err := os.Stat(filepath.Join(stdAppData, ExeName)); !os.IsNotExist(err) {
+			t.Fatal("跨账号卸载未清理发起用户的 foolscap.exe 缓存目录")
+		}
+	})
+
+	t.Run("跨账号未能定位发起用户时不删除管理员数据并返回跳过说明", func(t *testing.T) {
+		tmp := t.TempDir()
+		installDir := filepath.Join(tmp, "Foolscap")
+		adminAppData := filepath.Join(tmp, "AdminAppData")
+		fakeTempExe := filepath.Join(tmp, "temp", "foolscap-uninst-88.exe")
+		store := newMemRegStore()
+
+		if err := os.MkdirAll(installDir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		_ = os.WriteFile(filepath.Join(installDir, ExeName), []byte("a"), 0o644)
+		_ = os.WriteFile(filepath.Join(installDir, UninstallExeName), []byte("u"), 0o644)
+		_ = writeUninstallRegistry(store, installDir, 1024)
+
+		adminDraft := filepath.Join(adminAppData, AppDataDirName, "admin-draft.json")
+		if err := os.MkdirAll(filepath.Dir(adminDraft), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(adminDraft, []byte("keep-admin"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		removeAllCalled := false
+		outcome, err := performUninstallWith(
+			UninstallOptions{InstallDir: installDir, PurgeUserData: true},
+			nil,
+			uninstallDeps{
+				isAppRunning:     func() bool { return false },
+				reg:              store,
+				notifyShell:      func() {},
+				shortcutPaths:    func() []string { return nil },
+				resolveUser:      func() InitiatingUser { return InitiatingUser{SameAccount: false, SID: "S-1-5-21-std", AppDataDir: "", Resolved: false} },
+				currentExePath:   func() (string, error) { return fakeTempExe, nil },
+				removeUninstFile: os.Remove,
+				removeAll: func(path string) error {
+					removeAllCalled = true
+					return os.RemoveAll(path)
+				},
+			},
+		)
+		if err != nil {
+			t.Fatalf("跨账号未解析场景应正常完成程序卸载，实际失败：%v", err)
+		}
+		if removeAllCalled {
+			t.Fatal("跨账号未解析场景绝不应调用 removeAll 删除任何用户数据")
+		}
+		if outcome.UserDataPurged {
+			t.Fatal("未清理数据时 UserDataPurged 应为 false")
+		}
+		if outcome.UserDataSkippedNote != userDataSkippedCrossAccountNote {
+			t.Fatalf("UserDataSkippedNote = %q, want %q", outcome.UserDataSkippedNote, userDataSkippedCrossAccountNote)
+		}
+		if _, err := os.Stat(adminDraft); err != nil {
+			t.Fatalf("管理员数据不应被触碰：%v", err)
+		}
+		if exists, _ := store.keyExists(regHKLM, UninstallRegKey); exists {
+			t.Fatal("程序卸载完成后卸载注册表条目应已移除")
+		}
+	})
+}
+
+func TestHasConflictingUserChoiceCrossAccount(t *testing.T) {
+	testPrefix := fmt.Sprintf(`Software\FoolscapUserChoiceCross_%d`, os.Getpid())
+	t.Cleanup(func() {
+		_ = deleteRegTree64(registry.CURRENT_USER, testPrefix)
+	})
+	_ = deleteRegTree64(registry.CURRENT_USER, testPrefix)
+
+	// 在隔离 HKCU 子树下模拟两个独立用户的配置单元：Admin（有冲突）与 StandardUser（先无冲突、后有冲突）。
+	adminRoot := testPrefix + `\AdminHKCU`
+	stdSID := "S-1-5-21-1000-2000-3000"
+	stdRoot := testPrefix + `\HKU\` + stdSID
+	scoped := newScopedWinRegStore(registry.CURRENT_USER, "")
+
+	txtUC := `Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.txt\UserChoice`
+	mdUC := `Software\Microsoft\Windows\CurrentVersion\Explorer\FileExts\.md\UserChoice`
+	if err := scoped.setString(regHKCU, adminRoot+`\`+txtUC, "ProgId", "Notepad.txt"); err != nil {
+		t.Fatal(err)
+	}
+	if err := scoped.setString(regHKCU, stdRoot+`\`+txtUC, "ProgId", ProgID); err != nil {
+		t.Fatal(err)
+	}
+
+	origResolve := resolveInitiatingUserFn
+	origOpen := openRegKeyFn
+	t.Cleanup(func() {
+		resolveInitiatingUserFn = origResolve
+		openRegKeyFn = origOpen
+	})
+
+	hkcuOpened := false
+	hkuOpened := false
+	openRegKeyFn = func(k registry.Key, path string, access uint32) (registry.Key, error) {
+		switch k {
+		case registry.CURRENT_USER:
+			hkcuOpened = true
+			return registry.OpenKey(registry.CURRENT_USER, adminRoot+`\`+path, access)
+		case registry.USERS:
+			hkuOpened = true
+			return registry.OpenKey(registry.CURRENT_USER, testPrefix+`\HKU\`+path, access)
+		default:
+			return 0, registry.ErrNotExist
+		}
+	}
+
+	t.Run("跨账号未解析发起用户时返回false且不访问管理员HKCU", func(t *testing.T) {
+		hkcuOpened, hkuOpened = false, false
+		resolveInitiatingUserFn = func() InitiatingUser {
+			return InitiatingUser{SameAccount: false, SID: "", Resolved: false}
+		}
+		if HasConflictingUserChoice() {
+			t.Fatal("未解析发起用户时不应误读管理员 HKCU 判定为冲突")
+		}
+		if hkcuOpened || hkuOpened {
+			t.Fatalf("未解析发起用户时不应打开任何用户注册表：hkcu=%v hku=%v", hkcuOpened, hkuOpened)
+		}
+	})
+
+	t.Run("跨账号已解析发起用户时仅查询HKU目标SID配置单元", func(t *testing.T) {
+		hkcuOpened, hkuOpened = false, false
+		resolveInitiatingUserFn = func() InitiatingUser {
+			return InitiatingUser{SameAccount: false, SID: stdSID, Resolved: true}
+		}
+		if HasConflictingUserChoice() {
+			t.Fatal("发起用户 .txt 已指向 Foolscap.Document，不应受管理员 HKCU 冲突干扰")
+		}
+		if hkcuOpened {
+			t.Fatal("跨账号场景不应访问管理员 HKCU")
+		}
+		if !hkuOpened {
+			t.Fatal("跨账号场景应通过 HKEY_USERS\\<SID> 查询发起用户配置单元")
+		}
+
+		// 给发起用户的 .md 写入第三方 UserChoice 后，应正确检出冲突。
+		if err := scoped.setString(regHKCU, stdRoot+`\`+mdUC, "ProgId", "VSCode.md"); err != nil {
+			t.Fatal(err)
+		}
+		hkcuOpened, hkuOpened = false, false
+		if !HasConflictingUserChoice() {
+			t.Fatal("发起用户 .md 指向第三方程序时应检测到冲突")
+		}
+		if hkcuOpened || !hkuOpened {
+			t.Fatalf("跨账号检测应仅访问 HKU：hkcu=%v hku=%v", hkcuOpened, hkuOpened)
+		}
+	})
+
+	t.Run("单一管理员同账号时按原逻辑读取HKCU", func(t *testing.T) {
+		hkcuOpened, hkuOpened = false, false
+		resolveInitiatingUserFn = func() InitiatingUser {
+			return InitiatingUser{SameAccount: true, SID: "S-1-5-21-admin", Resolved: true}
+		}
+		if !HasConflictingUserChoice() {
+			t.Fatal("同账号模式下管理员 HKCU 存在 Notepad.txt 应检出冲突")
+		}
+		if !hkcuOpened || hkuOpened {
+			t.Fatalf("同账号模式应仅访问 HKCU：hkcu=%v hku=%v", hkcuOpened, hkuOpened)
+		}
+	})
 }
 
 func TestScheduleDelayedDeleteWithSpaces(t *testing.T) {

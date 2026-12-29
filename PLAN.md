@@ -36,18 +36,17 @@ Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，�
 
 ```text
 main.go            Wails 窗口、无边框、拖放与单实例入口
-app.go             Go 绑定方法（原始字节读写、原子保存、应用数据、链接与本地图片校验）
-atomic_*.go        Windows MoveFileEx 原子替换实现
-assets_*.go        桌面构建嵌入 frontend/dist，测试与绑定阶段使用空占位
 wails.json         Wails 项目与产物配置
 build/             图标、Windows 清单、版本信息与原生安装包构建脚本（build_installer.ps1）
 cmd/
   installer/       Go 原生无边框安装程序入口、zlib 内嵌载荷（embedpayload 标签）与构建辅助工具
   uninstaller/     Go 原生无边框卸载程序入口（支持 %TEMP% 副本重拉起与 /S /PURGE 静默卸载）
 internal/
+  desktop/         桌面端 Go 绑定方法（原始字节读写、MoveFileEx 原子保存、应用数据、链接与本地图片校验）
   setup/           纯 Go 安装/卸载核心（磁盘探测、互斥体检测、WebView2 引导、快捷方式、注册表与 COFF .syso 生成）
   setupui/         纯 Go Win32 + DWM + GDI+ 无边框绿格稿纸卡片界面与 COM 目录选择器
 frontend/
+  assets_*.go      桌面构建嵌入 frontend/dist，测试与绑定阶段使用空占位
   index.html       页面骨架
   src/
     main.js        入口，只创建各模块并接在一起
@@ -138,7 +137,7 @@ frontend/
    pwsh -File build/windows/build_installer.ps1
    ```
 
-   脚本会依次构建主程序、生成带图标与 `PerMonitorV2` / `requireAdministrator` 清单的 `.syso` 资源、编译 `uninstall.exe`、以 zlib 最高压缩率打包内嵌载荷并输出 `build/bin/foolscap-amd64-installer.exe`，结束后自动清理临时 `.syso` 与暂存载荷。若 `build/bin/foolscap.exe` 已是最新，可追加 `-SkipWailsBuild`。
+   脚本会依次构建主程序、生成带图标与 `PerMonitorV2` / `requireAdministrator` 清单的 `.syso` 资源、编译 `uninstall.exe`、以 zlib 最高压缩率打包内嵌载荷并输出 `build/bin/foolscap-amd64-installer.exe`，结束后自动清理临时 `.syso` 与暂存载荷。若 `build/bin/foolscap.exe` 已是最新，可追加 `-SkipWailsBuild`；如需对主程序、卸载程序与最终安装包执行 3 阶段 Authenticode 代码签名，可传入 `-SignThumbprint` 或 `-SignPfxPath`（可选 `-SignPfxPassword` 与 `-TimestampUrl`，也可通过 `FOOLSCAP_SIGN_THUMBPRINT` / `FOOLSCAP_SIGN_PFX` / `FOOLSCAP_SIGN_PASSWORD` 环境变量提供）。
 
 ## 开发步骤
 
@@ -154,7 +153,7 @@ frontend/
 
 ### 第 2 步：读写真实文件（已完成）
 
-已按 `platform.js` 约定接入 Go 绑定（`window.go.main.App`），保留浏览器预览回退：
+已按 `platform.js` 约定接入 Go 绑定（`window.go.desktop.App`，兼容 `window.go.main.App`），保留浏览器预览回退：
 
 | 函数 | Go 侧实现 |
 | --- | --- |

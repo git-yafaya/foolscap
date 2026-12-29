@@ -336,6 +336,25 @@ func drawProgressBody(c *offscreenCanvas, st *uiState, l layout) {
 	}
 }
 
+// doneDetailString 返回完成页副标题文案；若配置提供了非空自定义文案则优先使用。
+func doneDetailString(c *offscreenCanvas, st *uiState, maxWidth float32) string {
+	if custom := resolveDoneDetail(st); custom != "" {
+		return custom
+	}
+	if st.cfg.Mode == ModeInstall {
+		const prefix = "已安装至 "
+		prefixW := c.measureTextWidth(prefix, 13, fwRegular)
+		trimmedDir := truncateMiddlePath(st.opts.InstallDir, maxWidth-prefixW, func(s string) float32 {
+			return c.measureTextWidth(s, 13, fwRegular)
+		})
+		return prefix + trimmedDir
+	}
+	if st.opts.PurgeUserData {
+		return "已从本机移除稿纸及个人数据。"
+	}
+	return "已从本机移除稿纸。"
+}
+
 // drawDoneBody 绘制完成页的墨绿对勾徽章、结果说明与页脚操作按钮。
 func drawDoneBody(c *offscreenCanvas, st *uiState, l layout) {
 	c.fillRoundedRect(l.doneCard, cardRadius, colRaised)
@@ -343,18 +362,9 @@ func drawDoneBody(c *offscreenCanvas, st *uiState, l layout) {
 
 	showDefaultPrompt := shouldShowDefaultPrompt(st)
 
-	badgeOffsetY := float32(48)
-	headlineOffsetY := float32(82)
-	detailOffsetY := float32(112)
-	if showDefaultPrompt {
-		badgeOffsetY = 44
-		headlineOffsetY = 74
-		detailOffsetY = 102
-	}
-
 	// 居中墨绿圆形对勾徽章。
 	cx := c.s(l.doneCard.X + l.doneCard.W/2)
-	cy := c.s(l.doneCard.Y + badgeOffsetY)
+	cy := c.s(l.doneBadgeY)
 	c.fillCirclePx(cx, cy, c.s(22), colBadgeHalo)
 	c.fillCirclePx(cx, cy, c.s(16), colAccent)
 	checkPts := []gpPointF{
@@ -365,30 +375,12 @@ func drawDoneBody(c *offscreenCanvas, st *uiState, l layout) {
 	c.drawRoundPolylinePx(checkPts, c.s(2.4), colOnPrimary)
 
 	headline := "安装完成"
-	detail := ""
-	if st.cfg.Mode == ModeInstall {
-		const prefix = "已安装至 "
-		detailMaxW := l.doneCard.W - 36
-		prefixW := c.measureTextWidth(prefix, 13, fwRegular)
-		trimmedDir := truncateMiddlePath(st.opts.InstallDir, detailMaxW-prefixW, func(s string) float32 {
-			return c.measureTextWidth(s, 13, fwRegular)
-		})
-		detail = prefix + trimmedDir
-	} else {
+	if st.cfg.Mode == ModeUninstall {
 		headline = "卸载完成"
-		if st.opts.PurgeUserData {
-			detail = "已从本机移除稿纸及个人数据。"
-		} else {
-			detail = "已从本机移除稿纸。"
-		}
 	}
+	detail := doneDetailString(c, st, l.doneDetail.W)
 
-	c.drawText(headline, rectF{
-		X: l.doneCard.X + 16,
-		Y: l.doneCard.Y + headlineOffsetY,
-		W: l.doneCard.W - 32,
-		H: 24,
-	}, textOpts{
+	c.drawText(headline, l.doneHeadline, textOpts{
 		size:   15.5,
 		weight: fwBold,
 		color:  colInk,
@@ -396,26 +388,18 @@ func drawDoneBody(c *offscreenCanvas, st *uiState, l layout) {
 		vAlign: stringAlignmentCenter,
 	})
 
-	c.drawText(detail, rectF{
-		X: l.doneCard.X + 18,
-		Y: l.doneCard.Y + detailOffsetY,
-		W: l.doneCard.W - 36,
-		H: 22,
-	}, textOpts{
-		size:   13,
-		weight: fwRegular,
-		color:  colMuted,
-		hAlign: stringAlignmentCenter,
-		vAlign: stringAlignmentCenter,
+	c.drawText(detail, l.doneDetail, textOpts{
+		size:     13,
+		weight:   fwRegular,
+		color:    colMuted,
+		hAlign:   stringAlignmentCenter,
+		vAlign:   stringAlignmentCenter,
+		wrap:     true,
+		ellipsis: true,
 	})
 
 	if showDefaultPrompt {
-		c.drawText("部分后缀受系统保护，可在系统设置中一键确认默认关联。", rectF{
-			X: l.doneCard.X + 18,
-			Y: l.doneCard.Y + 132,
-			W: l.doneCard.W - 36,
-			H: 30,
-		}, textOpts{
+		c.drawText("部分后缀受系统保护，可在系统设置中一键确认默认关联。", l.doneDefaultHint, textOpts{
 			size:   12,
 			weight: fwRegular,
 			color:  colMuted,

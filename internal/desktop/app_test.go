@@ -1,5 +1,5 @@
 // 本文件测试桌面端原始字节读写、原子保存冲突检测、草稿持久化、链接与图片安全校验以及命令行参数解析。
-package main
+package desktop
 
 import (
 	"bytes"
@@ -401,7 +401,7 @@ func TestResolveCLIPathsAndConsumeStartupFiles(t *testing.T) {
 		chineseSpaceFile, // 重复路径应自动去重
 		"",
 	}
-	resolved := resolveCLIPaths(args, dir)
+	resolved := ResolveCLIPaths(args, dir)
 	if len(resolved) != 1 || resolved[0] != chineseSpaceFile {
 		t.Fatalf("unexpected resolved CLI paths: %+v, want [%s]", resolved, chineseSpaceFile)
 	}
@@ -436,10 +436,10 @@ func TestBeforeCloseConfirmCloseAndSecondInstanceQueue(t *testing.T) {
 	app := NewApp([]string{firstFile})
 
 	// 前端就绪前允许直接关闭，且第二个实例传入的路径并入启动队列
-	if app.beforeClose(nil) {
-		t.Fatalf("expected beforeClose=false before frontend is ready")
+	if app.BeforeClose(nil) {
+		t.Fatalf("expected BeforeClose=false before frontend is ready")
 	}
-	app.onSecondInstanceLaunch(options.SecondInstanceData{
+	app.OnSecondInstanceLaunch(options.SecondInstanceData{
 		Args:             []string{"--flag", "b 空格.txt", "a.txt"},
 		WorkingDirectory: dir,
 	})
@@ -453,12 +453,12 @@ func TestBeforeCloseConfirmCloseAndSecondInstanceQueue(t *testing.T) {
 	}
 
 	// 前端就绪后拦截关闭，直到 ConfirmClose 放行
-	if !app.beforeClose(nil) {
-		t.Fatalf("expected beforeClose=true when frontendReady and !allowClose")
+	if !app.BeforeClose(nil) {
+		t.Fatalf("expected BeforeClose=true when frontendReady and !allowClose")
 	}
 	app.ConfirmClose()
-	if app.beforeClose(nil) {
-		t.Fatalf("expected beforeClose=false after ConfirmClose")
+	if app.BeforeClose(nil) {
+		t.Fatalf("expected BeforeClose=false after ConfirmClose")
 	}
 }
 
@@ -493,8 +493,10 @@ func TestReadLocalImageSupportsAVIFAndBuildAssetsExist(t *testing.T) {
 		t.Fatalf("ReadLocalImage AVIF failed: url=%q err=%v", dataURL, err)
 	}
 
+	repoRoot := filepath.Join("..", "..")
+
 	// 校验图标尺寸为 1024x1024 且打包配置齐全
-	iconFile, err := os.Open("build/appicon.png")
+	iconFile, err := os.Open(filepath.Join(repoRoot, "build", "appicon.png"))
 	if err != nil {
 		t.Fatalf("missing build/appicon.png: %v", err)
 	}
@@ -509,6 +511,9 @@ func TestReadLocalImageSupportsAVIFAndBuildAssetsExist(t *testing.T) {
 
 	for _, required := range []string{
 		"wails.json",
+		"main.go",
+		"frontend/assets_embed.go",
+		"frontend/assets_stub.go",
 		"build/windows/icon.ico",
 		"build/windows/info.json",
 		"build/windows/wails.exe.manifest",
@@ -516,19 +521,29 @@ func TestReadLocalImageSupportsAVIFAndBuildAssetsExist(t *testing.T) {
 		"cmd/installer/main_windows.go",
 		"cmd/uninstaller/main_windows.go",
 	} {
-		if _, err := os.Stat(required); err != nil {
+		full := filepath.Join(repoRoot, filepath.FromSlash(required))
+		if _, err := os.Stat(full); err != nil {
 			t.Fatalf("required packaging file %s missing: %v", required, err)
 		}
 	}
 
-	// 验证安装包构建脚本开启 embedpayload 并自动清理暂存载荷与 .syso 文件
-	scriptBytes, err := os.ReadFile("build/windows/build_installer.ps1")
+	// 验证安装包构建脚本开启 embedpayload、支持可选 3 阶段 Authenticode 签名并自动清理暂存文件
+	scriptBytes, err := os.ReadFile(filepath.Join(repoRoot, "build", "windows", "build_installer.ps1"))
 	if err != nil {
 		t.Fatalf("read build_installer.ps1 failed: %v", err)
 	}
 	scriptText := string(scriptBytes)
-	if !strings.Contains(scriptText, "embedpayload") || !strings.Contains(scriptText, "finally") {
-		t.Fatalf("build_installer.ps1 must build with embedpayload tag and clean temp files in finally")
+	for _, token := range []string{
+		"embedpayload",
+		"finally",
+		"SignThumbprint",
+		"SignPfxPath",
+		"SignPfxPassword",
+		"TimestampUrl",
+		"Invoke-AuthenticodeSign",
+	} {
+		if !strings.Contains(scriptText, token) {
+			t.Fatalf("build_installer.ps1 missing expected token %q", token)
+		}
 	}
 }
-

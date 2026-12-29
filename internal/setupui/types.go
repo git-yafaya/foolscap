@@ -34,6 +34,7 @@ type Config struct {
 	OnLaunchApp              func(installDir string)
 	NeedsSystemDefaultPrompt func() bool
 	OnOpenDefaultSettings    func()
+	DoneDetailText           func(opts Options) string
 }
 
 // 窗口逻辑尺寸与布局常量（基于 96 DPI）。
@@ -156,6 +157,8 @@ type uiState struct {
 	forceDefaultPrompt   bool
 	defaultPromptChecked bool
 	defaultPromptNeeded  bool
+	doneDetailResolved   bool
+	doneDetailOverride   string
 }
 
 // layout 保存当前界面状态对应的所有区域坐标，渲染与命中检测共用同一套布局。
@@ -180,6 +183,10 @@ type layout struct {
 	progressTrack   rectF
 	progressPath    rectF
 	doneCard        rectF
+	doneBadgeY      float32
+	doneHeadline    rectF
+	doneDetail      rectF
+	doneDefaultHint rectF
 	cancelBtn       rectF
 	primaryBtn      rectF
 	doneDefaultBtn  rectF
@@ -222,6 +229,18 @@ func shouldShowDefaultPrompt(st *uiState) bool {
 		st.defaultPromptChecked = true
 	}
 	return st.defaultPromptNeeded
+}
+
+// resolveDoneDetail 解析完成页自定义说明文案，进入完成阶段后仅向回调求值一次。
+func resolveDoneDetail(st *uiState) string {
+	if st.phase != phaseDone || st.cfg.DoneDetailText == nil {
+		return ""
+	}
+	if !st.doneDetailResolved {
+		st.doneDetailOverride = strings.TrimSpace(st.cfg.DoneDetailText(st.opts))
+		st.doneDetailResolved = true
+	}
+	return st.doneDetailOverride
 }
 
 // runningWarningText 返回对应模式下检测到主程序正在运行时的提示文案。
@@ -314,11 +333,24 @@ func computeLayout(st *uiState) layout {
 		l.progressPath = rectF{X: contentMarginX + 20, Y: 208, W: contentWidth - 40, H: 20}
 
 	case phaseDone:
+		showDefaultPrompt := shouldShowDefaultPrompt(st)
+		if showDefaultPrompt {
+			l.doneCard = rectF{X: contentMarginX, Y: 106, W: contentWidth, H: 192}
+			l.doneBadgeY = l.doneCard.Y + 40
+			l.doneHeadline = rectF{X: l.doneCard.X + 16, Y: l.doneCard.Y + 70, W: l.doneCard.W - 32, H: 24}
+			l.doneDetail = rectF{X: l.doneCard.X + 18, Y: l.doneCard.Y + 98, W: l.doneCard.W - 36, H: 40}
+			l.doneDefaultHint = rectF{X: l.doneCard.X + 18, Y: l.doneCard.Y + 144, W: l.doneCard.W - 36, H: 34}
+		} else {
+			l.doneCard = rectF{X: contentMarginX, Y: 114, W: contentWidth, H: 162}
+			l.doneBadgeY = l.doneCard.Y + 44
+			l.doneHeadline = rectF{X: l.doneCard.X + 16, Y: l.doneCard.Y + 76, W: l.doneCard.W - 32, H: 24}
+			l.doneDetail = rectF{X: l.doneCard.X + 18, Y: l.doneCard.Y + 106, W: l.doneCard.W - 36, H: 40}
+		}
+
 		if st.cfg.Mode == ModeInstall {
 			const primaryW float32 = 108
 			const secondW float32 = 88
-			if shouldShowDefaultPrompt(st) {
-				l.doneCard = rectF{X: contentMarginX, Y: 112, W: contentWidth, H: 176}
+			if showDefaultPrompt {
 				const defaultBtnW float32 = 136
 				l.doneDefaultBtn = rectF{
 					X: contentMarginX,
@@ -326,8 +358,6 @@ func computeLayout(st *uiState) layout {
 					W: defaultBtnW,
 					H: footerButtonH,
 				}
-			} else {
-				l.doneCard = rectF{X: contentMarginX, Y: 118, W: contentWidth, H: 152}
 			}
 			l.donePrimeBtn = rectF{
 				X: contentMarginX + contentWidth - primaryW,
@@ -342,7 +372,6 @@ func computeLayout(st *uiState) layout {
 				H: footerButtonH,
 			}
 		} else {
-			l.doneCard = rectF{X: contentMarginX, Y: 118, W: contentWidth, H: 152}
 			const primaryW float32 = 96
 			l.donePrimeBtn = rectF{
 				X: contentMarginX + contentWidth - primaryW,
@@ -567,6 +596,8 @@ func applyPreviewState(st *uiState, statePreview string) bool {
 	st.forceDefaultPrompt = false
 	st.defaultPromptChecked = false
 	st.defaultPromptNeeded = false
+	st.doneDetailResolved = false
+	st.doneDetailOverride = ""
 	switch strings.ToLower(strings.TrimSpace(statePreview)) {
 	case "", "ready":
 		st.phase = phaseReady
@@ -589,6 +620,7 @@ func applyPreviewState(st *uiState, statePreview string) bool {
 		st.targetProgress = 1.0
 		st.displayProgress = 1.0
 		st.completed = true
+		_ = resolveDoneDetail(st)
 		return true
 	case "done-default-prompt":
 		st.phase = phaseDone
@@ -598,6 +630,7 @@ func applyPreviewState(st *uiState, statePreview string) bool {
 		st.targetProgress = 1.0
 		st.displayProgress = 1.0
 		st.completed = true
+		_ = resolveDoneDetail(st)
 		return true
 	default:
 		return false

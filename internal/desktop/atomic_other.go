@@ -1,7 +1,7 @@
 //go:build !windows
 
 // 本文件提供非 Windows 平台下的原子文件替换实现。
-package main
+package desktop
 
 import "os"
 

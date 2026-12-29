@@ -47,6 +47,7 @@ var (
 	procGdipDeleteFont             = modGdiplus.NewProc("GdipDeleteFont")
 	procGdipCreateStringFormat     = modGdiplus.NewProc("GdipCreateStringFormat")
 	procGdipStringFormatTypo       = modGdiplus.NewProc("GdipStringFormatGetGenericTypographic")
+	procGdipCloneStringFormat      = modGdiplus.NewProc("GdipCloneStringFormat")
 	procGdipGetStringFormatFlags   = modGdiplus.NewProc("GdipGetStringFormatFlags")
 	procGdipSetStringFormatFlags   = modGdiplus.NewProc("GdipSetStringFormatFlags")
 	procGdipDeleteStringFormat     = modGdiplus.NewProc("GdipDeleteStringFormat")
@@ -672,21 +673,26 @@ type textOpts struct {
 	ellipsis bool
 }
 
-// createTypographicFormat 创建去除了 GDI+ 默认左右留白的排版字符串格式，确保各行文字左缘精准对齐。
+// createTypographicFormat 克隆去除了 GDI+ 默认左右留白的排版字符串格式，避免修改全局单例污染后续换行设置。
 func createTypographicFormat(extraFlags uintptr) uintptr {
-	var sf uintptr
-	st, _, _ := procGdipStringFormatTypo.Call(uintptr(unsafe.Pointer(&sf)))
-	if st != 0 || sf == 0 {
-		st, _, _ = procGdipCreateStringFormat.Call(extraFlags, 0, uintptr(unsafe.Pointer(&sf)))
-		if st != 0 || sf == 0 {
-			return 0
+	var base uintptr
+	st, _, _ := procGdipStringFormatTypo.Call(uintptr(unsafe.Pointer(&base)))
+	if st == 0 && base != 0 {
+		var cloned uintptr
+		st, _, _ = procGdipCloneStringFormat.Call(base, uintptr(unsafe.Pointer(&cloned)))
+		if st == 0 && cloned != 0 {
+			if extraFlags != 0 {
+				var cur uint32
+				procGdipGetStringFormatFlags.Call(cloned, uintptr(unsafe.Pointer(&cur)))
+				procGdipSetStringFormatFlags.Call(cloned, uintptr(cur)|extraFlags)
+			}
+			return cloned
 		}
-		return sf
 	}
-	if extraFlags != 0 {
-		var cur uint32
-		procGdipGetStringFormatFlags.Call(sf, uintptr(unsafe.Pointer(&cur)))
-		procGdipSetStringFormatFlags.Call(sf, uintptr(cur)|extraFlags)
+	var sf uintptr
+	st, _, _ = procGdipCreateStringFormat.Call(extraFlags, 0, uintptr(unsafe.Pointer(&sf)))
+	if st != 0 || sf == 0 {
+		return 0
 	}
 	return sf
 }

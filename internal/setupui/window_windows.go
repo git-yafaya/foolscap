@@ -806,7 +806,10 @@ func (w *setupWindow) onAsyncDone() {
 	w.st.forceDefaultPrompt = false
 	w.st.defaultPromptChecked = false
 	w.st.defaultPromptNeeded = false
+	w.st.doneDetailResolved = false
+	w.st.doneDetailOverride = ""
 	_ = shouldShowDefaultPrompt(w.st)
+	_ = resolveDoneDetail(w.st)
 	w.st.focusID = ctrlDonePrimary
 	w.invalidate()
 }

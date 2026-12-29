@@ -1,7 +1,7 @@
 //go:build windows
 
 // 本文件封装 Windows 下基于 MoveFileEx 的原子文件替换。
-package main
+package desktop
 
 import "golang.org/x/sys/windows"
 

@@ -5,6 +5,9 @@ import (
 	"log"
 	"os"
 
+	"foolscap/frontend"
+	"foolscap/internal/desktop"
+
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options"
 	"github.com/wailsapp/wails/v2/pkg/options/assetserver"
@@ -25,7 +28,7 @@ const (
 
 func main() {
 	wd, _ := os.Getwd()
-	app := NewApp(resolveCLIPaths(os.Args[1:], wd))
+	app := desktop.NewApp(desktop.ResolveCLIPaths(os.Args[1:], wd))
 
 	err := wails.Run(&options.App{
 		Title:            appTitle,
@@ -36,7 +39,7 @@ func main() {
 		Frameless:        true,
 		BackgroundColour: options.NewRGB(paperLightR, paperLightG, paperLightB),
 		AssetServer: &assetserver.Options{
-			Assets: assets,
+			Assets: frontend.Assets,
 		},
 		DragAndDrop: &options.DragAndDrop{
 			EnableFileDrop: true,
@@ -45,10 +48,10 @@ func main() {
 		},
 		SingleInstanceLock: &options.SingleInstanceLock{
 			UniqueId:               singleInstanceUniqueID,
-			OnSecondInstanceLaunch: app.onSecondInstanceLaunch,
+			OnSecondInstanceLaunch: app.OnSecondInstanceLaunch,
 		},
-		OnStartup:     app.startup,
-		OnBeforeClose: app.beforeClose,
+		OnStartup:     app.Startup,
+		OnBeforeClose: app.BeforeClose,
 		Bind: []interface{}{
 			app,
 		},

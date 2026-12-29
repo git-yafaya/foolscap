@@ -40,7 +40,7 @@ The built binary is written to `build/bin/foolscap.exe`; use `wails dev` for liv
 pwsh -File build/windows/build_installer.ps1
 ```
 
-The installer is written to `build/bin/foolscap-amd64-installer.exe` (pass `-SkipWailsBuild` if `build/bin/foolscap.exe` is already up to date). Unsigned binaries and installers may trigger a Windows SmartScreen warning.
+The installer is written to `build/bin/foolscap-amd64-installer.exe` (pass `-SkipWailsBuild` if `build/bin/foolscap.exe` is already up to date). For optional 3-stage Authenticode signing (main app, uninstaller, and final installer), pass `-SignThumbprint` or `-SignPfxPath` (with optional `-SignPfxPassword` and `-TimestampUrl`, or set `FOOLSCAP_SIGN_THUMBPRINT` / `FOOLSCAP_SIGN_PFX` / `FOOLSCAP_SIGN_PASSWORD`). Unsigned binaries and installers may trigger a Windows SmartScreen warning.
 
 ## Browser preview
 
