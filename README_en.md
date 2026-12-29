@@ -10,35 +10,37 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20%28x64%29-2f7a5c)
 [![License](https://img.shields.io/github/license/git-yafaya/foolscap)](LICENSE)
 
-<img src="docs/screenshot.jpg" width="760" alt="Foolscap in its default light theme showing rich Markdown syntax highlighting, highlighted code block, and always-on-top pin button">
+<img src="docs/screenshot.jpg" width="760" alt="Foolscap in its default light theme showing static Markdown micro-rendering, highlighted code block, and always-on-top pin button">
 
 </div>
 
-A quiet text editor for Windows: open and write in an uncluttered window, with broad syntax and encoding support that never corrupts your files. The app interface is in Chinese.
+A paper-and-ink text and Markdown editor for Windows: open and write with quiet static micro-rendering, read any file cleanly, pair Chinese and English fonts freely, and never corrupt a file. The app interface is in Chinese.
 
 ## Download & Install
 
-Runs on 64-bit Windows 10 and Windows 11. Download `foolscap-<version>-amd64-installer.exe` from [GitHub Releases](https://github.com/git-yafaya/foolscap/releases/latest) and run it.
+Download the installer from **[GitHub Releases (latest)](https://github.com/git-yafaya/foolscap/releases/latest)** (64-bit Windows 10 / 11, native Go frameless setup, ~13 MB).
 
-By default, the installer only adds Foolscap to the "Open with" menu without changing your default programs. You can optionally set it as the default app for common text and Markdown files during setup (original associations are restored on uninstall). In-app update checks, a structured What's New dialog, and one-click silent upgrades are built into the About dialog, preserving existing drafts and preferences.
+- **Clean install**: Registers right-click "Open with" only without changing default programs; optionally associate common text and Markdown files during setup (restored automatically on uninstall).
+- **Seamless upgrades**: Re-running the installer or updating from **About** preserves local drafts, cached fonts, and preferences, and shows structured release notes on first launch after an upgrade.
 
 > The installer is currently unsigned. If Windows SmartScreen warns you on first run, choose **More info**, then **Run anyway**.
 
 ## Features
 
-- **Layered syntax highlighting & universal reading mode**: Auto-matches ~140 languages with distinct hues for functions, properties/attributes, control vs declaration keywords, regexes/escapes, decorators/macros, and operators. Markdown edit mode uses iA Writer-style static micro-rendering: syntax marks stay visible yet softly recede, while `H1`–`H6` step cleanly across 6 colors, sizes, and `#` mark badges (with H1/H2 dividers), alongside crisp CJK bold, italic, bold-italic, strikethrough, semi-transparent inline `` `code` `` pills, dimmed completed `[x]` tasks, embedded HTML tags, blockquote bars, and GFM table headers. Press `Ctrl+E` or toggle from the title bar to enter **Reading Mode** on any file: formatted Markdown (with relative local images and clickable local file links + `#heading` anchor jumps), centered read-only highlighted code with one-click copy, or a quiet centered plain-text view.
-- **Calm menu & Display submenu**: Title bar and tabs share one quiet strip with no cluttered toolbars. The top-left main menu folds font, font size, system/light/dark appearance, and 5 built-in light/dark paper-and-ink themes (Foolscap, Ivory, Rice Paper, Moonlight, Snow) into a compact **Display** submenu with custom-drawn dropdowns, plus a custom 3-color palette (paper, ink, accent) with live WCAG contrast checks.
-- **On-demand open-source fonts & custom font picker**: Keeps the installer slim with zero bundled font bloat. **Display → Font** curates 4 commercial-free `SIL OFL 1.1` fonts (LXGW WenKai Mono, LXGW Neo ZhiSong, JetBrains Mono, IBM Plex Mono) downloaded only after confirmation and cached offline in `%AppData%\Foolscap\fonts\`, alongside a **Custom Font…** picker to search and live-preview installed system fonts or import local `.ttf` / `.otf` / `.woff2` files.
-- **File safety & local drafts**: Files larger than 2 MB skip syntax highlighting in both edit and reading modes to stay responsive. Search languages, convert or reopen `UTF-8` (with/without BOM), `UTF-16 LE/BE`, and `GBK`, or switch `CRLF` / `LF` / `CR` from the status bar. Undecodable files stay read-only, writes abort when characters cannot be encoded, external edits trigger a prompt before saving, and unsaved drafts persist in `%AppData%\Foolscap`.
-- **Thoughtful desktop integration & About / What's New**: Always-on-top window pin, double-click title bar to maximize / triple-click to snap to the nearest half-screen, middle-click tab close, horizontal wheel scrolling on the tab bar, native file drag-and-drop, and single-instance focus. The **About** dialog brings together version info, auto-update toggle, manual update checks, and the structured 2-column **What's New** dialog that opens automatically after upgrades.
+- **Static Markdown micro-rendering**: Syntax marks stay visible yet softly recede while `H1`–`H6` step cleanly across 6 colors and sizes, with crisp bold, italic, inline code pills, and dimmed completed tasks—zero cursor-driven layout jumping.
+- **Universal reading mode & local links**: Press `Ctrl+E` to switch any document into Reading Mode—formatted Markdown with tables, local images, clickable local file links, and `#heading` jumps, or centered read-only views for code and plain text.
+- **Dual Chinese/English font pairing & on-demand fonts**: Pair separate Chinese and English/code fonts from installed system fonts or imported `.ttf` / `.otf` / `.woff2` files in **Custom Font…**; curated `SIL OFL 1.1` fonts (LXGW WenKai, LXGW Neo ZhiSong, JetBrains Mono, IBM Plex Mono) download on demand over fast multi-mirror CDNs and cache offline, keeping the installer slim.
+- **Five paper-and-ink themes & 3-color palette**: Switch Foolscap, Ivory, Rice Paper, Moonlight, and Snow (light/dark) live from the top-left menu's **Display** submenu via custom-drawn dropdowns, or craft a custom paper/ink/accent palette with live WCAG contrast checks.
+- **~140 languages & safe file handling**: Fine-grained highlighting separates functions, properties, control flow, regexes, and decorators (skipping files > 2 MB), with language-matched extensions on save; convert or reopen `UTF-8`, `UTF-16`, `GBK`, and line endings from the status bar, with read-only protection so files are never corrupted.
+- **Thoughtful desktop details**: Unsaved drafts stay across restarts and external edits warn before saving; includes always-on-top pin, double-click maximize / triple-click half-screen snap, middle-click tab close, and file drag-and-drop.
 
-| Ivory · Reading View & Display Submenu | Dark Mode · Python Syntax Highlighting |
+| Ivory · Reading View & Display Submenu | Dark Mode · Fine-Grained Code Highlighting |
 | :---: | :---: |
-| <img src="docs/theme-ivory.jpg" alt="Ivory light theme in Markdown reading view with the top-left main menu, Display submenu (Font, Size, Appearance, Theme), and custom-drawn theme dropdown open"> | <img src="docs/theme-dark.jpg" alt="Dark mode with Python syntax highlighting"> |
+| <img src="docs/theme-ivory.jpg" alt="Ivory light theme in Markdown reading view with the top-left main menu, Display submenu (Font, Size, Appearance, Theme), and custom-drawn theme dropdown open"> | <img src="docs/theme-dark.jpg" alt="Dark mode with fine-grained Python syntax highlighting"> |
 
-| About Foolscap · Version & Auto-Updates | What's New · Structured 2-Column Cards |
+| Dual Font Pairing · Live CJK & Code Preview | What's New · Structured 2-Column Cards |
 | :---: | :---: |
-| <img src="docs/about-updates.jpg" alt="About Foolscap dialog showing version info, data folder, project links, auto-update toggle, What's New, and Check for Updates buttons"> | <img src="docs/whats-new.jpg" alt="Structured What's New dialog showing version transition cards, upgrade notes, and a 2-column feature card grid"> |
+| <img src="docs/font-pairing.jpg" alt="Custom Font dialog showing separate Chinese and English font tabs, live mixed CJK and code preview banner, curated open-source presets, local import, and searchable system font list"> | <img src="docs/whats-new.jpg" alt="Foolscap 0.4.0 structured What's New dialog showing version transition cards, upgrade notes, and a 2-column feature card grid"> |
 
 ## Shortcuts & Window Actions
 
