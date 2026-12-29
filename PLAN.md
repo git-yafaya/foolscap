@@ -21,7 +21,7 @@
 
 ## 当前进度
 
-Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，可执行文件 `build/bin/foolscap.exe` 已在 Windows 11 上构建并通过实测；浏览器预览模式继续保留可用。
+Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，可执行文件 `build/bin/foolscap.exe` 已在 Windows 11 上构建并通过实测，并已在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布 `v0.1.0` 与 `v0.2.0` 预编译 Windows x64 安装包；浏览器预览模式继续保留可用。
 
 - 桌面窗口：Wails v2.17.5 无边框窗口、自定义标题栏与窗口按钮、高分屏清单与图标（`build/appicon.png`、`build/windows/icon.ico`）。
 - 文件读写与安全：原始字节读写（编码转换仅在 `core/encoding.js`）、同目录临时文件 + `MoveFileEx` 原子保存、外部修改时间冲突提示与强制覆盖、单文件 100 MB 上限。
@@ -187,9 +187,12 @@ frontend/
     - **10 MB**（120,526 行，关闭高亮）：JS 解析 **59.0 ms**，端到端开窗落盘 **1469 ms**（净耗时约 **869 ms**），专用工作集 **263.17 MB**，关闭 **28 ms**。
     - **50 MB**（602,630 行，关闭高亮）：JS 解析 **302.3 ms**，端到端开窗落盘 **3293 ms**（净耗时约 **2693 ms**），专用工作集 **904.42 MB**，关闭 **37 ms**，未改动文档 `drafts.json` 仅 **276 B**。
   - 安装包构建：已通过 `pwsh -File build/windows/build_installer.ps1` 生成 Go 原生无边框绿格稿纸安装程序 `build/bin/foolscap-amd64-installer.exe`（`13,600,256 B` / 约 `12.97 MiB`，无需 NSIS，默认优先非系统固定磁盘纯英文 `Foolscap` 目录，默认仅注册“打开方式”并提供可选勾选或 `/DEFAULT` 静默开关设为常见文本与 Markdown 默认程序及卸载备份恢复，含无边框卸载确认与运行检测页面、默认保留草稿并支持按需清理 `%AppData%\Foolscap`、非递归清理安装目录）。
+  - GitHub Releases 发布：已按版本顺序在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布预编译 Windows x64 安装包（发布说明均附 SmartScreen 提示与安装包 SHA-256 校验值）：
+    - [`v0.1.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.1.0)：`foolscap-0.1.0-amd64-installer.exe`（13,599,232 B / 约 12.97 MiB）。
+    - [`v0.2.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.2.0)（最新）：`foolscap-0.2.0-amd64-installer.exe`（13,603,840 B / 约 12.97 MiB，新增 5 套内置纸墨主题与自定义三色调色盘）。
 - **待人工验证**：
   - 交互 GUI 手测：标题栏鼠标拖动与 Aero Snap 贴边、100% / 150% / 200% 多屏 DPI 跨屏拖动、微软拼音输入法候选框位置、资源管理器直接拖放文件到窗口。
-  - 实机运行 `build/bin/foolscap-amd64-installer.exe` 验证安装流程、右键“打开方式”菜单、可选设为默认程序（含系统默认应用设置跳转与卸载恢复）与卸载向导（运行中拦截提示、默认保留草稿与勾选清理 `%AppData%\Foolscap`）；未签名程序可能触发 SmartScreen 警告，发布说明中须写明。
+  - 实机运行 `build/bin/foolscap-amd64-installer.exe` 验证安装流程、右键“打开方式”菜单、可选设为默认程序（含系统默认应用设置跳转与卸载恢复）与卸载向导（运行中拦截提示、默认保留草稿与勾选清理 `%AppData%\Foolscap`）；未签名程序可能触发 SmartScreen 警告，发布说明与 README 已写明。
 
 ## 已知限制
 

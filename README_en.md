@@ -13,7 +13,7 @@
 
 </div>
 
-A quiet text editor for Windows with syntax highlighting, a Markdown reading view, tabs, draft recovery, and support for UTF-8, UTF-16 and GBK.
+A quiet text editor for Windows with syntax highlighting, a Markdown reading view, tabs, draft recovery, UTF-8 / UTF-16 / GBK encoding support, and 5 built-in light/dark paper themes (Foolscap, Ivory / 象牙白, Rice Paper, Moonlight, Snow) plus a custom 3-seed color palette (`--paper`, `--ink`, `--accent`).
 
 The Windows desktop app is built on Wails v2 (atomic saves, external-modification prompts, `%AppData%\Foolscap` draft persistence, CLI & single-instance open, and relative local Markdown images), while keeping browser preview support. The UI is in Chinese. See [PLAN.md](PLAN.md) for current progress and [AGENTS.md](AGENTS.md) before contributing (both in Chinese).
 
