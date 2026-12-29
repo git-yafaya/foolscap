@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.7.0'
+export const CURRENT_VERSION = '0.8.0'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,62 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.8.0',
+    previousVersion: '0.7.0',
+    date: '2026-12-30',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.8.0`,
+    summary: [
+      '稿纸 0.8.0 升级红笔校对为「划线 · 更改 · 备注」全流程并新增顶部/划词入口、开放全量自定义快捷键设置，同时系统性加固多窗口跨进程数据安全、大文件折行行号对齐、续读位置记忆与分页打印范围选择。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、红笔标注、快捷键与字体缓存自动保留',
+            body: '覆盖安装或应用内更新升级后，未保存草稿、旧版红笔标注、主题配色、双字体搭配及本地字体缓存均自动兼容并原样保留。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'feature',
+        label: '新功能',
+        layout: 'cards',
+        items: [
+          {
+            title: '红笔校对升级（划线 · 更改 · 备注）与顶部/划词入口',
+            body: '标题栏新增红笔按钮，划选文字自动浮出「划线 | 更改 | 备注」快捷条，默认快捷键优化为单手 `Ctrl+R`（划线）与 `Ctrl+Shift+R`（更改/备注）；「更改」支持记录“原文 → 建议改字”并在列表或弹窗中一键采纳写入正文（支持 `Ctrl+Z` 撤销），未存盘新文档的红笔标注亦随草稿持久化并在首次保存时自动迁入标注库。',
+          },
+          {
+            title: '全量自定义快捷键',
+            body: '主菜单新增「快捷键…」设置弹窗，支持搜索并自定义所有功能命令的按键组合（含 `Ctrl` / `Alt` / `Shift` 与 `F1`–`F12`），支持冲突提示与一键替换、单条清除/重置及恢复全部默认，界面菜单与按钮提示实时同步。',
+          },
+        ],
+      },
+      {
+        kind: 'fix',
+        label: '数据安全与体验修复',
+        layout: 'cards',
+        items: [
+          {
+            title: '多窗口数据安全与两阶段草稿交接',
+            body: '引入跨进程命名互斥体与按变更项原子合并存储，杜绝多窗口同时操作时 `preferences.json` 与 `annotations.json` 互相覆盖；`annotations.json` 损坏时自动创建备份并提示、读取失败时暂停覆盖保护原文件；独立 `PrimaryWindowMutex` 锁定唯一主窗口，标签拖出与遗留草稿恢复升级为“先落盘后确认清理”的两阶段交接。',
+          },
+          {
+            title: '大文件折行行号、续读记忆与分页打印范围',
+            body: '修复 100 MiB 文档开启自动换行时首屏行号错位重叠问题；草稿新增光标位置、滚动条与阅读页码记忆，重开无缝续读；阅读模式打印超 30 万字分页文档时支持选择“仅当前页”或“全部内容”并在打印后自动恢复原阅读位置。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.7.0',
     previousVersion: '0.6.2',

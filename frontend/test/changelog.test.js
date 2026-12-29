@@ -186,8 +186,8 @@ function withMockDom(fn) {
 }
 
 test('CURRENT_VERSION 与 RELEASES 结构完整且按版本倒序排列', () => {
-  assert.equal(CURRENT_VERSION, '0.7.0')
-  assert.ok(RELEASES.length >= 9)
+  assert.equal(CURRENT_VERSION, '0.8.0')
+  assert.ok(RELEASES.length >= 10)
   assert.equal(RELEASES[0].version, CURRENT_VERSION)
 
   for (let i = 1; i < RELEASES.length; i++) {
@@ -225,10 +225,10 @@ test('isNewerVersion 按 SemVer 严格比较版本号与预发布标识', () => 
 })
 
 test('getBuiltInRelease 返回匹配版本的深拷贝，并支持覆盖 previousVersion 与未知版本回退', () => {
-  const current = getBuiltInRelease('v0.7.0')
-  assert.equal(current.version, '0.7.0')
-  assert.equal(current.toVersion, '0.7.0')
-  assert.equal(current.fromVersion, '0.6.2')
+  const current = getBuiltInRelease('v0.8.0')
+  assert.equal(current.version, '0.8.0')
+  assert.equal(current.toVersion, '0.8.0')
+  assert.equal(current.fromVersion, '0.7.0')
   assert.equal(current.date, '2026-12-30')
   assert.ok(current.sections.some((section) => section.kind === 'feature' && section.layout === 'cards'))
   assert.ok(current.sections.some((section) => section.kind === 'fix' && section.layout === 'cards'))
@@ -237,9 +237,14 @@ test('getBuiltInRelease 返回匹配版本的深拷贝，并支持覆盖 previou
   // 修改返回值不得污染内置 RELEASES
   current.summary.push('篡改')
   current.sections[0].items[0].title = '篡改'
-  const fresh = getBuiltInRelease('0.7.0', 'v0.6.0')
+  const fresh = getBuiltInRelease('0.8.0', 'v0.6.0')
   assert.equal(fresh.fromVersion, '0.6.0')
   assert.notEqual(fresh.sections[0].items[0].title, '篡改')
+
+  const v70 = getBuiltInRelease('v0.7.0')
+  assert.equal(v70.version, '0.7.0')
+  assert.equal(v70.fromVersion, '0.6.2')
+  assert.equal(v70.toVersion, '0.7.0')
 
   const v62 = getBuiltInRelease('v0.6.2')
   assert.equal(v62.version, '0.6.2')
@@ -285,9 +290,9 @@ test('getBuiltInRelease 返回匹配版本的深拷贝，并支持覆盖 previou
   assert.equal(v1.fromVersion, '')
   assert.equal(v1.toVersion, '0.1.0')
 
-  const unknown = getBuiltInRelease('0.9.0', '0.7.0')
+  const unknown = getBuiltInRelease('0.9.0', '0.8.0')
   assert.equal(unknown.version, '0.9.0')
-  assert.equal(unknown.fromVersion, '0.7.0')
+  assert.equal(unknown.fromVersion, '0.8.0')
   assert.equal(unknown.toVersion, '0.9.0')
   assert.equal(unknown.sections.length, 0)
   assert.ok(unknown.summary[0].includes('GitHub'))
