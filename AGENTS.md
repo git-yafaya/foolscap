@@ -4,11 +4,11 @@
 
 ## 项目现状
 
-面向 Windows 的纸墨风文本与 Markdown 编辑器，现已迭代至 **`v0.6.2`** 并在 Windows 11 上验证发布（浏览器预览模式继续保留可用）：
+面向 Windows 的纸墨风文本与 Markdown 编辑器，现已迭代至 **`v0.7.0`** 并在 Windows 11 上验证发布（浏览器预览模式继续保留可用）：
 
-- **桌面外壳与文件安全**：Wails v2（v2.17.5）无边框窗口、`MoveFileEx` 原子读写、窗口获焦外部修改自动同步（`StatFiles`）与保存冲突检测、`%AppData%\Foolscap` 草稿与最近打开持久化、无损编码覆盖 `UTF-8`（含 BOM）/ `UTF-16 LE/BE` / `GBK` / `Big5` / `Shift_JIS`、按语言自动匹配保存后缀与安全原子重命名（校准 140 余种语言）、大文件策略（>2 MB 关闭高亮、>100 MB 拒绝打开）、命令行与单实例转发、资源管理器高亮定位（`SHOpenFolderAndSelectItems`）、右上角窗口置顶与标题栏双击最大化 / 三击就近贴靠半屏。
-- **编辑效率与全文件阅读**：细粒度代码高亮、类 iA Writer 的 Markdown 静态微渲染（`H1`–`H6` 独立色相与字号阶梯、语法符号柔化退后、中文粗体/斜体与已完成任务样式）、智能输入辅助（括号/反引号补全与选区包裹、三层中文输入法防冲突保护与“自动补全括号”开关、三反引号围栏闭合、选区粘贴 URL 两步撤销转链接、任务清单回车续写）、`Ctrl+G` 跳转到行、标签页拖拽排序 / 右键菜单 / `Ctrl+Shift+T` 恢复关闭标签；全文件常驻阅读模式（`Ctrl+E`），支持 Markdown 排版、点击勾选任务回写源码、相对路径本地图片、点击本地相对/`file://` 文件链接与 `#章节` 跳转、代码只读高亮、纯文本居中阅读及 `Ctrl+P` 白底黑字分页打印。
-- **主题、字体与菜单**：5 套内置浅/深纸墨主题与自定义三色调色盘（`--paper`、`--ink`、`--accent`）；左上角主菜单含“最近打开 ›”与向右展开的“显示”二级浮层及自绘下拉框；支持 4 款免费商用 `SIL OFL 1.1` 开源字体经国内免代理多镜像确认后按需下载并离线缓存，以及“自定义字体…”中英双槽独立混搭（`unicode-range` 隔离）与本地 `.ttf`/`.otf`/`.woff2` 导入；“关于…”弹窗集中呈现版本信息、应用内 GitHub Releases 自动更新与结构化“更新内容”视图。
+- **桌面外壳与文件安全**：Wails v2（v2.17.5）无边框窗口、`MoveFileEx` 原子读写、窗口获焦外部修改自动同步（`StatFiles`）与保存冲突检测、`%AppData%\Foolscap` 草稿（含次窗口独立草稿、孤儿回收及主菜单“恢复上次会话”开关）与最近打开持久化、无损编码覆盖 `UTF-8`（含 BOM）/ `UTF-16 LE/BE` / `GBK` / `Big5` / `Shift_JIS`、按语言自动匹配保存后缀与安全原子重命名（校准 140 余种语言）、100 MiB 大文件秒级加载与保存（>256 KB 经 Wails 二进制流桥接 `/__foolscap_blob/`、`/__foolscap_upload/` 零 Base64 直传，配零正则换行探测、64 KB 编码预检、分块 `toText` 文档树与低内存分块 `Ctrl+F` 查找，>2 MB 关闭高亮与装饰、>16M 字符跳过草稿缓存、>100 MiB 拒绝打开）、命令行与单实例前台弹出激活（`AllowSetForegroundWindow` + `BringMainWindowToFront`）、多窗口并发与 `RunningInstanceMutex` 运行态识别、资源管理器高亮定位（`SHOpenFolderAndSelectItems`）、右上角窗口置顶与标题栏双击最大化 / 三击就近贴靠半屏。
+- **编辑效率与全文件阅读**：细粒度代码高亮、类 iA Writer 的 Markdown 静态微渲染（`H1`–`H6` 独立色相与字号阶梯、语法符号柔化退后、中文粗体/斜体与已完成任务样式）、智能输入辅助（括号/反引号补全与选区包裹、三层中文输入法防冲突保护与“自动补全括号”开关、三反引号围栏闭合、选区粘贴 URL 两步撤销转链接、任务清单回车续写）、非侵入式红笔标注与批注（`Ctrl+Shift+M` 划线 / `Ctrl+Alt+M` 批注 / 状态栏 `红笔 N` 列表跳转，编辑与阅读双模式同步、独立存于 `%AppData%\Foolscap\annotations.json` 不改动原文件）、`Ctrl+G` 跳转到行、多标签拖拽排序 / 拖出窗口撕离或右键“在新窗口中打开” / `Ctrl+Shift+T` 恢复关闭标签，以及单标签模式（标题栏完整显示文件名、一窗一档）；全文件常驻阅读模式（`Ctrl+E`，超 300 KB 大文件自动按页瞬时渲染），支持 Markdown 排版、点击勾选任务回写源码、相对路径本地图片、点击本地相对/`file://` 文件链接与 `#章节` 跳转、代码只读高亮、纯文本居中阅读及 `Ctrl+P` 白底黑字分页打印。
+- **主题、字体与菜单**：5 套内置浅/深纸墨主题与自定义三色调色盘（`--paper`、`--ink`、`--accent`）；左上角主菜单含“恢复上次会话”开关、“最近打开 ›”与向右展开的“显示”二级浮层（字体 / 字号 / 外观 / 主题 / 标签页多单模式）及自绘下拉框；支持 4 款免费商用 `SIL OFL 1.1` 开源字体经国内免代理多镜像确认后按需下载并离线缓存，以及“自定义字体…”中英双槽独立混搭（`unicode-range` 隔离）与本地 `.ttf`/`.otf`/`.woff2` 导入；“关于…”弹窗集中呈现版本信息、应用内 GitHub Releases 自动更新与结构化“更新内容”视图。
 - **打包、安装与 CI**：Go 原生无边框安装与卸载程序（`pwsh -File build/windows/build_installer.ps1`，无需 NSIS；默认仅注册“打开方式”，支持可选关联与 `/DEFAULT` 静默开关、受保护 NTFS 权限、跨账号卸载识别、`--wait-pid`/`--relaunch` 静默升级与 `PreviousVersion` 追踪，以及可选 `-SignThumbprint` / `-SignPfxPath` 3 阶段 Authenticode 代码签名），并配备 `.github/workflows/ci.yml` 自动测试与打包流水线。
 
 **下一步**：获取受信任 CA 代码签名证书并接入 `build_installer.ps1` 3 阶段签名以消除 Windows SmartScreen 首次运行提示，以及持续的多屏 DPI 缩放与微软拼音输入法交互回归检查。
@@ -54,7 +54,7 @@ npm run dev
 ## 容易踩的坑
 
 - **编辑区刷新顺序**：重建编辑状态后，必须先 `show` 再 `loadLanguage`。顺序反了，旧内容会覆盖新内容，换编码后正文不刷新。
-- **代码块及所有编辑区 Markdown 装饰底色/边线都必须半透明**：使用 `color-mix(in oklab, transparent, ...)`，因为 CodeMirror 选区画在文字下层，不透明底色会盖住选区。
+- **代码块、红笔标注及所有编辑区 Markdown 装饰底色/边线都必须半透明**：使用 `color-mix(in oklab, transparent, ...)`，因为 CodeMirror 选区画在文字下层，不透明底色会盖住选区。
 - **复制按钮**：空代码块和未写结尾的代码块不显示按钮，避免清空剪贴板或误复制后文。
 - **快捷键与智能补全**：快捷键需排除 `isComposing` 和 `Alt`；`editor/smart-input.js` 的括号自动补全保留单字符判定、`compositionend` 30 ms 保护窗与关闭符吞并，避免干扰中文输入法与 AltGr 键盘。
 - **阅读模式打印**：进入阅读模式时 `#editor` 设的是 `inert` 而非 `hidden`，`styles/print.css` 必须同时隐藏 `#editor[inert]` 以免重复打印源码。

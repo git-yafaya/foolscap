@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.6.2'
+export const CURRENT_VERSION = '0.7.0'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,66 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.7.0',
+    previousVersion: '0.6.2',
+    date: '2026-12-30',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.7.0`,
+    summary: [
+      '稿纸 0.7.0 带来非侵入式红笔标注与批注、100 MiB 大文件秒开与零滞留内存架构、单标签/多标签页切换与标签拖出新窗口，以及主菜单「恢复上次会话」开关。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、红笔标注与字体缓存自动保留',
+            body: '覆盖安装或应用内更新升级后，未保存草稿、红笔标注、主题配色、双字体搭配及本地字体缓存均原样保留。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'feature',
+        label: '新功能',
+        layout: 'cards',
+        items: [
+          {
+            title: '非侵入式红笔标注与批注',
+            body: '编辑与阅读模式均支持选中文字按 `Ctrl+Shift+M`（或右键）一键朱砂红笔划线、按 `Ctrl+Alt+M`（或点击 `✎` 角标）添加批注备注；状态栏动态显示 `● 红笔 N` 列表支持一键跨行/跨页定位，标注数据独立存于 `%AppData%\\Foolscap\\annotations.json`，不改动原 `.txt` / `.md` 文件半个字节。',
+          },
+          {
+            title: '100 MiB 大文件秒开、低内存查找与瞬时分页阅读',
+            body: '新增 Wails 二进制流 `64 KB` 磁盘直传（免 Base64 IPC 膨胀，主进程内存占用降低 98%）、零正则换行探测与分块文档树构建；重构大文件 `Ctrl+F` 分块查找告别内存暴涨与卡顿，超 300 KB 文档切入阅读模式自动启用 `O(log N)` 按行瞬时分页阅读，并彻底清除关闭大文件标签页后的内存驻留。',
+          },
+          {
+            title: '单标签 / 多标签页模式与标签拖出新窗口',
+            body: '「显示 → 标签页」新增“多标签 / 单标签”切换，单标签模式隐藏标签栏并在标题栏直接铺开显示完整文件名、以一窗一档独立打开文件；多标签模式支持将标签拖出标题栏（或右键“在新窗口中打开”）单开独立窗口。',
+          },
+          {
+            title: '主菜单「恢复上次会话」开关',
+            body: '默认开启自动保留草稿与未关闭标签页；关闭后点红叉退出时逐一询问保存/不保存未存修改并清空会话，下次启动打开全新空白页（应用内更新重启单次例外保护）。',
+          },
+        ],
+      },
+      {
+        kind: 'fix',
+        label: '体验优化与修复',
+        layout: 'cards',
+        items: [
+          {
+            title: '外部打开文件置顶弹出与菜单/卸载细节修复',
+            body: '修复从外部点击打开文件时已有窗口后台静默不弹出的问题；修复「显示」浮层内连续点击字号 `-/+` 导致浮层关闭的问题；修复本地 ICMP 回环受阻环境下卸载延迟清理等待超时的问题。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.6.2',
     previousVersion: '0.6.1',

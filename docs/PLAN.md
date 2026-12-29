@@ -21,22 +21,23 @@
 
 ## 当前进度
 
-Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，可执行文件 `build/bin/foolscap.exe` 已在 Windows 11 上构建并通过实测，并已在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布 `v0.1.0`–`v0.6.2` 预编译 Windows x64 安装包；浏览器预览模式继续保留可用。
+Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，可执行文件 `build/bin/foolscap.exe` 已在 Windows 11 上构建并通过实测，并已在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布 `v0.1.0`–`v0.7.0` 预编译 Windows x64 安装包；浏览器预览模式继续保留可用。
 
-- 桌面窗口：Wails v2.17.5 无边框窗口、自定义标题栏（左上角“打开 / 菜单”与标签页合一、右上角“编辑 / 阅读”切换、置顶按钮 `#pin` 与窗口按钮）、标题栏空白处双击最大化 / 三击就近贴靠左或右半屏（还原最大化并按 DWM 扩展边框内缩补偿）、高分屏清单与图标（`build/appicon.png`、`build/windows/icon.ico`）。
-- 文件读写与安全：原始字节读写（编码转换仅在 `core/encoding.js`）、同目录临时文件 + `MoveFileEx` 原子保存、按当前语言自动匹配保存后缀（未命名文档 `Ctrl+S` 与另存为预填规范后缀，已保存文件手动切换语言后保存可一键安全重命名并校验同名覆盖）、切回窗口批量检查外部修改（`StatFiles`，未改动静默热重载、已改动单次询问保留或重载）、外部修改时间冲突提示与强制覆盖、单文件 100 MB 上限。
-- 多标签与草稿：新建、关闭、切换、中键关闭、横向指针拖拽排序、右键上下文菜单（关闭其他、复制文件路径、资源管理器高亮定位 `RevealInExplorer`）、`Ctrl+Shift+T` 恢复已关闭标签与主菜单“最近打开 ›”历史记录、未保存标记、关闭前等草稿刷写完毕再退出；桌面端持久化至 `%AppData%\Foolscap\drafts.json`，未改动文件从磁盘重读并省略草稿正文，已删除文件给出提示。
-- 高亮、智能输入与大文件：约 140 种语言按后缀自动匹配，可手动更换；细粒度区分函数、属性/特性、控制流与声明关键字、正则与转义序列、装饰器/宏、`self` 与运算符；新建文档默认按 Markdown 上色，编辑区采用类 iA Writer 静态微渲染（始终保留并柔化 `#`/`**`/`*`/`~~` 等语法符号，提供 `H1`–`H6` 六级递增字号、独立配色与 `#` 标记胶囊及一/二级标题底线、清晰的中文粗体/斜体/粗斜体与删除线、半透明行内代码胶囊、已完成 `[x]` 任务柔化、内嵌 HTML 标签、引用左竖线与表格分色，全部由三色种子经 OKLab `color-mix` 推导并在 10 套内置主题上满足 ≥ 4.5:1 对比度）；支持括号/反引号补全与选区包裹（含三层中文输入法防冲突保护及主菜单“自动补全括号”实时开关）、三反引号围栏自动闭合、选区粘贴 URL 两步撤销转 `[文字](链接)`、任务清单回车续写及 `Ctrl+G` 跳转到行弹窗；超过 2 MB 在编辑与阅读模式下均自动跳过语法高亮以保持流畅；批处理（`.bat`、`.cmd`）为自行补充。
+- 桌面窗口：Wails v2.17.5 无边框窗口、自定义标题栏（左上角“打开 / 菜单”与多标签栏或单标签完整文件名 `#doc-title` 合一、右上角“编辑 / 阅读”切换、置顶按钮 `#pin` 与窗口按钮）、外部打开文件自动前台弹出激活（`AllowSetForegroundWindow` + Win32 `BringMainWindowToFront` 并聚焦编辑区）、标题栏空白处双击最大化 / 三击就近贴靠左或右半屏（还原最大化并按 DWM 扩展边框内缩补偿）、多窗口独立运行与 `RunningInstanceMutex` 跨窗口运行态检测、高分屏清单与图标（`build/appicon.png`、`build/windows/icon.ico`）。
+- 文件读写与安全：原始字节读写（编码转换仅在 `core/encoding.js`）、超过 256 KB 的文件经 Wails 内部二进制流桥接（`GET /__foolscap_blob/<token>` 与 `POST /__foolscap_upload/<token>`）直传免 Base64 JSON IPC 膨胀、同目录临时文件 + `MoveFileEx` 原子保存、按当前语言自动匹配保存后缀（未命名文档 `Ctrl+S` 与另存为预填规范后缀，已保存文件手动切换语言后保存可一键安全重命名并校验同名覆盖）、切回窗口批量检查外部修改（`StatFiles`，未改动静默热重载、已改动单次询问保留或重载）、外部修改时间冲突提示与强制覆盖、单文件 100 MiB 上限；超过 1600 万字符的已修改大文件跳过自动草稿 JSON 序列化并提醒及时保存。
+- 多标签、单标签与草稿：新建、关闭、切换、中键关闭、横向指针拖拽排序、多标签垂直拖出窗口或右键“在新窗口中打开”撕离为独立新窗口（原子 handoff 传递含未保存正文在内的完整草稿并贴合屏幕工作区定位）、右键上下文菜单（关闭其他、复制文件路径、资源管理器高亮定位 `RevealInExplorer`）、`Ctrl+Shift+T` 恢复已关闭标签与主菜单“最近打开 ›”历史记录；支持在“显示 → 标签页”中切换**多标签 / 单标签**模式（单标签隐藏标签栏直接完整显示文件名并采用“一窗一档”策略，切至单标签时自动将非当前非空标签拆分为独立窗口）；主菜单提供“恢复上次会话”开关（默认开启自动保留草稿与标签页；关闭后退出时对未保存更改弹出“不保存 / 取消 / 保存”确认并清空草稿，下次启动全新空白，应用内更新重启仍一次性保留现场）；主窗口草稿持久化至 `%AppData%\Foolscap\drafts.json`，次窗口独立落盘至 `drafts_<sessionId>.json` 并在主窗口独启时自动回收异常退出的孤儿草稿。
+- 高亮、智能输入与大文件：约 140 种语言按后缀自动匹配，可手动更换；细粒度区分函数、属性/特性、控制流与声明关键字、正则与转义序列、装饰器/宏、`self` 与运算符；新建文档默认按 Markdown 上色，编辑区采用类 iA Writer 静态微渲染（始终保留并柔化 `#`/`**`/`*`/`~~` 等语法符号，提供 `H1`–`H6` 六级递增字号、独立配色与 `#` 标记胶囊及一/二级标题底线、清晰的中文粗体/斜体/粗斜体与删除线、半透明行内代码胶囊、已完成 `[x]` 任务柔化、内嵌 HTML 标签、引用左竖线与表格分色，全部由三色种子经 OKLab `color-mix` 推导并在 10 套内置主题上满足 ≥ 4.5:1 对比度）；支持括号/反引号补全与选区包裹（含三层中文输入法防冲突保护及主菜单“自动补全括号”实时开关）、三反引号围栏自动闭合、选区粘贴 URL 两步撤销转 `[文字](链接)`、任务清单回车续写及 `Ctrl+G` 跳转到行弹窗；针对最大 100 MiB 大文件采用零正则换行探测、`Uint8Array.includes(0)` 与 64 KB 前置编码预检、分块 `toText` 文档树构建，超过 2 MB 自动关闭语法高亮、括号/选区匹配与 Markdown 装饰（超过 5 MB 且平均行长超 20,000 字时自适应关闭软换行），并配备低内存大文件检索（无大小写字形查询走原生快路径、超 1 MB 输入防抖、匹配计数缓存与 15 ms 时间预算、超 2 MB 128 KB 分块查找与 `F3` 跳转），实现秒级加载、查找与保存；批处理（`.bat`、`.cmd`）为自行补充。
 - 编码与换行符：UTF-8、UTF-8 BOM、UTF-16 LE/BE、GBK、Big5、Shift_JIS（零依赖懒加载查表无损编码，字符无法表示时中止保存），可转换，也可按另一种编码重新读取；CRLF、LF、CR 保存时沿用原文件写法。
-- 全文件阅读与打印模式：标题栏常驻“编辑 / 阅读”切换，或按 `Ctrl+E`，支持所有文档类型：Markdown 排版阅读（6 级标题层级、表格、可直接勾选回写源码的任务清单、代码块上色与一键复制、CRLF Frontmatter 剥离、重名标题 `#slug-1` 锚点、桌面端相对路径本地图片及点击本地相对/`file://` 文件链接在标签页打开并支持 `#heading` 跳转，拦截 UNC 网络共享、设备路径与可执行/二进制文件）、代码文件居中只读高亮阅读（含一键复制与 2 MB 上限保护）、纯文本安静居中阅读；在阅读模式下切换状态栏语言可即时重渲染，外链仅允许 `http`、`https` 与 `mailto`；支持 `Ctrl+P` 白底黑字多页打印与导出 PDF。
+- 全文件阅读与打印模式：标题栏常驻“编辑 / 阅读”切换，或按 `Ctrl+E`，支持所有文档类型：Markdown 排版阅读（6 级标题层级、表格、可直接勾选回写源码的任务清单、代码块上色与一键复制、CRLF Frontmatter 剥离、重名标题 `#slug-1` 锚点、桌面端相对路径本地图片及点击本地相对/`file://` 文件链接在标签页打开并支持 `#heading` 跳转，拦截 UNC 网络共享、设备路径与可执行/二进制文件）、代码文件居中只读高亮阅读（含一键复制与 2 MB 上限保护）、纯文本安静居中阅读；超过 300 KB（最大 100 MiB）的大文件自动切换至按 120 KB 字符偏移对齐行边界的即时分页阅读（免全量 `.toString()` 与百万节点阻塞，提供顶部/底部页码栏翻页与输入跳转，并支持红笔标注跨页定位）；在阅读模式下切换状态栏语言可即时重渲染，外链仅允许 `http`、`https` 与 `mailto`；支持 `Ctrl+P` 白底黑字多页打印与导出 PDF。
+- 非侵入式红笔标注与批注：选中文字按 `Ctrl+Shift+M` 即刻添加朱砂红笔划线（光标位于已有标注内时打开批注），按 `Ctrl+Alt+M` 添加或编辑批注备注，支持编辑与阅读双模式右键快捷操作及状态栏 `红笔 N` / 主菜单“红笔标注列表…”按行号跳转、编辑、删除与清空；编辑区装饰全程采用 OKLab 半透明底色与下划线不遮挡选区并随编辑自动映射偏移，阅读模式经 DOM `TreeWalker` 渲染 `<mark class="redpen-mark">`，所有标注独立存于 `%AppData%\Foolscap\annotations.json` 并随保存/重命名自动迁移与重新锚定，绝不改动或污染原 `.txt` / `.md` 文件。
 - Windows 集成与 CI：命令行参数打开（支持中文与空格路径）、单实例唤醒并新建标签页、Wails 原生文件拖放、资源管理器定位（`SHOpenFolderAndSelectItems`）、Go 原生无边框安装与卸载程序（默认仅注册“打开方式”不改动默认程序，另提供可选勾选项与静默开关 `/DEFAULT` 将常见文本与 Markdown 文件设为默认程序，卸载时自动恢复原关联；支持 `--wait-pid=<PID>` 与 `--relaunch` 供应用内静默更新衔接，升级时在卸载注册表记录 `PreviousVersion` 配合前端首次启动自动展示版本更新内容，零外部打包工具依赖）；内置 GitHub Releases 自动更新（代理失败直连回退、下载地址白名单与 SHA-256 校验、UAC 提权安装、更新前刷写草稿），以及“关于…”弹窗集中呈现版本、运行环境与更新控制（含结构化“更新内容”弹窗）；仓库内置 `.github/workflows/ci.yml` 在 `windows-latest` 上自动执行 Go/前端测试、Wails 构建与原生安装包打包。
-- 查找替换、自动换行、行号、字号、浅色与深色、内置纸墨主题（稿纸、象牙白、宣纸、月白、净白）与自定义三色调色盘（`--paper`、`--ink`、`--accent`）；左上角主菜单将“字体 / 字号 / 外观 / 主题”收拢为向右展开的二级“显示”浮层面板，并通过自绘下拉框切换（零原生 `<select>`）；支持 4 款免费商用开源字体（`SIL OFL 1.1`：霞鹜文楷等宽、霞鹜新致宋、JetBrains Mono、IBM Plex Mono）经确认后通过国内免代理多镜像按需下载并离线缓存在 `%AppData%\Foolscap\fonts\`（安装包零字体膨胀），以及“自定义字体…”双标签弹窗分别搭配中文字体与英文字体（基于 `unicode-range` 中英文分离、实时混排预览、搜索本机已安装字体与导入本地 `.ttf` / `.otf` / `.woff2` 字体）；禁用 WebView2 页面缩放，由编辑器统一处理快捷键。
+- 查找替换、自动换行、行号、字号、浅色与深色、内置纸墨主题（稿纸、象牙白、宣纸、月白、净白）与自定义三色调色盘（`--paper`、`--ink`、`--accent`）；左上角主菜单将“字体 / 字号 / 外观 / 主题 / 标签页（多标签 · 单标签）”收拢为向右展开的二级“显示”浮层面板，并通过自绘下拉框与分段选择切换（零原生 `<select>`）；支持 4 款免费商用开源字体（`SIL OFL 1.1`：霞鹜文楷等宽、霞鹜新致宋、JetBrains Mono、IBM Plex Mono）经确认后通过国内免代理多镜像按需下载并离线缓存在 `%AppData%\Foolscap\fonts\`（安装包零字体膨胀），以及“自定义字体…”双标签弹窗分别搭配中文字体与英文字体（基于 `unicode-range` 中英文分离、实时混排预览、搜索本机已安装字体与导入本地 `.ttf` / `.otf` / `.woff2` 字体）；禁用 WebView2 页面缩放，由编辑器统一处理快捷键。
 
 ### 代码结构
 
 ```text
 .github/workflows/ GitHub Actions Windows CI（Go/前端测试、Wails 与原生安装包打包）
-main.go            Wails 窗口、无边框、拖放与单实例入口
+main.go            Wails 窗口、无边框、二进制流 Handler、拖放与单实例入口
 wails.json         Wails 项目与产物配置
 build/             图标、Windows 清单、版本信息与原生安装包构建脚本（build_installer.ps1）
 docs/              开发计划（PLAN.md）与界面截图
@@ -44,7 +45,7 @@ cmd/
   installer/       Go 原生无边框安装程序入口、zlib 内嵌载荷（embedpayload 标签）与构建辅助工具
   uninstaller/     Go 原生无边框卸载程序入口（支持 %TEMP% 副本重拉起与 /S /PURGE 静默卸载）
 internal/
-  desktop/         桌面端 Go 绑定方法（app.go：原始字节读写、MoveFileEx 原子保存、StatFiles、应用数据、链接与本地图片校验、置顶状态；window_windows.go / window_other.go：DWM 边框补偿半屏贴靠、SHOpenFolderAndSelectItems 资源管理器定位与提权启动安装；update.go：GitHub Releases 版本检查、代理回退与 SHA-256 校验更新；fonts.go / fonts_windows.go / fonts_other.go：系统字体枚举、按需开源字体下载缓存与本地字体导入）
+  desktop/         桌面端 Go 绑定方法（app.go：原始字节读写、MoveFileEx 原子保存、StatFiles、应用数据、链接与本地图片校验、置顶状态；blob_bridge.go：>256 KB 一次性令牌二进制流直传下载/上传桥接；window_windows.go / window_other.go：DWM 边框补偿半屏贴靠、SHOpenFolderAndSelectItems 资源管理器定位与提权启动安装；update.go：GitHub Releases 版本检查、代理回退与 SHA-256 校验更新；fonts.go / fonts_windows.go / fonts_other.go：系统字体枚举、按需开源字体下载缓存与本地字体导入）
   setup/           纯 Go 安装/卸载核心（磁盘探测、互斥体检测、waitpid_windows.go 进程退出等待与既有安装偏好探测、WebView2 引导、快捷方式、注册表与 COFF .syso 生成）
   setupui/         纯 Go Win32 + DWM + GDI+ 无边框绿格稿纸卡片界面与 COM 目录选择器
 frontend/
@@ -52,22 +53,23 @@ frontend/
   index.html       页面骨架
   src/
     main.js        入口，只创建各模块并接在一起
-    platform.js    页面与系统之间唯一的接口（已接入 Wails，保留浏览器回退）
+    platform.js    页面与系统之间唯一的接口（已接入 Wails 与二进制流直传，保留浏览器回退）
     core/          数据和规则，不涉及界面
       workspace.js   打开了哪些文档；修改文档的唯一入口，改动后发出事件
-      document.js    单个文档：打开、是否有改动、草稿
-      encoding.js    字节与文本互转（UTF-8 / UTF-16 / GBK / Big5 / Shift_JIS）
+      document.js    单个文档：打开（含分块 toText 文档树构建）、是否有改动、草稿
+      encoding.js    字节与文本互转（UTF-8 / UTF-16 / GBK / Big5 / Shift_JIS，零正则换行探测与 64 KB 预检）
+      annotations.js 非侵入式红笔标注路径规范化、校验、上下文锚定与大文件免全量拼接重锚
       languages.js   后缀与语言的对应关系及默认保存后缀
       highlight.js   代码配色，编辑和阅读共用
       themes.js      内置纸墨主题、自定义三色校验与对比度计算
       fonts.js       内置免费商用开源字体目录、双槽字体栈构造与偏好校验
       markdown-tasks.js GFM 任务清单安全回写（跳过 Frontmatter 与代码块）
       changelog.js   版本比较、内置更新日志与 Release Markdown 结构化解析
-    app/           操作流程：命令表、打开保存关闭与外部同步、草稿、偏好、自动更新（updater.js）、字体管理（fonts.js）
-    editor/        CodeMirror 封装、查找替换、代码块、Markdown 视口语法装饰（markdown-decorations.js）、智能输入辅助（smart-input.js）
-    views/         界面区域：标签页（拖拽与右键菜单）、状态栏、主菜单、调色盘、跳转到行弹窗（goto-line.js）、自定义字体弹窗（font-dialog.js）、关于弹窗（about.js）、更新内容弹窗（release-notes.js）、正文与阅读页、快捷键、窗口
+    app/           操作流程：命令表、打开保存关闭与外部同步、草稿（含大文件草稿保护）、红笔标注协调与持久化（annotations.js）、偏好、自动更新（updater.js）、字体管理（fonts.js）
+    editor/        CodeMirror 封装、查找替换、代码块、Markdown 视口语法装饰（markdown-decorations.js）、红笔标注装饰与偏移映射（red-pen.js）、智能输入辅助（smart-input.js）
+    views/         界面区域：标签页（拖拽与右键菜单）、状态栏、主菜单、调色盘、跳转到行弹窗（goto-line.js）、红笔批注与列表弹窗（annotations.js）、自定义字体弹窗（font-dialog.js）、关于弹窗（about.js）、更新内容弹窗（release-notes.js）、正文与阅读页、快捷键、窗口
     ui/            通用部件：菜单与二级浮层（menu.js）、自绘下拉框（select.js）、确认框、提示条、分段选择、复制按钮
-    styles/        样式，与 views 和 ui 对应（含 print.css 分页打印）；种子色在 tokens.css
+    styles/        样式，与 views 和 ui 对应（含 red-pen.css、annotations.css 与 print.css 分页打印）；种子色在 tokens.css
   test/            单元测试和架构测试
 ```
 
@@ -164,14 +166,15 @@ frontend/
 
 | 函数 | Go 侧实现 |
 | --- | --- |
-| `openFiles` / `readFileByPath` / `readFilesByPaths` / `statFiles` | 系统多选打开框、按路径读取原始字节（上限 100 MB）及窗口获焦批量 `StatFiles` 外部修改检测 |
+| `openFiles` / `readFileByPath` / `readFilesByPaths` / `statFiles` | 系统多选打开框、按路径读取原始字节（上限 100 MiB；超过 256 KB 时返回一次性 32 位十六进制 `BlobToken` 经 `GET /__foolscap_blob/<token>` 二进制直传）及窗口获焦批量 `StatFiles` 外部修改检测 |
 | `revealInExplorer` | 通过 Win32 COM `SHOpenFolderAndSelectItems` 在资源管理器中安全高亮定位当前本地文件（拦截 UNC/设备路径与目录） |
-| `saveFile` | `path` 为空或 `saveAs` 时弹出带当前后缀过滤器的保存框；同目录临时文件 + `MoveFileEx` 原子替换；保存前比对 `modTime`，冲突时询问用户；支持 `renameTo` / `destExists` / `overwriteDest` 零丢数原子重命名保存 |
+| `saveFile` | `path` 为空或 `saveAs` 时弹出带当前后缀过滤器的保存框；超过 256 KB 时经 `PrepareUploadBlob` + `POST /__foolscap_upload/<token>` 二进制直传免 Base64 膨胀；同目录临时文件 + `MoveFileEx` 原子替换；保存前比对 `modTime`，冲突时询问用户；支持 `renameTo` / `destExists` / `overwriteDest` 零丢数原子重命名保存 |
 | `load` / `store` | 原子读写 `%AppData%\Foolscap\<key>.json`，校验键名防止越界 |
 | `openLink` | 仅允许 `http`、`https` 和 `mailto`，调用 `BrowserOpenURL` |
 | `resolveLocalLink` | 解析 Markdown 中的本地相对路径与 `file://` 链接，拦截 UNC/设备路径、目录及可执行/二进制文件后返回规范路径供新标签页打开 |
 | `readLocalImage` | 按 `.md` 所在目录读取相对路径图片，校验后缀与文件头魔数，上限 20 MB |
-| `setAlwaysOnTop` / `rememberWindowSide` / `snapNearestHalf` | 切换窗口置顶状态；记录双击前窗口偏向并在三击时还原最大化、补偿 DWM 透明边框后贴靠左/右半屏 |
+| `setAlwaysOnTop` / `rememberWindowSide` / `snapNearestHalf` / `bringWindowToFront` | 切换窗口置顶状态；记录双击前窗口偏向并在三击时还原最大化、补偿 DWM 透明边框后贴靠左/右半屏；外部打开或新开窗口时通过 Win32 API 前台弹出激活 |
+| `getWindowSession` / `consumeOrphanDrafts` / `removeStore` / `spawnNewWindow` / `spawnWindowWithDraft` | 读取次窗口会话与一次性原子 handoff 草稿、回收异常退出孤儿草稿、移除草稿键，以及按坐标派生新窗口（支持单标签一窗一档与标签撕离无损传递未保存草稿） |
 | `getAppVersion` / `getPreviousVersion` / `checkForUpdate` / `downloadAndApplyUpdate` | 查询当前版本、安装程序记录的升级前版本与 GitHub Releases 最新版（代理失败直连回退）；校验下载地址白名单与 SHA-256、流式空闲断流超时（慢速稳定下载不受总时长截断）后提权静默安装并重拉起 |
 | `listSystemFonts` / `getFontsState` / `downloadManagedFont` / `loadCachedFont` / `importLocalFont` / `removeImportedFont` | 经 Win32 `EnumFontFamiliesExW` 枚举本机字体；按白名单流式下载（支持多镜像快速切源与空闲断流超时）并魔数校验 4 款 `SIL OFL 1.1` 开源字体至 `%AppData%\Foolscap\fonts\` 离线缓存；支持本地 `.ttf`/`.otf`/`.woff2` 导入与移除 |
 
@@ -200,6 +203,8 @@ frontend/
   - 安装包构建：已通过 `pwsh -File build/windows/build_installer.ps1` 生成 Go 原生无边框绿格稿纸安装程序 `build/bin/foolscap-amd64-installer.exe`（`13,600,256 B` / 约 `12.97 MiB`，无需 NSIS，默认优先非系统固定磁盘纯英文 `Foolscap` 目录，默认仅注册“打开方式”并提供可选勾选或 `/DEFAULT` 静默开关设为常见文本与 Markdown 默认程序及卸载备份恢复，含无边框卸载确认与运行检测页面、默认保留草稿并支持按需清理 `%AppData%\Foolscap`、非递归清理安装目录）。
   - 桌面交互、主题下拉与自动更新打磨：新增右上角窗口置顶按钮（`#pin`）、标题栏空白处双击最大化与三击就近贴靠左/右半屏（`internal/desktop/window_windows.go`）、GitHub Releases 应用内自动更新（`frontend/src/app/updater.js` + `internal/desktop/update.go` + 安装程序 `--wait-pid`/`--relaunch` 与 `PreviousVersion` 注册表追踪）、细粒度代码高亮与 Markdown 编辑区类 iA Writer 静态微渲染（`core/highlight.js` + `editor/markdown-decorations.js`）、全文件阅读模式（Markdown 排版 / 代码只读高亮 / 纯文本居中阅读，支持本地文件链接跳转 `ResolveLocalLink` + `views/content.js`）、按语言自动匹配保存后缀与安全重命名（`core/languages.js` + `app/files.js` + `SaveFile` 原子重命名）与 CRLF Frontmatter / 重名锚点 / 右键链接保护 / 语言搜索裁切等细节修复、精简左上角主菜单（置于“打开”按钮右侧，“字体 / 字号 / 外观 / 主题”收拢为向右展开的二级“显示”浮层面板与 `ui/select.js` 自绘下拉框，零原生 `<select>`）、国内免代理多镜像按需下载 `SIL OFL 1.1` 开源字体与“自定义字体…”中英双槽独立搭配弹窗（`unicode-range` 中英分离、`internal/desktop/fonts*.go` + `core/fonts.js` + `app/fonts.js` + `views/font-dialog.js`），以及“关于…”弹窗（`views/about.js`）与结构化“更新内容”弹窗（`core/changelog.js` + `views/release-notes.js`，跨版本升级后首次启动自动展示）。
   - 编辑效率、编码与 CI 扩展：新增 `Ctrl+Shift+T` 恢复已关闭标签页与“最近打开 ›”子菜单、`Ctrl+G` 跳转到行弹窗（点击状态栏行列亦可直达）、标签页拖拽排序与右键菜单（关闭其他/复制路径/资源管理器定位）、Markdown 阅读模式直接点击勾选任务回写源码（`core/markdown-tasks.js`）与 `Ctrl+P` 白底黑字多页打印（`styles/print.css`）、窗口获焦自动同步外部文件改动（`StatFiles`）、无损 `Big5` / `Shift_JIS` 编码支持、智能输入辅助与三层中文输入法防冲突 / `自动补全括号` 菜单开关（`editor/smart-input.js`），以及 `.github/workflows/ci.yml` Windows CI 自动测试与安装包构建流水线。
+  - 多窗口、标签撕离、前台激活与会话开关：外部打开文件通过 `AllowSetForegroundWindow` + Win32 `BringMainWindowToFront` 直接前台弹出激活并聚焦编辑区；多标签支持垂直拖出标题栏或右键“在新窗口中打开”经原子 handoff 无损单开新窗口；“显示 → 标签页”新增多标签 / 单标签切换（单标签隐藏标签栏直接完整显示文件名 `#doc-title`、一窗一档新开独立窗口，配合 `RunningInstanceMutex` 与进程快照确保安装/卸载及应用内更新准确识别所有运行窗口）；主菜单新增“恢复上次会话”开关（`restoreSession`，关闭后退出逐一提示保存或放弃未保存更改并清除会话草稿、下次启动全新空白，仅应用内自动更新一次性保留重启现场）。
+  - 100 MiB 大文件秒级引擎、即时分页阅读与非侵入式红笔标注：新增 Wails `AssetServer.Handler` 二进制流桥接（`internal/desktop/blob_bridge.go`，超过 256 KB 经一次性令牌 `GET /__foolscap_blob/` 与 `POST /__foolscap_upload/` 零 Base64 直传）、`core/encoding.js` 零正则换行探测与 64 KB 前置编码预检、`core/document.js` 分块 `toText` 文档树构建、`editor/editor.js` 超过 2 MB 关闭重型扩展、`editor/search.js` 低内存大文件查找（无大小写字形快路径、超 1 MB 防抖、匹配缓存与 15 ms 计数预算、超 2 MB 128 KB 分块查找及 `F3` 快速跳转）、`views/markdown.js` / `views/content.js` 超过 300 KB 大文件即时分页阅读（`120 KB` 按行对齐免全量 `.toString()`，含页码栏跳转）、`app/drafts.js` 1600 万字符脏草稿保护，以及 `ui/menu.js` 修复调整字号引起背景编辑区滚动误关“显示”二级浮层的问题；同步新增非侵入式红笔标注与批注（`core/annotations.js`、`app/annotations.js`、`editor/red-pen.js`、`views/annotations.js`、`styles/red-pen.css`、`styles/annotations.css`），支持 `Ctrl+Shift+M` 红笔划线、`Ctrl+Alt+M` 批注弹窗、状态栏 `红笔 N` 与主菜单“红笔标注列表…”按行号跳转、编辑与阅读双模式（含分页跨页）同步展示与右键菜单，标注独立存储于 `%AppData%\Foolscap\annotations.json` 不改动原文件。
   - GitHub Releases 发布：已按版本顺序在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布预编译 Windows x64 安装包（发布说明均附 SmartScreen 提示与安装包 SHA-256 校验值）：
     - [`v0.1.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.1.0)：`foolscap-0.1.0-amd64-installer.exe`（13,599,232 B / 约 12.97 MiB）。
     - [`v0.2.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.2.0)：`foolscap-0.2.0-amd64-installer.exe`（13,603,840 B / 约 12.97 MiB，新增 5 套内置纸墨主题与自定义三色调色盘）。
@@ -208,7 +213,8 @@ frontend/
     - [`v0.5.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.5.0)：`foolscap-0.5.0-amd64-installer.exe`（13,814,272 B / 约 13.17 MiB，新增中英双字体自由混搭与 `unicode-range` 隔离、140 余种语言保存后缀自动匹配与安全原子重命名、语言搜索框滚动裁切修复及中英文 README 与 2×2 图集重塑）。
     - [`v0.6.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.6.0)：`foolscap-0.6.0-amd64-installer.exe`（13,830,656 B / 约 13.19 MiB，新增智能输入辅助与三层中文输入法防冲突保护、标签页拖拽与右键菜单、`Ctrl+Shift+T` 恢复标签与最近打开、`Ctrl+G` 跳转到行、阅读模式直接勾选任务与 `Ctrl+P` 分页打印、窗口获焦外部修改同步、无损 `Big5` / `Shift_JIS` 编解码及 GitHub Actions Windows CI 流水线）。
     - [`v0.6.1`](https://github.com/git-yafaya/foolscap/releases/tag/v0.6.1)：`foolscap-0.6.1-amd64-installer.exe`（13,831,168 B / 约 13.19 MiB，开源许可证切换为 GNU GPL v3.0，修复 Windows 8.3 短路径临时目录快捷方式测试并接入 CI 状态徽章）。
-    - [`v0.6.2`](https://github.com/git-yafaya/foolscap/releases/tag/v0.6.2)（最新）：`foolscap-0.6.2-amd64-installer.exe`（13,838,848 B / 约 13.20 MiB，修复慢速网络下载总时长封顶改为 30 秒断流超时、应用内更新失败提示与自动重开恢复，以及 `/D=` 自动补齐 `\Foolscap` 与盘符/UNC 根目录保护，关闭 Issues `#6`–`#8`）。
+    - [`v0.6.2`](https://github.com/git-yafaya/foolscap/releases/tag/v0.6.2)：`foolscap-0.6.2-amd64-installer.exe`（13,838,848 B / 约 13.20 MiB，修复慢速网络下载总时长封顶改为 30 秒断流超时、应用内更新失败提示与自动重开恢复，以及 `/D=` 自动补齐 `\Foolscap` 与盘符/UNC 根目录保护，关闭 Issues `#6`–`#8`）。
+    - [`v0.7.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.7.0)（最新）：`foolscap-0.7.0-amd64-installer.exe`（13,888,000 B / 约 13.24 MiB，新增非侵入式红笔标注与批注、100 MiB 大文件 `64 KB` 二进制流秒开/低内存分块查找/瞬时分页阅读与零滞留内存释放、单标签/多标签切换与标签拖出新窗口、主菜单「恢复上次会话」开关、外部打开文件置顶弹出及菜单/卸载细节修复）。
 - **待人工验证**：
   - 交互 GUI 手测：标题栏鼠标拖动与 Aero Snap 贴边、100% / 150% / 200% 多屏 DPI 跨屏拖动、微软拼音输入法候选框位置、资源管理器直接拖放文件到窗口。
   - 实机运行 `build/bin/foolscap-amd64-installer.exe` 验证安装流程、右键“打开方式”菜单、可选设为默认程序（含系统默认应用设置跳转与卸载恢复）与卸载向导（运行中拦截提示、默认保留草稿与勾选清理 `%AppData%\Foolscap`）；未签名程序可能触发 SmartScreen 警告，发布说明与 README 已写明。
@@ -217,7 +223,7 @@ frontend/
 
 - 阅读模式下桌面端支持在标签页中打开本地相对路径与 `file://` 文本/Markdown 链接（自动拦截 UNC 网络共享、设备路径、目录及可执行/二进制文件），浏览器预览版仍不支持打开本地文件链接；网络图片会直接联网加载；桌面端相对路径本地图片仅支持常见图片格式且单张不超过 20 MB，浏览器预览版仍不加载相对路径本地图片。
 - 浏览器预览版的保存是下载文件，草稿受 `localStorage` 约 5 MB 上限限制，且 `Ctrl+N`、`Ctrl+T`、`Ctrl+W` 会被浏览器占用；桌面端已改为原子写盘与 `%AppData%\Foolscap` 持久化，不受此限。
-- 桌面端单文件上限 100 MB；超过 2 MB 的文件为保证编辑流畅会自动关闭语法高亮。
+- 桌面端单文件上限 100 MiB；超过 2 MB 的文件为保证编辑流畅会自动关闭语法高亮与重型装饰，超过 1600 万字符的已修改大文件不写入自动草稿缓存（关闭前仍会提醒保存）。
 - 没有 BOM 的 UTF-16 文件需要手动选择编码，保存后会补上 BOM。
 - 混用多种换行符的文件，保存时统一为占多数的一种，打开时会提示。
 - 未签名的 Windows 可执行文件与安装包可能触发 SmartScreen 警告。
