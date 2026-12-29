@@ -219,10 +219,12 @@ test('openAboutDialog 渲染完整品牌顶栏、信息行、外链按钮与自�
     assert.equal(dialog.querySelector('span.about-version').textContent, 'v0.3.0')
     assert.equal(dialog.querySelector('p.about-desc').textContent, '面向 Windows 的简洁文本编辑器')
 
-    // 信息行与数据目录代码块
+    // 信息行、作者署名、数据目录代码块与底栏版权
     const rows = dialog.querySelectorAll('div.about-info-row')
-    assert.equal(rows.length, 3)
+    assert.equal(rows.length, 4)
+    assert.equal(rows[0].textContent, '作者git-yafaya')
     assert.equal(dialog.querySelector('code').textContent, '%AppData%\\Foolscap')
+    assert.equal(dialog.querySelector('span.about-copyright').textContent, 'Copyright © 2026 git-yafaya')
 
     // 外部链接按钮
     const links = dialog.querySelectorAll('button.about-link')

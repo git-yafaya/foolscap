@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.5.0'
+export const CURRENT_VERSION = '0.6.0'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,70 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.6.0',
+    previousVersion: '0.5.0',
+    date: '2026-12-29',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.6.0`,
+    summary: [
+      '稿纸 0.6.0 围绕日常编辑效率与跨语言编码体验，带来智能输入辅助与中文输入法防冲突保护、标签页拖拽与最近打开、跳转到行、阅读勾选任务与白底分页打印、窗口获焦外部同步，以及无损 Big5 / Shift_JIS 编解码与自动化构建流水线。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、偏好与字体缓存自动保留',
+            body: '覆盖安装或应用内更新升级后，未保存草稿、主题配色、双字体搭配及本地字体缓存均原样保留；如使用输入法自带括号补全，可随时在主菜单切换“自动补全括号”开关。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'feature',
+        label: '新功能',
+        layout: 'cards',
+        items: [
+          {
+            title: '智能输入辅助与输入法防冲突',
+            body: '支持括号/反引号自动补全与选区包裹（含 `*` 二次加粗、`~` 二次删除线）、三反引号代码围栏闭合、选中文本粘贴网址转 `[文本](链接)`（支持两步撤销）与任务清单回车续写；内置三层中文输入法防重保护，并在主菜单提供“自动补全括号”开关。',
+          },
+          {
+            title: '标签页增强与最近打开',
+            body: '支持标签页横向拖拽排序、右键菜单（关闭 / 关闭其他 / 复制路径 / 在资源管理器中显示）、`Ctrl+Shift+T` 恢复刚关闭的标签页与主菜单“最近打开 ›”列表。',
+          },
+          {
+            title: '跳转到行、阅读勾选与分页打印',
+            body: '新增 `Ctrl+G`（或点击左下角行列号）跳转到指定行；阅读模式下可直接点击勾选任务清单回写源码，并支持 `Ctrl+P` 白底黑字分页打印或导出 PDF。',
+          },
+          {
+            title: '外部修改自动同步与无损 Big5 / Shift_JIS',
+            body: '窗口获焦时自动检测外部修改（未改标签静默刷新、未存草稿弹窗防覆盖）；新增零依赖 `Big5` 与 `Shift_JIS` 无损编解码与自动识别，字符存不下时中止保存保护原文件。',
+          },
+        ],
+      },
+      {
+        kind: 'fix',
+        label: '优化与维护',
+        layout: 'cards',
+        items: [
+          {
+            title: '自动化测试与构建流水线',
+            body: '新增 GitHub Actions Windows 自动测试与原生安装包构建流水线（`.github/workflows/ci.yml`），覆盖 Go / 前端测试、Wails 构建与 SHA-256 校验输出。',
+          },
+          {
+            title: '文档结构与作者版权署名同步',
+            body: '将开发计划整理至 `docs/PLAN.md`，全面同步中英文 `README`、`AGENTS.md` 与快捷键手势说明，并将作者与版权署名统一更新为 `git-yafaya`。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.5.0',
     previousVersion: '0.4.0',

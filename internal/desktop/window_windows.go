@@ -1,12 +1,14 @@
 //go:build windows
 
-// 本文件封装 Windows 窗口半屏贴靠（含 DWM 隐形边框补偿）、升级来源版本读取与提权启动安装程序。
+// 本文件封装 Windows 窗口半屏贴靠（含 DWM 隐形边框补偿）、资源管理器文件定位、升级来源版本读取与提权启动安装程序。
 package desktop
 
 import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"syscall"
@@ -34,6 +36,12 @@ const (
 	shellExecSuccessMin = 32
 	seErrAccessDenied   = 5
 
+	coInitApartmentThreaded = 0x2
+	coInitDisableOle1DDE    = 0x4
+	hresultSOk              = 0x00000000
+	hresultSFalse           = 0x00000001
+	rpcEChangedMode         = 0x80010106
+
 	sideLeft  = "left"
 	sideRight = "right"
 )
@@ -42,21 +50,27 @@ var (
 	modUser32  = windows.NewLazySystemDLL("user32.dll")
 	modDwmapi  = windows.NewLazySystemDLL("dwmapi.dll")
 	modShell32 = windows.NewLazySystemDLL("shell32.dll")
+	modOle32   = windows.NewLazySystemDLL("ole32.dll")
 
-	procEnumWindows              = modUser32.NewProc("EnumWindows")
-	procGetWindowThreadProcessId = modUser32.NewProc("GetWindowThreadProcessId")
-	procIsWindowVisible          = modUser32.NewProc("IsWindowVisible")
-	procGetClassNameW            = modUser32.NewProc("GetClassNameW")
-	procGetWindow                = modUser32.NewProc("GetWindow")
-	procGetWindowRect            = modUser32.NewProc("GetWindowRect")
-	procIsZoomed                 = modUser32.NewProc("IsZoomed")
-	procShowWindow               = modUser32.NewProc("ShowWindow")
-	procSetWindowPos             = modUser32.NewProc("SetWindowPos")
-	procMonitorFromWindow        = modUser32.NewProc("MonitorFromWindow")
-	procGetMonitorInfoW          = modUser32.NewProc("GetMonitorInfoW")
-	procGetCursorPos             = modUser32.NewProc("GetCursorPos")
-	procDwmGetWindowAttribute    = modDwmapi.NewProc("DwmGetWindowAttribute")
-	procShellExecuteW            = modShell32.NewProc("ShellExecuteW")
+	procEnumWindows                = modUser32.NewProc("EnumWindows")
+	procGetWindowThreadProcessId   = modUser32.NewProc("GetWindowThreadProcessId")
+	procIsWindowVisible            = modUser32.NewProc("IsWindowVisible")
+	procGetClassNameW              = modUser32.NewProc("GetClassNameW")
+	procGetWindow                  = modUser32.NewProc("GetWindow")
+	procGetWindowRect              = modUser32.NewProc("GetWindowRect")
+	procIsZoomed                   = modUser32.NewProc("IsZoomed")
+	procShowWindow                 = modUser32.NewProc("ShowWindow")
+	procSetWindowPos               = modUser32.NewProc("SetWindowPos")
+	procMonitorFromWindow          = modUser32.NewProc("MonitorFromWindow")
+	procGetMonitorInfoW            = modUser32.NewProc("GetMonitorInfoW")
+	procGetCursorPos               = modUser32.NewProc("GetCursorPos")
+	procDwmGetWindowAttribute      = modDwmapi.NewProc("DwmGetWindowAttribute")
+	procShellExecuteW              = modShell32.NewProc("ShellExecuteW")
+	procILCreateFromPathW          = modShell32.NewProc("ILCreateFromPathW")
+	procSHOpenFolderAndSelectItems = modShell32.NewProc("SHOpenFolderAndSelectItems")
+	procILFree                     = modShell32.NewProc("ILFree")
+	procCoInitializeEx             = modOle32.NewProc("CoInitializeEx")
+	procCoUninitialize             = modOle32.NewProc("CoUninitialize")
 )
 
 type winRect struct {
@@ -394,4 +408,65 @@ func readPreviousVersionFromKey(root registry.Key, keyPath string) string {
 		return ""
 	}
 	return strings.TrimSpace(val)
+}
+
+// revealFileInExplorerOS 在独立 STA COM 线程上调用 SHOpenFolderAndSelectItems 选中目标文件，无命令行拼接注入风险。
+func revealFileInExplorerOS(cleanPath string) error {
+	errCh := make(chan error, 1)
+	go func() {
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+		errCh <- revealFileInExplorerOnLockedThread(cleanPath)
+	}()
+	return <-errCh
+}
+
+func revealFileInExplorerOnLockedThread(cleanPath string) error {
+	hr, _, _ := procCoInitializeEx.Call(0, coInitApartmentThreaded|coInitDisableOle1DDE)
+	hr32 := uint32(hr)
+	if hr32 == hresultSOk || hr32 == hresultSFalse {
+		defer procCoUninitialize.Call()
+	} else if hr32 != rpcEChangedMode {
+		return openParentFolderFallback(cleanPath)
+	}
+
+	pathPtr, err := windows.UTF16PtrFromString(cleanPath)
+	if err != nil {
+		return errors.New("文件路径无效。")
+	}
+
+	pidl, _, _ := procILCreateFromPathW.Call(uintptr(unsafe.Pointer(pathPtr)))
+	if pidl != 0 {
+		defer procILFree.Call(pidl)
+		selHR, _, _ := procSHOpenFolderAndSelectItems.Call(pidl, 0, 0, 0)
+		if int32(selHR) >= 0 {
+			return nil
+		}
+	}
+	return openParentFolderFallback(cleanPath)
+}
+
+// openParentFolderFallback 在 SHOpenFolderAndSelectItems 不可用时安全打开文件所在目录（不拼接命令行参数）。
+func openParentFolderFallback(cleanPath string) error {
+	parentDir := filepath.Dir(cleanPath)
+	verbPtr, err := windows.UTF16PtrFromString("open")
+	if err != nil {
+		return errors.New("无法在资源管理器中显示该文件。")
+	}
+	dirPtr, err := windows.UTF16PtrFromString(parentDir)
+	if err != nil {
+		return errors.New("无法在资源管理器中显示该文件。")
+	}
+	ret, _, _ := procShellExecuteW.Call(
+		0,
+		uintptr(unsafe.Pointer(verbPtr)),
+		uintptr(unsafe.Pointer(dirPtr)),
+		0,
+		uintptr(unsafe.Pointer(dirPtr)),
+		swShowNormal,
+	)
+	if ret <= shellExecSuccessMin {
+		return errors.New("无法在资源管理器中显示该文件。")
+	}
+	return nil
 }

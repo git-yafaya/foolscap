@@ -11,7 +11,7 @@ import { createWorkspace } from '../src/core/workspace.js'
 import { MAX_HIGHLIGHT_LENGTH, shouldHighlight } from '../src/editor/editor.js'
 import * as platform from '../src/platform.js'
 import { bindShortcuts } from '../src/views/shortcuts.js'
-import { applyFontPreference, bindFileDrop, bindWindowControls, protectOnExit } from '../src/views/window.js'
+import { applyFontPreference, bindFileDrop, bindWindowControls, bindWindowFocus, protectOnExit } from '../src/views/window.js'
 
 function withWindow(mockWin, mockDoc, fn) {
   const prevWin = globalThis.window
@@ -50,7 +50,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   assert.equal(platform.canReadPaths(), false)
   assert.equal(platform.canControlWindow(), false)
   assert.equal(platform.canUpdate(), false)
-  assert.equal(await platform.getAppVersion(), '0.5.0')
+  assert.equal(await platform.getAppVersion(), '0.6.0')
   assert.equal(await platform.getPreviousVersion(), '')
   assert.equal(await platform.setAlwaysOnTop(true), false)
   assert.equal(await platform.snapNearestHalf(), null)
@@ -60,6 +60,9 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   assert.deepEqual(await platform.readFilesByPaths(['C:\\a.txt']), [])
   assert.equal(await platform.readLocalImage('C:\\a.md', './a.png'), null)
   assert.equal(await platform.resolveLocalLink('C:\\a.md', './b.md'), null)
+  assert.equal(platform.canRevealInExplorer(), false)
+  assert.equal(await platform.revealInExplorer('C:\\a.txt'), false)
+  assert.deepEqual(await platform.statFiles(['C:\\a.txt']), [])
   assert.deepEqual(await platform.listSystemFonts(), [])
   assert.deepEqual(await platform.getFontsState(), { downloadedIds: [], imported: [] })
   assert.equal(await platform.loadCachedFont('managed', 'jetbrains-mono'), null)
@@ -100,6 +103,8 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     OpenLink: async (url) => { openedLinks.push(`go:${url}`) },
     ReadLocalImage: async (_doc, src) => (src.endsWith('.png') ? 'data:image/png;base64,AAAA' : 'javascript:bad'),
     ResolveLocalLink: async (_doc, href) => `C:\\resolved\\${href}`,
+    RevealInExplorer: async (filePath) => { openedLinks.push(`reveal:${filePath}`) },
+    StatFiles: async (paths) => paths.map((p) => ({ path: p, exists: true, modTime: 888, size: 42 })),
     ConsumeStartupFiles: async () => [{ name: 'cli.md', path: 'C:\\cli.md', bytes: sampleB64, modTime: 321 }],
     ConfirmClose: async () => { closeConfirmed++ },
     SetAlwaysOnTop: async (pinned) => {
@@ -108,7 +113,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     },
     RememberWindowSide: async () => { rememberedSides++ },
     SnapNearestHalf: async () => 'right',
-    GetAppVersion: async () => 'v0.5.0',
+    GetAppVersion: async () => 'v0.6.0',
     GetPreviousVersion: async () => 'v0.2.0',
     ListSystemFonts: async () => ['Cascadia Mono', 'Microsoft YaHei UI'],
     GetFontsState: async () => ({ downloadedIds: ['jetbrains-mono'], imported: [{ id: 'imp-1', label: '楷体', family: 'KaiTi', format: 'truetype' }] }),
@@ -122,6 +127,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
 
   const mockWin = {
     open: (url) => openedLinks.push(`browser:${url}`),
+    print: () => { openedLinks.push('print') },
     runtime: {
       EventsOn: (name, cb) => events.set(name, cb),
       OnFileDrop: (cb, useDropTarget) => {
@@ -156,7 +162,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     await platform.rememberWindowSide()
     assert.equal(rememberedSides, 1)
     assert.equal(await platform.snapNearestHalf(), 'right')
-    assert.equal(await platform.getAppVersion(), '0.5.0')
+    assert.equal(await platform.getAppVersion(), '0.6.0')
     assert.equal(await platform.getPreviousVersion(), '0.2.0')
 
     assert.deepEqual(await platform.checkForUpdate(), sampleUpdate)
@@ -201,6 +207,12 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     assert.equal(await platform.readLocalImage('C:\\a.md', './ok.png'), 'data:image/png;base64,AAAA')
     assert.equal(await platform.readLocalImage('C:\\a.md', './bad.html'), null)
     assert.equal(await platform.resolveLocalLink('C:\\a.md', 'README_en.md'), 'C:\\resolved\\README_en.md')
+    assert.equal(platform.canRevealInExplorer(), true)
+    assert.equal(await platform.revealInExplorer('C:\\a.md'), true)
+    assert.deepEqual(await platform.statFiles(['C:\\a.md']), [{ path: 'C:\\a.md', exists: true, modTime: 888, size: 42 }])
+    platform.printPage()
+    assert.ok(openedLinks.includes('reveal:C:\\a.md'))
+    assert.ok(openedLinks.includes('print'))
     assert.deepEqual(await platform.listSystemFonts(), ['Cascadia Mono', 'Microsoft YaHei UI'])
     assert.deepEqual((await platform.getFontsState()).downloadedIds, ['jetbrains-mono'])
     assert.equal((await platform.downloadManagedFont('jetbrains-mono')).family, 'JetBrains Mono')
@@ -594,5 +606,16 @@ test('applyFontPreference 按中英双槽正确启用 unicode-range 隔离与本
     applyFontPreference(null)
     assert.equal(styleNode, null)
     assert.match(props.get('--font-text'), /Cascadia Mono/)
+  })
+})
+
+test('bindWindowFocus 在窗口重获焦点时触发外部同步回调', () => {
+  const focusListeners = []
+  let calls = 0
+  withWindow({ addEventListener: (type, fn) => { if (type === 'focus') focusListeners.push(fn) } }, null, () => {
+    bindWindowFocus(() => { calls++ })
+    assert.equal(focusListeners.length, 1)
+    focusListeners[0]()
+    assert.equal(calls, 1)
   })
 })

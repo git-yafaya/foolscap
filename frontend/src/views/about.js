@@ -9,6 +9,7 @@ const REPO_URL = 'https://github.com/git-yafaya/foolscap'
 const ISSUES_URL = 'https://github.com/git-yafaya/foolscap/issues'
 
 const INFO_ROWS = [
+  { label: '作者', value: 'git-yafaya' },
   { label: '运行平台', value: 'Windows 10 / 11（64 位）' },
   { label: '数据目录', value: '%AppData%\\Foolscap', code: true },
   { label: '开源许可', value: 'MIT License' },
@@ -214,7 +215,7 @@ export function openAboutDialog({
   const footer = el(
     'footer',
     { className: 'about-footer' },
-    el('span', { className: 'about-copyright', textContent: 'Copyright © Foolscap Contributors' }),
+    el('span', { className: 'about-copyright', textContent: 'Copyright © 2026 git-yafaya' }),
     closeButton,
   )
 

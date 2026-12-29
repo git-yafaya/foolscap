@@ -298,7 +298,7 @@ function withDom(opts, fn) {
   }
 }
 
-async function setupMainMenu(env, { onOpenAbout, fonts } = {}) {
+async function setupMainMenu(env, { onOpenAbout, onOpenRecent, onClearRecent, fonts } = {}) {
   const menuButton = env.doc.createElement('button')
   menuButton.id = 'menu'
   menuButton._rect = { left: 40, top: 9, right: 70, bottom: 39, width: 30, height: 30 }
@@ -311,8 +311,20 @@ async function setupMainMenu(env, { onOpenAbout, fonts } = {}) {
     onError: assert.fail,
   })
   const commands = createCommands({ workspace, files: {}, preferences, openSearch: () => {} })
-  createMainMenu({ commands, preferences, fonts, onOpenAbout })
+  createMainMenu({ commands, preferences, fonts, onOpenRecent, onClearRecent, onOpenAbout })
   return { menuButton, preferences }
+}
+
+/** 按按钮文案定位主菜单中的指定二级入口与其对应浮层面板。 */
+function findSubmenu(menu, label) {
+  const sub = menu.querySelectorAll('.menu-submenu').find((node) => {
+    const trigger = node.querySelector('.menu-submenu-trigger')
+    return trigger?.querySelector('span')?.textContent === label
+  })
+  return {
+    trigger: sub?.querySelector('.menu-submenu-trigger') ?? null,
+    panel: sub?.querySelector('.submenu-panel') ?? null,
+  }
 }
 
 test('主菜单收起“显示”二级面板与“关于…”入口：无原生 select，层层展开不关闭父菜单并实时切换主题', async () => {
@@ -337,8 +349,7 @@ test('主菜单收起“显示”二级面板与“关于…”入口：无原�
     assert.equal(itemLabels.includes('检查更新…'), false, '检查更新应已收归关于窗口')
     assert.equal(itemLabels.includes('自动检查更新'), false, '自动检查更新应已收归关于窗口')
 
-    const displayTrigger = menu.querySelector('.menu-submenu-trigger')
-    const displayPanel = menu.querySelector('.submenu-panel')
+    const { trigger: displayTrigger, panel: displayPanel } = findSubmenu(menu, '显示')
     assert.ok(displayTrigger && displayPanel)
     assert.equal(displayTrigger.getAttribute('aria-haspopup'), 'menu')
     assert.equal(displayTrigger.getAttribute('aria-expanded'), 'false')
@@ -404,10 +415,9 @@ test('在“显示”面板内点击“自定义…”关闭所有菜单并打�
 
     menuButton.click()
     const menu = env.doc.querySelector('.menu')
-    const displayTrigger = menu.querySelector('.menu-submenu-trigger')
+    const { trigger: displayTrigger, panel: displayPanel } = findSubmenu(menu, '显示')
     displayTrigger.click()
 
-    const displayPanel = menu.querySelector('.submenu-panel')
     const trigger = displayPanel.querySelectorAll('.select-trigger')[1]
     assert.equal(trigger.querySelector('.select-value').textContent, '自定义')
 
@@ -433,8 +443,7 @@ test('分层键盘无障碍：ArrowRight 进入显示面板，三级 Escape / Ar
     menuButton.click()
 
     const menu = env.doc.querySelector('.menu')
-    const displayTrigger = menu.querySelector('.menu-submenu-trigger')
-    const displayPanel = menu.querySelector('.submenu-panel')
+    const { trigger: displayTrigger, panel: displayPanel } = findSubmenu(menu, '显示')
     const selectTrigger = displayPanel.querySelectorAll('.select-trigger')[1]
     const popup = displayPanel.querySelectorAll('.select-popup')[1]
     const options = popup.querySelectorAll('.select-option')
@@ -519,8 +528,7 @@ test('视口边界自适应与关闭级联清理：状态栏右对齐、右侧�
     const { menuButton } = await setupMainMenu(env)
     menuButton.click()
     const menu = env.doc.querySelector('.menu')
-    const displayTrigger = menu.querySelector('.menu-submenu-trigger')
-    const displayPanel = menu.querySelector('.submenu-panel')
+    const { trigger: displayTrigger, panel: displayPanel } = findSubmenu(menu, '显示')
 
     // 若主菜单靠近右边缘（右侧空间不足），显示面板自动翻到左侧
     menu._rect = { left: 1020, top: 42, right: 1240, bottom: 400, width: 220, height: 358 }
@@ -584,10 +592,9 @@ test('显示面板内“字体”自绘下拉框：未下载字体显示“需�
     const { menuButton, preferences } = await setupMainMenu(env, { fonts: mockFonts })
     menuButton.click()
     const menu = env.doc.querySelector('.menu')
-    const displayTrigger = menu.querySelector('.menu-submenu-trigger')
+    const { trigger: displayTrigger, panel: displayPanel } = findSubmenu(menu, '显示')
     displayTrigger.click()
 
-    const displayPanel = menu.querySelector('.submenu-panel')
     const fontTrigger = displayPanel.querySelectorAll('.select-trigger')[0]
     const fontPopup = displayPanel.querySelectorAll('.select-popup')[0]
     assert.equal(fontTrigger.querySelector('.select-value').textContent, '默认字体')
@@ -612,8 +619,8 @@ test('显示面板内“字体”自绘下拉框：未下载字体显示“需�
       latin: { source: 'managed', id: 'jetbrains-mono', family: 'JetBrains Mono', label: 'JetBrains Mono' },
     })
     menuButton.click()
-    env.doc.querySelector('.menu-submenu-trigger').click()
-    const panel2 = env.doc.querySelector('.submenu-panel')
+    const { trigger: displayTrigger2, panel: panel2 } = findSubmenu(env.doc.querySelector('.menu'), '显示')
+    displayTrigger2.click()
     assert.equal(panel2.querySelectorAll('.select-trigger')[0].querySelector('.select-value').textContent, 'JetBrains Mono + 霞鹜文楷等宽')
 
     // 点击“自定义字体…”：关闭菜单并打开双槽自定义字体弹窗
@@ -624,5 +631,64 @@ test('显示面板内“字体”自绘下拉框：未下载字体显示“需�
     const fontDialog = env.doc.querySelector('dialog.font-dialog')
     assert.ok(fontDialog, '应打开自定义字体对话框')
     fontDialog.close('cancel')
+  })
+})
+
+test('主菜单“最近打开”二级面板、新增命令项及右键坐标上下文菜单边界自适应', async () => {
+  await withDom({ width: 1280, height: 800 }, async (env) => {
+    const openedRecent = []
+    let cleared = 0
+    const { menuButton, preferences } = await setupMainMenu(env, {
+      onOpenRecent: (p) => openedRecent.push(p),
+      onClearRecent: () => { cleared++ },
+    })
+
+    // 1. 空列表显示“暂无最近打开的文件”且清空按钮禁用
+    menuButton.click()
+    const menu = env.doc.querySelector('.menu')
+    const labels = menu.querySelectorAll('.menu-item').map((btn) => btn.querySelector('span')?.textContent)
+    assert.ok(labels.includes('最近打开'))
+    assert.ok(labels.includes('恢复关闭的标签页'))
+    assert.ok(labels.includes('打印…'))
+    assert.ok(labels.includes('跳转到行…'))
+    assert.ok(labels.includes('自动补全括号'))
+    const autoPairBtn = menu.querySelectorAll('.menu-item').find((btn) => btn.querySelector('span')?.textContent === '自动补全括号')
+    assert.equal(autoPairBtn.getAttribute('aria-checked'), 'true')
+
+    const { trigger: recentTrigger, panel: recentPanel } = findSubmenu(menu, '最近打开')
+    recentTrigger.click()
+    assert.equal(recentPanel.hidden, false)
+    assert.equal(recentPanel.querySelector('.menu-empty')?.textContent, '暂无最近打开的文件')
+    assert.equal(recentPanel.querySelectorAll('.menu-item').at(-1).disabled, true)
+    closeMenu()
+
+    // 2. 有最近记录时展示文件名与目录，点击条目关菜单并触发打开，清空按钮可用
+    preferences.set('recentFiles', ['D:\\docs\\notes.md', 'C:\\tmp\\app.lua'])
+    menuButton.click()
+    const { trigger: rt2, panel: rp2 } = findSubmenu(env.doc.querySelector('.menu'), '最近打开')
+    rt2.click()
+    const items = rp2.querySelectorAll('.menu-item')
+    assert.equal(items.length, 3, '2 条最近文件 + 1 个清空按钮')
+    assert.equal(items[0].querySelector('.recent-name')?.textContent, 'notes.md')
+    assert.equal(items[0].querySelector('.recent-dir')?.textContent, 'D:\\docs')
+    items[0].click()
+    assert.deepEqual(openedRecent, ['D:\\docs\\notes.md'])
+    assert.equal(env.doc.querySelector('.menu'), null)
+
+    menuButton.click()
+    const { trigger: rt3, panel: rp3 } = findSubmenu(env.doc.querySelector('.menu'), '最近打开')
+    rt3.click()
+    rp3.querySelectorAll('.menu-item').at(-1).click()
+    assert.equal(cleared, 1)
+
+    // 3. 右键坐标上下文菜单靠近右下角时自动向左上翻转并保持在视口内
+    const anchor = env.doc.createElement('div')
+    env.doc.body.append(anchor)
+    openMenu(anchor, [{ label: '关闭标签页', run: () => {} }], { point: { x: 1260, y: 780 } })
+    const ctxMenu = env.doc.querySelector('.menu')
+    assert.ok(ctxMenu)
+    assert.equal(ctxMenu.style.top, 'auto')
+    assert.ok(Number.parseInt(ctxMenu.style.left, 10) < 1200)
+    closeMenu()
   })
 })

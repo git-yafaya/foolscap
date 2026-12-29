@@ -83,9 +83,17 @@ export function resolveMarkdownImages(container, loadImage) {
   }
 }
 
-/** 把 Markdown 显示到容器里。代码块随后各自上色，失败时保留原文。 */
+/** 把 Markdown 显示到容器里。代码块随后各自上色，失败时保留原文；任务清单支持直接勾选。 */
 export function renderMarkdown(container, source, copy, { loadImage } = {}) {
   container.replaceChildren(DOMPurify.sanitize(toHtml(source), { ...SANITIZE, RETURN_DOM_FRAGMENT: true }))
+  // 为 GFM 任务清单启用交互并按 Marked 渲染顺序编号，供阅读模式点击回写原文。
+  const checkboxes = container.querySelectorAll('li input[type="checkbox"]')
+  for (let i = 0; i < checkboxes.length; i++) {
+    const checkbox = checkboxes[i]
+    checkbox.disabled = false
+    checkbox.dataset.taskIndex = String(i)
+    checkbox.setAttribute('aria-label', checkbox.checked ? '标记为未完成' : '标记为已完成')
+  }
   resolveMarkdownImages(container, loadImage)
   for (const code of container.querySelectorAll('pre > code[data-language]')) {
     addCopyButton(code, copy)

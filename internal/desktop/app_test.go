@@ -488,6 +488,106 @@ func TestReadFileMissingAndSizeLimitAndDirectorySkip(t *testing.T) {
 	}
 }
 
+func TestStatFilesAndRevealInExplorer(t *testing.T) {
+	dir := t.TempDir()
+	subDir := filepath.Join(dir, "folder")
+	if err := os.Mkdir(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	fileA := filepath.Join(dir, "a.md")
+	fileB := filepath.Join(dir, "中文 笔记.txt")
+	missingFile := filepath.Join(dir, "removed.md")
+	if err := os.WriteFile(fileA, []byte("# A\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(fileB, []byte("hello world"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewApp(nil)
+
+	t.Run("stat_files_empty_returns_non_nil_slice", func(t *testing.T) {
+		got, err := app.StatFiles(nil)
+		if err != nil || got == nil || len(got) != 0 {
+			t.Fatalf("expected empty non-nil slice, got (%+v, %v)", got, err)
+		}
+		encoded, err := json.Marshal(got)
+		if err != nil || string(encoded) != "[]" {
+			t.Fatalf("expected JSON [], got %q (err=%v)", encoded, err)
+		}
+	})
+
+	t.Run("stat_files_batch_checks_exists_modtime_size_and_skips_unsafe_or_dirs", func(t *testing.T) {
+		statA, err := os.Stat(fileA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		got, err := app.StatFiles([]string{
+			"",
+			"relative/a.md",
+			`\\evil-server\share\a.md`,
+			`\\.\PhysicalDrive0`,
+			subDir,
+			fileA,
+			missingFile,
+			fileB,
+		})
+		if err != nil {
+			t.Fatalf("StatFiles failed: %v", err)
+		}
+		if len(got) != 3 {
+			t.Fatalf("expected 3 stat entries (a.md, removed.md, 中文 笔记.txt), got %+v", got)
+		}
+		if got[0].Path != fileA || !got[0].Exists || got[0].ModTime != statA.ModTime().UnixMilli() || got[0].Size != 4 {
+			t.Fatalf("unexpected stat for fileA: %+v", got[0])
+		}
+		if got[1].Path != missingFile || got[1].Exists || got[1].ModTime != 0 || got[1].Size != 0 {
+			t.Fatalf("unexpected stat for missing file: %+v", got[1])
+		}
+		if got[2].Path != fileB || !got[2].Exists || got[2].Size != 11 {
+			t.Fatalf("unexpected stat for fileB: %+v", got[2])
+		}
+	})
+
+	t.Run("reveal_in_explorer_validates_local_file_and_blocks_unsafe_paths", func(t *testing.T) {
+		var revealed []string
+		app.revealInExplorerFn = func(cleanPath string) error {
+			revealed = append(revealed, cleanPath)
+			return nil
+		}
+
+		// 合法本机文件应规范化后交给系统定位回调
+		if err := app.RevealInExplorer(fileA); err != nil {
+			t.Fatalf("RevealInExplorer(valid) failed: %v", err)
+		}
+		if len(revealed) != 1 || revealed[0] != fileA {
+			t.Fatalf("unexpected revealed paths: %+v", revealed)
+		}
+
+		// 非法、不存在、文件夹、UNC、设备路径必须全部拒绝且不触发系统调用
+		badPaths := []string{
+			"",
+			"   ",
+			"relative/a.md",
+			`\\evil-server\share\a.md`,
+			`//evil-server/share/a.md`,
+			`\\.\PhysicalDrive0`,
+			`\\?\C:\Windows\win.ini`,
+			filepath.Join(dir, "CON"),
+			missingFile,
+			subDir,
+		}
+		for _, bad := range badPaths {
+			if err := app.RevealInExplorer(bad); err == nil {
+				t.Fatalf("expected RevealInExplorer(%q) to fail", bad)
+			}
+		}
+		if len(revealed) != 1 {
+			t.Fatalf("rejected paths must never invoke reveal handler, got %+v", revealed)
+		}
+	})
+}
+
 func TestLoadAndStoreAtomicPersistenceAndKeyValidation(t *testing.T) {
 	app := NewApp(nil)
 	app.dataDir = filepath.Join(t.TempDir(), "Foolscap")

@@ -33,6 +33,12 @@ input::selection { background: var(--selection); }
 .menu-item .menu-submenu-arrow svg { width: 14px; height: 14px; margin: 0; color: inherit; }
 .submenu-panel { position: fixed; inset: auto; z-index: 12; min-width: 264px; margin: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--ink); box-shadow: 0 8px 28px rgb(0 0 0 / 0.16); animation: fade var(--ease); }
 .submenu-panel .menu-row { padding: 0 4px 0 8px; }
+.submenu-panel.recent-panel { min-width: 240px; max-width: 340px; padding: 5px; }
+.submenu-panel.recent-panel .menu-item { padding-left: 10px; gap: 12px; }
+.submenu-panel.recent-panel .menu-item .recent-name { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.submenu-panel.recent-panel .menu-item .recent-dir { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--muted); font-size: 11px; text-align: right; text-overflow: ellipsis; white-space: nowrap; direction: rtl; unicode-bidi: plaintext; }
+.submenu-panel.recent-panel .menu-empty { padding: 10px 12px; }
+.submenu-panel.recent-panel hr { margin: 5px 6px; border: 0; border-top: 1px solid var(--line); }
 
 .segmented, .stepper { position: relative; display: flex; border-radius: var(--radius); background: var(--hover); }
 .segmented .indicator { top: 2px; bottom: 2px; border-radius: 4px; background: color-mix(in oklab, var(--raised), var(--ink) 14%); }

@@ -22,3 +22,8 @@ func launchInstallerElevated(_ string, _ string, _ string) (bool, error) {
 func readInstalledPreviousVersion() string {
 	return ""
 }
+
+// revealFileInExplorerOS 在非 Windows 平台上返回不支持提示。
+func revealFileInExplorerOS(_ string) error {
+	return errors.New("当前系统暂不支持在资源管理器中显示文件。")
+}

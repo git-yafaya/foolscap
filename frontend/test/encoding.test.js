@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { decode, detectAndDecode, detectLineEnding, encode, ENCODINGS } from '../src/core/encoding.js'
+import { decode, detectAndDecode, detectLineEnding, encode, ENCODINGS, labelOf } from '../src/core/encoding.js'
 
 const SAMPLE = '稿纸 Foolscap\n第二行，€ ①\n'
+const AUTO_DETECTED = ['utf-8', 'utf-8-bom', 'utf-16le', 'utf-16be', 'gbk']
 
 test('每种编码和换行符写出后都能识别并原样读回', () => {
-  for (const { id } of ENCODINGS) {
+  for (const id of AUTO_DETECTED) {
     for (const eol of ['\r\n', '\n', '\r']) {
       const bytes = encode(SAMPLE, id, eol)
       const opened = detectAndDecode(bytes)
@@ -17,12 +18,50 @@ test('每种编码和换行符写出后都能识别并原样读回', () => {
   }
 })
 
+test('ENCODINGS 列出 Big5 与 Shift_JIS 且标签正确', () => {
+  assert.equal(labelOf(ENCODINGS, 'big5'), 'Big5')
+  assert.equal(labelOf(ENCODINGS, 'shift_jis'), 'Shift_JIS')
+})
+
 test('GBK 字节与标准一致', () => {
   assert.deepEqual([...encode('中文', 'gbk', '\n')], [0xd6, 0xd0, 0xce, 0xc4])
 })
 
 test('GBK 存不下的字符会报错，不会写成问号', () => {
-  assert.throws(() => encode('好😀', 'gbk', '\n'), /😀/)
+  assert.throws(() => encode('好😀', 'gbk', '\n'), /GBK 无法表示「😀」/)
+})
+
+test('Big5 无损往返、字节规范且拒绝无法表示的字符', () => {
+  assert.deepEqual([...encode('中文', 'big5', '\n')], [0xa4, 0xa4, 0xa4, 0xe5])
+  const sample = '繁體中文稿紙測試\n第二行，€\n'
+  for (const eol of ['\r\n', '\n', '\r']) {
+    const bytes = encode(sample, 'big5', eol)
+    const opened = decode(bytes, 'big5')
+    assert.deepEqual([opened.encoding, opened.lossy], ['big5', false])
+    assert.deepEqual(detectLineEnding(opened.text), { eol, mixed: false })
+    assert.equal(opened.text, sample.replaceAll('\n', eol))
+    assert.deepEqual(encode(opened.text.replaceAll(eol, '\n'), 'big5', eol), bytes)
+  }
+  assert.throws(() => encode('繁體😀', 'big5', '\n'), /Big5 无法表示「😀」/)
+  assert.throws(() => encode('简体纸', 'big5', '\n'), /Big5 无法表示「简纸」/)
+})
+
+test('Shift_JIS 无损往返、支持半角片假名与 ¥/‾ 映射、自动识别并拒绝无法表示的字符', () => {
+  assert.deepEqual([...encode('日ｶ¥‾', 'shift_jis', '\n')], [0x93, 0xfa, 0xb6, 0x5c, 0x7e])
+  const sample = '日本語テスト・ｶﾀｶﾅ 123\n第二行\n'
+  for (const eol of ['\r\n', '\n', '\r']) {
+    const bytes = encode(sample, 'shift_jis', eol)
+    const opened = decode(bytes, 'shift_jis')
+    assert.deepEqual([opened.encoding, opened.lossy], ['shift_jis', false])
+    assert.deepEqual(detectLineEnding(opened.text), { eol, mixed: false })
+    assert.equal(opened.text, sample.replaceAll('\n', eol))
+    assert.deepEqual(encode(opened.text.replaceAll(eol, '\n'), 'shift_jis', eol), bytes)
+  }
+  // 单字节半角片假名紧跟空格在 UTF-8 / GBK / Big5 下均非法，应回退识别为 Shift_JIS。
+  const sjisOnly = encode('ｶ 123\n', 'shift_jis', '\n')
+  assert.deepEqual(detectAndDecode(sjisOnly), { text: 'ｶ 123\n', encoding: 'shift_jis', lossy: false })
+  assert.throws(() => encode('日本語😀', 'shift_jis', '\n'), /Shift_JIS 无法表示「😀」/)
+  assert.throws(() => encode('日本語€', 'shift_jis', '\n'), /Shift_JIS 无法表示「€」/)
 })
 
 test('二进制和缺少 BOM 的 UTF-16 标记为不可写回', () => {

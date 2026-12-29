@@ -13,6 +13,7 @@ import { findLanguage } from '../core/languages.js'
 import { fencedCode } from './fences.js'
 import { markdownDecorations } from './markdown-decorations.js'
 import { openSearch, searchPanel } from './search.js'
+import { smartInput, smartPairing } from './smart-input.js'
 
 const MAX_INDENT_SCAN_LINES = 200
 export const MAX_HIGHLIGHT_LENGTH = 2_000_000
@@ -55,6 +56,7 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
   const languageSlot = new Compartment()
   const wrapSlot = new Compartment()
   const gutterSlot = new Compartment()
+  const pairSlot = new Compartment()
   const sessions = new Map()
   let current = null
   let preferences = {}
@@ -63,6 +65,7 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
     languageSlot.of([]),
     wrapSlot.of([]),
     gutterSlot.of([]),
+    pairSlot.of([]),
     history(),
     drawSelection(),
     dropCursor(),
@@ -71,7 +74,7 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
     EditorState.phrases.of(phrases),
     indentOnInput(),
     bracketMatching(),
-    closeBrackets(),
+    smartInput(),
     highlightActiveLine(),
     highlightSelectionMatches(),
     syntaxHighlighting(highlightStyle),
@@ -84,7 +87,6 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
       { key: 'F3', run: findNext, shift: findPrevious, scope: 'editor search-panel', preventDefault: true },
       { key: 'Mod-d', run: selectNextOccurrence, preventDefault: true },
       { key: 'Escape', run: closeSearchPanel, scope: 'editor search-panel' },
-      ...closeBracketsKeymap,
       ...historyKeymap,
       ...defaultKeymap,
     ]),
@@ -100,6 +102,7 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
   const preferenceEffects = () => [
     wrapSlot.reconfigure(preferences.wrap ? EditorView.lineWrapping : []),
     gutterSlot.reconfigure(preferences.lineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
+    pairSlot.reconfigure(preferences.autoPair !== false ? [smartPairing(), closeBrackets(), keymap.of(closeBracketsKeymap)] : []),
   ]
 
   function reportCursor() {
@@ -162,6 +165,23 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
   return {
     focus: () => view.focus(),
     openSearch: (withReplace) => openSearch(view, withReplace),
+
+    /** 当前文档总行数。 */
+    lineCount: () => view.state.doc.lines || 1,
+
+    /** 跳转到指定行与列（自动夹取到合法范围），居中滚动并聚焦编辑区。 */
+    goToLine(lineNumber, column = 1) {
+      const { doc } = view.state
+      const targetLine = Math.min(doc.lines, Math.max(1, Math.trunc(Number(lineNumber) || 1)))
+      const line = doc.line(targetLine)
+      const targetColumn = Math.min(line.length + 1, Math.max(1, Math.trunc(Number(column) || 1)))
+      const pos = line.from + targetColumn - 1
+      view.dispatch({
+        selection: { anchor: pos },
+        effects: EditorView.scrollIntoView(pos, { y: 'center' }),
+      })
+      view.focus()
+    },
 
     /** 当前滚动到了全文的几成，取值 0 到 1。 */
     scrollProgress() {

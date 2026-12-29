@@ -11,28 +11,33 @@ export function closeMenu() {
  * 在按钮旁打开菜单，再点一次收起。
  * items 可以是 { label, hint, checked, disabled, run }、{ heading }、'separator' 或现成元素。
  */
-export function openMenu(anchor, items, { filter, maxHeight = MENU_MAX_HEIGHT } = {}) {
-  const reopening = openedMenu?.anchor === anchor
+export function openMenu(anchor, items, { filter, maxHeight = MENU_MAX_HEIGHT, point } = {}) {
+  const reopening = !point && openedMenu?.anchor === anchor
   closeMenu()
   if (reopening) return
 
   const previousFocus = document.activeElement
   const list = el('div', { className: 'menu-list' })
-  const menu = el('div', { className: 'menu', tabIndex: -1, role: 'menu', aria: { labelledby: anchor.id } })
+  const menu = el('div', {
+    className: 'menu',
+    tabIndex: -1,
+    role: 'menu',
+    ...(anchor?.id ? { aria: { labelledby: anchor.id } } : {}),
+  })
   const empty = el('p', { className: 'menu-empty', textContent: '没有匹配的语言', hidden: true })
 
   const close = () => {
     // 通知嵌套弹层（如自绘下拉框）同步收起并解绑全局监听。
     menu.dispatchEvent?.(new Event('menuclose'))
     menu.remove()
-    anchor.setAttribute('aria-expanded', 'false')
+    if (!point) anchor?.setAttribute?.('aria-expanded', 'false')
     document.removeEventListener('pointerdown', onPointerDown, true)
     window.removeEventListener('resize', close)
     openedMenu = null
-    previousFocus?.focus()
+    previousFocus?.focus?.()
   }
   const onPointerDown = ({ target }) => {
-    if (!menu.contains(target) && !anchor.contains(target)) close()
+    if (!menu.contains(target) && (point || !anchor?.contains?.(target))) close()
   }
 
   for (const item of items) {
@@ -82,8 +87,9 @@ export function openMenu(anchor, items, { filter, maxHeight = MENU_MAX_HEIGHT } 
   }
 
   document.body.append(menu)
-  placeMenu(menu, anchor, maxHeight)
-  anchor.setAttribute('aria-expanded', 'true')
+  if (point) placeMenuAtPoint(menu, point, maxHeight)
+  else placeMenu(menu, anchor, maxHeight)
+  if (!point) anchor?.setAttribute?.('aria-expanded', 'true')
   document.addEventListener('pointerdown', onPointerDown, true)
   window.addEventListener('resize', close)
   openedMenu = { anchor, close }
@@ -95,6 +101,30 @@ const MENU_MAX_HEIGHT = 440
 const SUBMENU_GAP = 6
 const SUBMENU_MARGIN = 6
 let nextSubmenuId = 0
+
+/** 在鼠标右键坐标处展开上下文菜单，并按视口边界自动翻转与裁切高度。 */
+function placeMenuAtPoint(menu, { x, y }, maxHeight = MENU_MAX_HEIGHT) {
+  const gap = 6
+  const vw = window.innerWidth || document.documentElement?.clientWidth || 0
+  const vh = window.innerHeight || document.documentElement?.clientHeight || 0
+  const width = menu.offsetWidth || 200
+  const height = menu.offsetHeight || 120
+  const left = Math.max(gap, Math.min(x + width + gap > vw ? x - width : x, vw - width - gap))
+  const fitsBelow = y + height + gap <= vh
+  const upward = !fitsBelow && y > vh - y
+  menu.style.left = `${left}px`
+  menu.style.right = 'auto'
+  if (upward) {
+    menu.style.bottom = `${Math.max(gap, vh - y)}px`
+    menu.style.top = 'auto'
+    menu.style.maxHeight = `${Math.min(maxHeight, Math.max(80, y - gap * 2))}px`
+  } else {
+    const top = Math.max(gap, Math.min(y, vh - gap))
+    menu.style.top = `${top}px`
+    menu.style.bottom = 'auto'
+    menu.style.maxHeight = `${Math.min(maxHeight, Math.max(80, vh - top - gap))}px`
+  }
+}
 
 /** 按按钮所在半区水平对齐展开（左半区左对齐、右半区右对齐）；下方放不下（状态栏）时改为向上。 */
 function placeMenu(menu, anchor, maxHeight = MENU_MAX_HEIGHT) {
@@ -142,8 +172,8 @@ function placeSubmenu(panel, trigger, hostMenu) {
   panel.dataset.side = placeRight ? 'right' : 'left'
 }
 
-/** 创建挂在菜单项旁的二级浮层面板（如“显示”），与主菜单共享关闭与键盘边界。 */
-export function submenu({ label, content, onOpen }) {
+/** 创建挂在菜单项旁的二级浮层面板（如“显示”“最近打开”），与主菜单共享关闭与键盘边界。 */
+export function submenu({ label, content, onOpen, panelClass = '' }) {
   const panelId = `submenu-panel-${++nextSubmenuId}`
   let isOpen = false
   let hostMenu = null
@@ -162,7 +192,11 @@ export function submenu({ label, content, onOpen }) {
     arrow,
   )
 
-  const panel = el('div', { id: panelId, className: 'submenu-panel', role: 'menu', hidden: true, aria: { label } }, ...content)
+  const panel = el(
+    'div',
+    { id: panelId, className: panelClass ? `submenu-panel ${panelClass}` : 'submenu-panel', role: 'menu', hidden: true, aria: { label } },
+    ...content,
+  )
   const supportsPopover = typeof panel.showPopover === 'function'
   if (supportsPopover) panel.setAttribute('popover', 'manual')
 

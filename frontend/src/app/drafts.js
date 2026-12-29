@@ -90,10 +90,10 @@ export function createDrafts({ workspace, platform, notify }) {
         docs.push(doc)
         if (i === drafts.active) activeDoc = doc
       }
-      docs.forEach(workspace.add)
+      docs.forEach((doc) => workspace.add(doc))
       if (docs.length) workspace.activate(activeDoc ?? docs[0])
       else workspace.addBlank()
-      for (const event of ['add', 'remove', 'activate', 'change']) workspace.on(event, schedule)
+      for (const event of ['add', 'remove', 'reorder', 'activate', 'change']) workspace.on(event, schedule)
     },
 
     /** 草稿存不下且有未保存内容，此时退出会丢失。 */

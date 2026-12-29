@@ -7,8 +7,10 @@ import { openMenu } from '../ui/menu.js'
 
 const PLAIN_TEXT = '纯文本'
 
-/** onReopen(doc, encoding) 用另一种编码重新读取文件。 */
-export function createStatusbar({ workspace, onReopen }) {
+/** onReopen(doc, encoding) 用另一种编码重新读取文件；onGoToLine() 弹出跳转到行对话框。 */
+export function createStatusbar({ workspace, onReopen, onGoToLine }) {
+  let currentLine = 1
+
   function setButton(id, label, value) {
     byId(id).textContent = value
     byId(id).setAttribute('aria-label', `${label}：${value}`)
@@ -24,6 +26,8 @@ export function createStatusbar({ workspace, onReopen }) {
 
   workspace.on('activate', render)
   workspace.on('change', render)
+
+  byId('position').onclick = () => onGoToLine?.()
 
   byId('language').onclick = ({ currentTarget }) => {
     const doc = workspace.active
@@ -61,8 +65,12 @@ export function createStatusbar({ workspace, onReopen }) {
   }
 
   return {
+    getCurrentLine: () => currentLine,
     showCursor({ line, column, selected, total }) {
-      byId('position').textContent = `第 ${line} 行，第 ${column} 列`
+      currentLine = line
+      const position = byId('position')
+      position.textContent = `第 ${line} 行，第 ${column} 列`
+      position.setAttribute('aria-label', `第 ${line} 行，第 ${column} 列，点击跳转到行`)
       byId('count').textContent = selected ? `已选 ${selected} 个字符` : `${total} 个字符`
     },
   }

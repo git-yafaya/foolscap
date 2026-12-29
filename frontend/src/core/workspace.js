@@ -5,21 +5,36 @@ const UNTITLED = '未命名'
 
 /**
  * 事件：
- *   add(doc)                            新打开一个文档
+ *   add(doc, { index })                 新打开或按位置恢复一个文档
  *   remove(doc)                         文档已关闭
+ *   reorder(doc, toIndex, fromIndex)    标签页顺序调整
  *   activate(doc, { previous, byUser })  切换了当前文档
  *   change(doc, changed)                文档有改动，changed 只含真正变化的字段
  */
 export function createWorkspace() {
-  const listeners = { add: [], remove: [], activate: [], change: [] }
+  const listeners = { add: [], remove: [], reorder: [], activate: [], change: [] }
   const docs = []
   let active = null
 
   const emit = (event, ...args) => listeners[event].forEach((listener) => listener(...args))
 
-  function add(doc) {
-    docs.push(doc)
-    emit('add', doc)
+  /** 添加文档；传入合法 index 时按该位置插入，用于按原位恢复关闭的标签页。 */
+  function add(doc, { index } = {}) {
+    const at = Number.isFinite(index) ? Math.max(0, Math.min(docs.length, Math.trunc(index))) : docs.length
+    docs.splice(at, 0, doc)
+    emit('add', doc, { index: at })
+  }
+
+  /** 将已打开文档移动到目标位置，供标签页拖拽重排使用。 */
+  function move(doc, toIndex) {
+    const from = docs.indexOf(doc)
+    if (from < 0 || docs.length < 2) return false
+    const to = Math.max(0, Math.min(docs.length - 1, Math.trunc(toIndex)))
+    if (from === to) return false
+    docs.splice(from, 1)
+    docs.splice(to, 0, doc)
+    emit('reorder', doc, to, from)
+    return true
   }
 
   /** byUser 表示用户亲手切换标签页，界面据此决定是否播放动画。 */
@@ -63,6 +78,7 @@ export function createWorkspace() {
     },
     on: (event, listener) => listeners[event].push(listener),
     add,
+    move,
     addBlank,
     activate,
     cycle: (step) => activate(docs.at((docs.indexOf(active) + step) % docs.length), { byUser: true }),

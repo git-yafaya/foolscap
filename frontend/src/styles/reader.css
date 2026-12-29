@@ -16,7 +16,9 @@
 #reader :is(ul, ol) { padding-left: 1.6em; }
 #reader li > :is(ul, ol) { margin: 0; }
 #reader li:has(> input), #reader li:has(> p > input) { list-style: none; }
-#reader input[type='checkbox'] { position: relative; width: 1em; height: 1em; margin: 0 0.6em 0 -1.6em; border: 1.5px solid var(--line-strong); border-radius: 3px; appearance: none; vertical-align: -0.12em; }
+#reader input[type='checkbox'] { position: relative; width: 1em; height: 1em; margin: 0 0.6em 0 -1.6em; border: 1.5px solid var(--line-strong); border-radius: 3px; appearance: none; vertical-align: -0.12em; cursor: pointer; }
+#reader input[type='checkbox']:hover { border-color: var(--accent); }
+#reader input[type='checkbox']:focus-visible { outline: 1.5px solid color-mix(in oklab, transparent, var(--ink) 50%); outline-offset: 2px; }
 #reader input:checked { border-color: var(--accent); background: var(--accent); }
 #reader input:checked::after { position: absolute; top: 8%; left: 30%; width: 28%; height: 55%; border: solid var(--paper); border-width: 0 1.5px 1.5px 0; rotate: 45deg; content: ''; }
 #reader a { color: var(--accent); text-underline-offset: 3px; }

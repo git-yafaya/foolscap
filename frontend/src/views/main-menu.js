@@ -11,15 +11,22 @@ import { openPaletteDialog } from './palette.js'
 import { shortcutText } from './shortcuts.js'
 import { applyFontPreference } from './window.js'
 
-const LAYOUT = [
-  ['new', 'open', 'save', 'saveAs'],
-  ['find', 'replace'],
-]
-
-const VIEW_COMMANDS = ['reading', 'wrap', 'lineNumbers']
+const FIND_COMMANDS = ['find', 'replace', 'goToLine']
+const VIEW_COMMANDS = ['reading', 'wrap', 'lineNumbers', 'autoPair']
 const THEMES = [{ id: 'system', label: '跟随系统' }, { id: 'light', label: '浅色' }, { id: 'dark', label: '深色' }]
 
 const row = (label, control) => el('div', { className: 'menu-row' }, el('span', { textContent: label }), control)
+
+/** 将完整文件路径拆分为文件名与简短父目录，用于“最近打开”二级面板展示。 */
+function splitFilePath(filePath) {
+  const normalized = String(filePath ?? '').trim()
+  const sepIndex = Math.max(normalized.lastIndexOf('\\'), normalized.lastIndexOf('/'))
+  if (sepIndex < 0) return { name: normalized, dir: '' }
+  return {
+    name: normalized.slice(sepIndex + 1) || normalized,
+    dir: normalized.slice(0, sepIndex),
+  }
+}
 
 /** 创建随当前深浅外观切换的预设色点。 */
 function presetSwatch(palette) {
@@ -50,9 +57,10 @@ function fontSelectValue(pref) {
   return 'custom'
 }
 
-export function createMainMenu({ commands, preferences, fonts, onOpenAbout }) {
+export function createMainMenu({ commands, preferences, fonts, onOpenRecent, onClearRecent, onOpenAbout }) {
   const itemOf = (id) => {
     const command = commands[id]
+    if (!command) return null
     return {
       label: command.label,
       hint: shortcutText(command),
@@ -60,6 +68,50 @@ export function createMainMenu({ commands, preferences, fonts, onOpenAbout }) {
       disabled: command.disabled?.(),
       run: command.run,
     }
+  }
+
+  /** 构建“最近打开”二级浮层，列出最多 10 条本地文件记录并支持一键清空。 */
+  function recentSubmenu() {
+    const recent = preferences.get('recentFiles') ?? []
+    const content = []
+    if (!recent.length) {
+      content.push(el('p', { className: 'menu-empty', textContent: '暂无最近打开的文件' }))
+    } else {
+      for (const filePath of recent) {
+        const { name, dir } = splitFilePath(filePath)
+        const item = el(
+          'button',
+          {
+            type: 'button',
+            className: 'menu-item',
+            role: 'menuitem',
+            title: filePath,
+            onclick: () => {
+              closeMenu()
+              onOpenRecent?.(filePath)
+            },
+          },
+          el('span', { className: 'recent-name', textContent: name }),
+          ...(dir ? [el('span', { className: 'recent-dir', textContent: dir })] : []),
+        )
+        content.push(item)
+      }
+    }
+    content.push(
+      el('hr'),
+      el('button', {
+        type: 'button',
+        className: 'menu-item',
+        role: 'menuitem',
+        textContent: '清空最近打开记录',
+        disabled: !recent.length,
+        onclick: () => {
+          closeMenu()
+          onClearRecent?.()
+        },
+      }),
+    )
+    return submenu({ label: '最近打开', content, panelClass: 'recent-panel' })
   }
 
   function fontStepper() {
@@ -194,12 +246,26 @@ export function createMainMenu({ commands, preferences, fonts, onOpenAbout }) {
   }
 
   byId('menu').onclick = ({ currentTarget }) => {
+    const fileGroup = [
+      itemOf('new'),
+      itemOf('open'),
+      recentSubmenu(),
+      itemOf('reopenClosed'),
+      itemOf('save'),
+      itemOf('saveAs'),
+      itemOf('print'),
+    ].filter(Boolean)
+    const findGroup = FIND_COMMANDS.map(itemOf).filter(Boolean)
+    const viewGroup = VIEW_COMMANDS.map(itemOf).filter(Boolean)
     const items = [
-      ...LAYOUT.flatMap((group) => [...group.map(itemOf), 'separator']),
-      ...VIEW_COMMANDS.map(itemOf),
+      ...fileGroup,
+      'separator',
+      ...findGroup,
+      'separator',
+      ...viewGroup,
       displaySubmenu(),
     ]
     if (onOpenAbout) items.push('separator', { label: '关于…', run: onOpenAbout })
-    openMenu(currentTarget, items)
+    openMenu(currentTarget, items, { maxHeight: 580 })
   }
 }

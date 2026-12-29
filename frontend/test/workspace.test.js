@@ -38,3 +38,26 @@ test('只在真正变化时发事件', () => {
   workspace.update(workspace.active, { eol: '\n' })
   assert.deepEqual(events, [{ eol: '\n' }])
 })
+
+test('支持按索引插入文档与拖拽重排 move 并发出 reorder 事件', () => {
+  const workspace = createWorkspace()
+  for (let i = 0; i < 3; i++) workspace.addBlank()
+  const [first, second, third] = workspace.docs
+  const reorders = []
+  workspace.on('reorder', (doc, to, from) => reorders.push({ name: doc.name, to, from }))
+
+  assert.equal(workspace.move(first, 2), true)
+  assert.deepEqual(namesOf(workspace), ['未命名 2', '未命名 3', '未命名'])
+  assert.deepEqual(reorders, [{ name: '未命名', to: 2, from: 0 }])
+
+  // 越界索引会被钳制，原地移动不触发事件
+  assert.equal(workspace.move(first, 99), false)
+  assert.equal(workspace.move(third, -5), true)
+  assert.deepEqual(namesOf(workspace), ['未命名 3', '未命名 2', '未命名'])
+
+  // 删除后按原索引重新插入
+  workspace.remove(second)
+  assert.deepEqual(namesOf(workspace), ['未命名 3', '未命名'])
+  workspace.add(second, { index: 1 })
+  assert.deepEqual(namesOf(workspace), ['未命名 3', '未命名 2', '未命名'])
+})

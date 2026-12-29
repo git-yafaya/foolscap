@@ -6,7 +6,9 @@ package desktop
 import (
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
+	"unsafe"
 
 	"foolscap/internal/setup"
 	"golang.org/x/sys/windows"
@@ -135,4 +137,20 @@ func TestReadPreviousVersionFromRegistry(t *testing.T) {
 	if got := cleanVersionTag(readPreviousVersionFromKey(registry.CURRENT_USER, testKey)); got != "0.2.0" {
 		t.Fatalf("cleaned PreviousVersion = %q, want 0.2.0", got)
 	}
+}
+
+func TestILCreateFromPathWRoundTrip(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "示例 文档.md")
+	if err := os.WriteFile(file, []byte("# hi\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pathPtr, err := windows.UTF16PtrFromString(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pidl, _, _ := procILCreateFromPathW.Call(uintptr(unsafe.Pointer(pathPtr)))
+	if pidl == 0 {
+		t.Fatalf("ILCreateFromPathW returned nil PIDL for existing file %q", file)
+	}
+	procILFree.Call(pidl)
 }

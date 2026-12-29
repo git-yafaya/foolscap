@@ -1,0 +1,106 @@
+/* 打印与导出 PDF 样式：隐藏窗口外壳与浮层，解除单屏滚动裁切，并在浅纸深墨下完整分页输出。 */
+
+@media print {
+  @page { margin: 16mm; }
+
+  /* 无论当前是深色主题还是自定义配色，打印一律切回白纸黑墨并由三色种子自动重算全部语义色。 */
+  :root,
+  :root[data-palette],
+  :root[data-theme] {
+    color-scheme: light !important;
+    --paper: #ffffff !important;
+    --ink: #111111 !important;
+    --accent: #225c45 !important;
+  }
+
+  [hidden],
+  #editor[inert] {
+    display: none !important;
+  }
+
+  .titlebar,
+  .statusbar,
+  .cm-panels,
+  .copy-button,
+  .menu,
+  .submenu-panel,
+  .select-popup,
+  dialog,
+  .toast,
+  .cm-cursorLayer,
+  .cm-selectionLayer {
+    display: none !important;
+  }
+
+  html,
+  body,
+  main,
+  #editor,
+  #reader,
+  .cm-editor,
+  .cm-scroller {
+    position: static !important;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  html,
+  body,
+  main,
+  #editor:not([hidden]):not([inert]),
+  #reader:not([hidden]),
+  .cm-editor,
+  .cm-scroller {
+    display: block !important;
+  }
+
+  body {
+    background: #ffffff !important;
+    color: #111111 !important;
+    -webkit-print-color-adjust: exact;
+    print-color-adjust: exact;
+  }
+
+  /* 编辑模式打印：取消底部留白与当前行底色，强制长行折行以免超出纸面右边界。 */
+  .cm-editor .cm-content { padding: 0 !important; white-space: pre-wrap !important; }
+  .cm-editor .cm-line { padding-right: 0 !important; padding-left: 0 !important; }
+  .cm-editor .cm-activeLine { background: transparent !important; }
+  .cm-editor .cm-gutters { background: #ffffff !important; }
+
+  /* 阅读模式打印：交由 @page 控制页边距，长代码块折行，表格恢复完整分页布局。 */
+  #reader,
+  #reader[data-mode='code'] {
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #111111 !important;
+  }
+  #reader pre,
+  #reader code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  #reader table {
+    display: table;
+    width: 100%;
+    overflow: visible;
+  }
+  #reader thead { display: table-header-group; }
+
+  /* 避免代码块、引用、图片与表格行被硬生生从中间分页截断，避免标题孤悬页尾。 */
+  pre,
+  blockquote,
+  img,
+  tr {
+    break-inside: avoid;
+  }
+  h1,
+  h2,
+  h3,
+  h4,
+  h5,
+  h6 {
+    break-after: avoid;
+  }
+}

@@ -122,6 +122,29 @@ export async function copyText(text) {
   }
 }
 
+/** 打印当前文档内容。 */
+export function printPage() {
+  if (typeof window !== 'undefined') window.print?.()
+}
+
+/** 当前是否支持在系统资源管理器中定位文件。 */
+export const canRevealInExplorer = () => Boolean(goApp()?.RevealInExplorer)
+
+/** 在 Windows 资源管理器中打开文件所在目录并选中该文件。 */
+export async function revealInExplorer(filePath) {
+  const app = goApp()
+  if (!app?.RevealInExplorer || !filePath) return false
+  await app.RevealInExplorer(filePath)
+  return true
+}
+
+/** 批量查询磁盘文件是否存在及最新修改时间；浏览器预览返回空数组。 */
+export async function statFiles(paths) {
+  const app = goApp()
+  if (!app?.StatFiles || !paths?.length) return []
+  return (await app.StatFiles(paths)) ?? []
+}
+
 /** 用系统默认浏览器或邮件程序打开链接，只放行网页与邮件协议。 */
 export async function openLink(url) {
   if (!/^(https?:|mailto:)/i.test(url)) throw new Error('出于安全考虑，只支持打开网页和邮件链接。')
@@ -232,7 +255,7 @@ export async function snapNearestHalf() {
   return (await goApp()?.SnapNearestHalf?.()) ?? null
 }
 
-const FALLBACK_APP_VERSION = '0.5.0'
+const FALLBACK_APP_VERSION = '0.6.0'
 
 /** 获取桌面端内嵌的当前版本号；浏览器预览回退到内置版本。 */
 export async function getAppVersion() {

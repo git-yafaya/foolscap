@@ -14,12 +14,13 @@ import { byId } from './ui/dom.js'
 import { guard, reportError, toast } from './ui/toast.js'
 import { openAboutDialog } from './views/about.js'
 import { createContent } from './views/content.js'
+import { openGoToLineDialog } from './views/goto-line.js'
 import { createMainMenu } from './views/main-menu.js'
 import { openReleaseNotesDialog } from './views/release-notes.js'
 import { bindShortcuts, shortcutText } from './views/shortcuts.js'
 import { createStatusbar } from './views/statusbar.js'
 import { createTabs } from './views/tabs.js'
-import { applyAppearance, bindFileDrop, bindWindowControls, protectOnExit, renderIcons } from './views/window.js'
+import { applyAppearance, bindFileDrop, bindWindowControls, bindWindowFocus, protectOnExit, renderIcons } from './views/window.js'
 
 const copy = guard(async (text) => {
   await platform.copyText(text)
@@ -30,7 +31,7 @@ const copy = guard(async (text) => {
 const workspace = createWorkspace()
 const preferences = await loadPreferences({ platform, onError: reportError })
 const currentVersion = await platform.getAppVersion().catch(() => CURRENT_VERSION)
-const files = createFiles({ workspace, platform, confirm: confirmDialog, notify: toast })
+const files = createFiles({ workspace, platform, preferences, confirm: confirmDialog, notify: toast })
 const drafts = createDrafts({ workspace, platform, notify: toast })
 const fonts = createFonts({ platform, preferences, confirm: confirmDialog, notify: toast })
 await guard(fonts.init)()
@@ -63,15 +64,36 @@ const updater = createUpdater({ platform, preferences, drafts, confirm: confirmD
 
 // 界面
 const closeDocument = guard(files.close)
-createTabs({ workspace, onClose: closeDocument })
-const statusbar = createStatusbar({ workspace, onReopen: guard(files.reopen) })
+createTabs({
+  workspace,
+  onClose: closeDocument,
+  onCopyPath: guard(async (filePath) => {
+    await platform.copyText(filePath)
+    toast('已复制文件路径。')
+  }),
+  onRevealInExplorer: guard(platform.revealInExplorer),
+  canRevealInExplorer: platform.canRevealInExplorer,
+})
+let commands
+const statusbar = createStatusbar({
+  workspace,
+  onReopen: guard(files.reopen),
+  onGoToLine: () => commands?.goToLine.run(),
+})
 const editor = createEditor(byId('editor'), { workspace, copy, onCursor: statusbar.showCursor, onError: reportError })
 const windowActions = bindWindowControls(platform.windowControls, { onError: reportError })
-const commands = createCommands({
+commands = createCommands({
   workspace,
   files,
   preferences,
   openSearch: editor.openSearch,
+  openGoToLine: () =>
+    openGoToLineDialog({
+      currentLine: statusbar.getCurrentLine(),
+      totalLines: editor.lineCount(),
+      onJump: (line, column) => editor.goToLine(line, column),
+    }),
+  printPage: platform.printPage,
   alwaysOnTop: windowActions,
 })
 for (const command of Object.values(commands)) command.run = guard(command.run)
@@ -89,6 +111,8 @@ createMainMenu({
   commands,
   preferences,
   fonts,
+  onOpenRecent: guard(files.openRecent),
+  onClearRecent: files.clearRecent,
   onOpenAbout: guard(() =>
     openAboutDialog({
       version: currentVersion,
@@ -112,6 +136,7 @@ bindFileDrop({
   onDropFiles: guard(files.openDropped),
   onDropPaths: guard(files.openPaths),
 })
+bindWindowFocus(guard(files.syncExternalChanges))
 protectOnExit({ drafts, platform, confirm: confirmDialog })
 preferences.subscribe(applyAppearance)
 preferences.subscribe(editor.setPreferences)

@@ -6,6 +6,8 @@ export const ENCODINGS = [
   { id: 'utf-16le', label: 'UTF-16 LE' },
   { id: 'utf-16be', label: 'UTF-16 BE' },
   { id: 'gbk', label: 'GBK' },
+  { id: 'big5', label: 'Big5' },
+  { id: 'shift_jis', label: 'Shift_JIS' },
 ]
 
 export const LINE_ENDINGS = [
@@ -25,6 +27,8 @@ const BOMS = {
 
 const startsWith = (bytes, prefix) => prefix.every((byte, i) => bytes[i] === byte)
 
+const isSingleCodePoint = (text) => text.length === 1 || (text.length === 2 && text.codePointAt(0) > 0xffff)
+
 /** 用指定编码解码。lossy 表示内容无法无损还原，不能写回原文件。 */
 export function decode(bytes, encoding) {
   const label = encoding === 'utf-8-bom' ? 'utf-8' : encoding
@@ -37,14 +41,17 @@ export function decode(bytes, encoding) {
   }
 }
 
-/** 识别编码并解码：先看 BOM，再依次尝试 UTF-8 和 GBK。 */
+/** 识别编码并解码：先看 BOM，再依次尝试 UTF-8、GBK、Big5 与 Shift_JIS。 */
 export function detectAndDecode(bytes) {
   const marked = Object.keys(BOMS).find((id) => startsWith(bytes, BOMS[id]))
   if (marked) return decode(bytes, marked)
   const utf8 = decode(bytes, 'utf-8')
   if (!utf8.lossy || utf8.text.includes('\0')) return utf8
-  const gbk = decode(bytes, 'gbk')
-  return gbk.lossy ? utf8 : gbk
+  for (const encoding of ['gbk', 'big5', 'shift_jis']) {
+    const candidate = decode(bytes, encoding)
+    if (!candidate.lossy) return candidate
+  }
+  return utf8
 }
 
 /** 找出占多数的换行符；没有换行时用 Windows 默认的 CRLF。 */
@@ -56,24 +63,66 @@ export function detectLineEnding(text) {
   return { eol: used[0] ?? '\r\n', mixed: used.length > 1 }
 }
 
-let gbkTable
-
-/** 浏览器只能解码 GBK，这里用解码器反推出编码表。 */
-function getGbkTable() {
-  if (gbkTable) return gbkTable
-  gbkTable = new Map()
-  const decoder = new TextDecoder('gbk')
-  for (let lead = 0x81; lead <= 0xfe; lead++) {
-    for (let trail = 0x40; trail <= 0xfe; trail++) {
-      const char = decoder.decode(Uint8Array.of(lead, trail))
-      if (char.length === 1 && char !== '\ufffd' && !gbkTable.has(char)) gbkTable.set(char, [lead, trail])
-    }
-  }
-  return gbkTable
+const LEGACY_SPECS = {
+  gbk: {
+    singleRanges: [],
+    leadRanges: [[0x81, 0xfe]],
+    trailRanges: [[0x40, 0xfe]],
+    extras: [],
+  },
+  big5: {
+    singleRanges: [],
+    // 优先扫描标准 Big5 主区（0xa1..0xfe），再补 HKSCS 扩展区（0x81..0xa0），确保常用繁体字落到规范字节对。
+    leadRanges: [[0xa1, 0xfe], [0x81, 0xa0]],
+    trailRanges: [[0x40, 0x7e], [0xa1, 0xfe]],
+    extras: [],
+  },
+  shift_jis: {
+    // 0xa1..0xdf 为单字节半角片假名；¥ 与 ‾ 按 WHATWG Shift_JIS 规范映射到 0x5c / 0x7e。
+    singleRanges: [[0xa1, 0xdf]],
+    leadRanges: [[0x81, 0x9f], [0xe0, 0xfc]],
+    trailRanges: [[0x40, 0x7e], [0x80, 0xfc]],
+    extras: [
+      ['\u00a5', [0x5c]],
+      ['\u203e', [0x7e]],
+    ],
+  },
 }
 
-function encodeGbk(text) {
-  const table = getGbkTable()
+const legacyTables = new Map()
+
+/** 浏览器只内置旧版东亚编码的解码器，这里按需反推出编码表并缓存。 */
+function getLegacyTable(encoding) {
+  let table = legacyTables.get(encoding)
+  if (table) return table
+  const { singleRanges, leadRanges, trailRanges, extras } = LEGACY_SPECS[encoding]
+  table = new Map(extras)
+  const decoder = new TextDecoder(encoding)
+
+  for (const [start, end] of singleRanges) {
+    for (let byte = start; byte <= end; byte++) {
+      const char = decoder.decode(Uint8Array.of(byte))
+      if (isSingleCodePoint(char) && char !== '\ufffd' && !table.has(char)) table.set(char, [byte])
+    }
+  }
+  for (const [leadStart, leadEnd] of leadRanges) {
+    for (let lead = leadStart; lead <= leadEnd; lead++) {
+      for (const [trailStart, trailEnd] of trailRanges) {
+        for (let trail = trailStart; trail <= trailEnd; trail++) {
+          const char = decoder.decode(Uint8Array.of(lead, trail))
+          if (isSingleCodePoint(char) && char !== '\ufffd' && !table.has(char)) table.set(char, [lead, trail])
+        }
+      }
+    }
+  }
+
+  legacyTables.set(encoding, table)
+  return table
+}
+
+/** 按反推码表编码单/双字节旧编码，遇到无法表示的字符立即中止并报错。 */
+function encodeLegacy(text, encoding) {
+  const table = getLegacyTable(encoding)
   const bytes = new Uint8Array(text.length * 2)
   const missing = new Set()
   let length = 0
@@ -83,16 +132,15 @@ function encodeGbk(text) {
       bytes[length++] = code
       continue
     }
-    const pair = table.get(char)
-    if (!pair) {
+    const mapped = table.get(char)
+    if (!mapped) {
       missing.add(char)
       continue
     }
-    bytes[length++] = pair[0]
-    bytes[length++] = pair[1]
+    for (const byte of mapped) bytes[length++] = byte
   }
   if (missing.size) {
-    throw new Error(`GBK 无法表示「${[...missing].slice(0, 5).join('')}」，请改用 UTF-8 保存。`)
+    throw new Error(`${labelOf(ENCODINGS, encoding)} 无法表示「${[...missing].slice(0, 5).join('')}」，请改用 UTF-8 保存。`)
   }
   return bytes.slice(0, length)
 }
@@ -107,7 +155,7 @@ function encodeUtf16(text, littleEndian) {
 export function encode(text, encoding, eol) {
   const content = eol === '\n' ? text : text.replaceAll('\n', eol)
   let body
-  if (encoding === 'gbk') body = encodeGbk(content)
+  if (encoding in LEGACY_SPECS) body = encodeLegacy(content, encoding)
   else if (encoding.startsWith('utf-16')) body = encodeUtf16(content, encoding === 'utf-16le')
   else body = new TextEncoder().encode(content)
   const bom = BOMS[encoding] ?? []

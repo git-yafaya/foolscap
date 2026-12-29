@@ -3,6 +3,7 @@ import { DEFAULT_FONT_PREF, cloneFontPreference, sanitizeFontPreference } from '
 import { DEFAULT_CUSTOM_COLORS, isValidPaletteId, sanitizeCustomColors } from '../core/themes.js'
 
 const FONT = { min: 10, max: 32, default: 15 }
+const MAX_RECENT_FILES = 10
 const THEMES = new Set(['system', 'light', 'dark'])
 const DEFAULTS = {
   theme: 'system',
@@ -12,17 +13,39 @@ const DEFAULTS = {
   fontSize: FONT.default,
   wrap: true,
   lineNumbers: true,
+  autoPair: true,
   autoCheckUpdates: true,
   skippedVersion: '',
   lastSeenVersion: '',
+  recentFiles: [],
 }
 
 const clampFont = (size) => Math.min(FONT.max, Math.max(FONT.min, size))
+const pathKey = (path) => (/^[a-z]:[\\/]/i.test(path) ? path.replaceAll('/', '\\').toLowerCase() : path)
+
+/** 清理并去重最近打开路径列表（Windows 盘符路径忽略大小写与斜杠差异），最多保留 10 条。 */
+function sanitizeRecentFiles(list) {
+  if (!Array.isArray(list)) return []
+  const seen = new Set()
+  const result = []
+  for (const item of list) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed) continue
+    const key = pathKey(trimmed)
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(trimmed)
+    if (result.length >= MAX_RECENT_FILES) break
+  }
+  return result
+}
 
 const cloneValues = (values) => ({
   ...values,
   customColors: { ...values.customColors },
   font: cloneFontPreference(values.font),
+  recentFiles: [...values.recentFiles],
 })
 
 /** 校验并补全持久化读取到的偏好，兼容旧版本和损坏字段。 */
@@ -36,9 +59,11 @@ function sanitizePreferences(saved) {
     fontSize: typeof raw.fontSize === 'number' && Number.isFinite(raw.fontSize) ? clampFont(raw.fontSize) : DEFAULTS.fontSize,
     wrap: typeof raw.wrap === 'boolean' ? raw.wrap : DEFAULTS.wrap,
     lineNumbers: typeof raw.lineNumbers === 'boolean' ? raw.lineNumbers : DEFAULTS.lineNumbers,
+    autoPair: typeof raw.autoPair === 'boolean' ? raw.autoPair : DEFAULTS.autoPair,
     autoCheckUpdates: typeof raw.autoCheckUpdates === 'boolean' ? raw.autoCheckUpdates : DEFAULTS.autoCheckUpdates,
     skippedVersion: typeof raw.skippedVersion === 'string' ? raw.skippedVersion.trim() : DEFAULTS.skippedVersion,
     lastSeenVersion: typeof raw.lastSeenVersion === 'string' ? raw.lastSeenVersion.trim() : DEFAULTS.lastSeenVersion,
+    recentFiles: sanitizeRecentFiles(raw.recentFiles),
   }
 }
 
@@ -59,11 +84,14 @@ function normalizeEntry(key, value, current) {
       return typeof value === 'number' && Number.isFinite(value) ? clampFont(value) : undefined
     case 'wrap':
     case 'lineNumbers':
+    case 'autoPair':
     case 'autoCheckUpdates':
       return typeof value === 'boolean' ? value : undefined
     case 'skippedVersion':
     case 'lastSeenVersion':
       return typeof value === 'string' ? value.trim() : undefined
+    case 'recentFiles':
+      return Array.isArray(value) ? sanitizeRecentFiles(value) : undefined
     default:
       return undefined
   }
@@ -109,6 +137,7 @@ export async function loadPreferences({ platform, onError }) {
     get: (key) => {
       if (key === 'customColors') return { ...values.customColors }
       if (key === 'font') return cloneFontPreference(values.font)
+      if (key === 'recentFiles') return [...values.recentFiles]
       return values[key]
     },
     set,

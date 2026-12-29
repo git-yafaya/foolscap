@@ -217,3 +217,9 @@ export function protectOnExit({ drafts, platform, confirm }) {
     if (drafts.atRisk) event.preventDefault()
   })
 }
+
+/** 窗口重新获得焦点时触发回调（例如检查已打开文件是否在外部被修改）。 */
+export function bindWindowFocus(handler) {
+  if (typeof handler !== 'function') return
+  window.addEventListener('focus', () => handler())
+}

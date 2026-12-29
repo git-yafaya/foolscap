@@ -1,6 +1,7 @@
 // 本模块负责正文区域在编辑和阅读之间切换；阅读页盖在编辑区上面，编辑位置因此不会丢。
-import { canRead } from '../core/document.js'
+import { canRead, replaceContent } from '../core/document.js'
 import { MARKDOWN } from '../core/languages.js'
+import { toggleMarkdownTask } from '../core/markdown-tasks.js'
 import { byId } from '../ui/dom.js'
 import { segmented } from '../ui/segmented.js'
 import { guard } from '../ui/toast.js'
@@ -109,6 +110,23 @@ export function createContent({ workspace, editor, copy, openLink, readLocalImag
   })
   reader.onclick = followLink
   reader.onauxclick = followLink
+  reader.onchange = guard((event) => {
+    const checkbox = event.target?.closest?.('input[type="checkbox"][data-task-index]')
+    if (!checkbox) return
+    const doc = workspace.active
+    if (!doc || !doc.reading || doc.language !== MARKDOWN) return
+    if (doc.lossy) {
+      checkbox.checked = !checkbox.checked
+      throw new Error('当前文件为只读，无法勾选任务清单。请先在右下角更换编码。')
+    }
+    const index = Number(checkbox.dataset.taskIndex)
+    const source = doc.content.toString()
+    const next = toggleMarkdownTask(source, index, checkbox.checked)
+    if (next === source) return
+    // 勾选回写原文后会重绘阅读视图，提前记住滚动条位置避免页面跳回顶部。
+    scrollTops.set(doc, reader.scrollTop)
+    workspace.update(doc, replaceContent(next))
+  })
 
   workspace.on('activate', (doc, { previous }) => {
     if (previous?.reading) scrollTops.set(previous, reader.scrollTop)

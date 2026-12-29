@@ -207,6 +207,27 @@ test('阅读模式链接点击：右键不拦截、本地相对与 file:// 链�
     assert.equal(toasts.at(-1), '请先保存当前文档，再打开相对路径链接。')
     assert.equal(await clickLink('file:///D:/repo/LICENSE'), true)
     assert.deepEqual(resolvedCalls.at(-1), { docPath: '', href: 'file:///D:/repo/LICENSE' })
+
+    // 阅读模式直接勾选任务清单：回写原文并保持滚动位置不变
+    const taskDoc = openDocument({
+      name: 'todo.md',
+      path: 'D:\\repo\\todo.md',
+      bytes: encode('```md\n- [ ] 代码块里的假任务\n```\n\n- [ ] 第一项\n- [x] 第二项\n', 'utf-8', '\n'),
+    }).doc
+    workspace.add(taskDoc)
+    workspace.activate(taskDoc)
+    workspace.update(taskDoc, { reading: true })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    reader.scrollTop = 180
+    const checkbox = {
+      checked: true,
+      dataset: { taskIndex: '0' },
+      closest: (sel) => (sel === 'input[type="checkbox"][data-task-index]' ? checkbox : null),
+    }
+    await reader.onchange({ target: checkbox })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    assert.equal(taskDoc.content.toString(), '```md\n- [ ] 代码块里的假任务\n```\n\n- [x] 第一项\n- [x] 第二项\n')
+    assert.equal(reader.scrollTop, 180)
   } finally {
     if (prevDoc === undefined) delete globalThis.document
     else globalThis.document = prevDoc

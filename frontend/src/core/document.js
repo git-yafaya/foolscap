@@ -19,6 +19,8 @@ function createDocument({ name, path = null, bytes = null, modTime = null, conte
     languagePinned: false,
     // 记录用户选择“保持原名”时的语言（undefined 表示尚未拒绝，null 可区分“拒绝改为纯文本 .txt”）。
     renameDeclinedLanguage: undefined,
+    // 记录窗口失焦切回时已询问过的外部修改时间戳，避免每次切回窗口重复弹窗。
+    promptedExternalModTime: null,
     reading: false,
     content,
     saved: { content, encoding, eol },
@@ -69,6 +71,9 @@ export function decodeAgain(doc, encoding) {
   return { content, encoding, eol, lossy, saved: { content, encoding, eol } }
 }
 
+/** 生成替换文档正文的改动对象，便于视图层脱离 CodeMirror 直接更新内容。 */
+export const replaceContent = (text) => ({ content: toText(String(text ?? '')) })
+
 /** 生成当前内容的快照；保存成功后交给 savedChange，保存期间的新输入仍算未保存。 */
 export function snapshot({ content, encoding, eol }) {
   return { saved: { content, encoding, eol }, bytes: encode(content.toString(), encoding, eol) }
@@ -78,7 +83,7 @@ export function snapshot({ content, encoding, eol }) {
 export function savedChange(doc, { saved, bytes }, { name, path, modTime = null }) {
   // 存成 .txt 这类认不出的后缀时保留当前高亮，避免一保存颜色就消失。
   const language = doc.languagePinned ? doc.language : matchLanguage(name)?.name ?? doc.language
-  return { saved, bytes, name, path, modTime: modTime ?? null, language }
+  return { saved, bytes, name, path, modTime: modTime ?? null, language, promptedExternalModTime: null }
 }
 
 export function toDraft(doc, { omitCleanText = false } = {}) {

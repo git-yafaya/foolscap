@@ -172,6 +172,14 @@ type FilePayload struct {
 	ModTime int64  `json:"modTime"`
 }
 
+// FileStatInfo 表示单个本地文件的存在性与修改元数据，用于窗口获焦时快速检测外部修改。
+type FileStatInfo struct {
+	Path    string `json:"path"`
+	Exists  bool   `json:"exists"`
+	ModTime int64  `json:"modTime"`
+	Size    int64  `json:"size"`
+}
+
 // SaveRequest 表示前端发起的文件保存请求。
 type SaveRequest struct {
 	Name            string `json:"name"`
@@ -220,6 +228,7 @@ type App struct {
 	pickFontFile        func(ctx context.Context) (string, error)
 	saveFileDialogFn    func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error)
 	writeFileAtomicFn   func(targetPath string, data []byte) (os.FileInfo, error)
+	revealInExplorerFn  func(cleanPath string) error
 }
 
 // NewApp 创建 App 实例并登记启动时的命令行文件路径。
@@ -340,6 +349,82 @@ func (a *App) ReadFiles(paths []string) ([]FilePayload, error) {
 		results = append(results, *payload)
 	}
 	return results, nil
+}
+
+// StatFiles 批量读取多个本地文件的存在性、修改时间（毫秒）与大小；自动跳过空路径、非本地路径及文件夹。
+func (a *App) StatFiles(paths []string) ([]FileStatInfo, error) {
+	results := make([]FileStatInfo, 0, len(paths))
+	for _, rawPath := range paths {
+		trimmed := strings.TrimSpace(rawPath)
+		if trimmed == "" || isUnsafeLocalPath(trimmed) || hasWindowsReservedDeviceName(trimmed) {
+			continue
+		}
+		cleanPath := filepath.Clean(trimmed)
+		if isUnsafeLocalPath(cleanPath) || !filepath.IsAbs(cleanPath) {
+			continue
+		}
+		info, err := os.Stat(cleanPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				results = append(results, FileStatInfo{
+					Path:   cleanPath,
+					Exists: false,
+				})
+			}
+			continue
+		}
+		if info.IsDir() || !info.Mode().IsRegular() {
+			continue
+		}
+		results = append(results, FileStatInfo{
+			Path:    cleanPath,
+			Exists:  true,
+			ModTime: info.ModTime().UnixMilli(),
+			Size:    info.Size(),
+		})
+	}
+	return results, nil
+}
+
+// RevealInExplorer 校验本地文件路径后在系统文件管理器中打开所在目录并选中该文件。
+func (a *App) RevealInExplorer(filePath string) error {
+	cleanPath, err := validateLocalRevealPath(filePath)
+	if err != nil {
+		return err
+	}
+	if a.revealInExplorerFn != nil {
+		return a.revealInExplorerFn(cleanPath)
+	}
+	return revealFileInExplorerOS(cleanPath)
+}
+
+// validateLocalRevealPath 校验待在资源管理器中定位的目标为本机已存在的普通文件，拦截相对路径、UNC 与设备路径。
+func validateLocalRevealPath(rawPath string) (string, error) {
+	trimmed := strings.TrimSpace(rawPath)
+	if trimmed == "" {
+		return "", errors.New("文件路径不能为空。")
+	}
+	if isUnsafeLocalPath(trimmed) || hasWindowsReservedDeviceName(trimmed) {
+		return "", errors.New("仅支持定位本机已保存的文件。")
+	}
+	cleanPath := filepath.Clean(trimmed)
+	if isUnsafeLocalPath(cleanPath) || !filepath.IsAbs(cleanPath) {
+		return "", errors.New("仅支持定位本机已保存的文件。")
+	}
+	info, err := os.Stat(cleanPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", errors.New("找不到该文件，可能已被移动或删除。")
+		}
+		return "", errors.New("无法访问该文件，请检查权限。")
+	}
+	if info.IsDir() {
+		return "", errors.New("暂不支持定位文件夹路径。")
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New("仅支持定位本机普通文件。")
+	}
+	return cleanPath, nil
 }
 
 // SaveFile 原子写入原始字节到目标路径；支持按语言后缀设置保存框过滤器、外部修改冲突检测以及零数据丢失的同目录重命名保存。

@@ -1,0 +1,88 @@
+/* “跳转到行”轻量模态对话框；全部色彩严格由 --paper、--ink、--accent 三色推导。 */
+
+.goto-dialog {
+  width: min(360px, calc(100vw - 32px));
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--raised);
+  color: var(--ink);
+}
+
+.goto-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.goto-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.goto-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 18px 20px;
+}
+
+.goto-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.goto-label {
+  color: var(--ink);
+  font-size: 14.5px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.goto-hint {
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.3;
+  font-variant-numeric: tabular-nums;
+}
+
+.goto-input {
+  width: 100%;
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  font: 14px/1 var(--font-text);
+  font-variant-numeric: tabular-nums;
+  transition: border-color var(--ease);
+}
+
+.goto-input:focus {
+  border-color: var(--line-strong);
+}
+
+.goto-input[aria-invalid='true'] {
+  border-color: var(--danger);
+}
+
+.goto-error {
+  margin: -2px 0 0;
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.goto-actions {
+  margin-top: 6px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .goto-dialog,
+  .goto-dialog::backdrop,
+  .goto-input {
+    transition: none;
+    animation: none;
+  }
+}

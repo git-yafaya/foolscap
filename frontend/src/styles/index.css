@@ -4,8 +4,10 @@
 @import './components.css';
 @import './about.css';
 @import './font-dialog.css';
+@import './goto-line.css';
 @import './release-notes.css';
 @import './titlebar.css';
 @import './editor.css';
 @import './reader.css';
 @import './statusbar.css';
+@import './print.css';
