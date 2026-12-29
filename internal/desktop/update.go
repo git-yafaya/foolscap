@@ -390,7 +390,11 @@ func (a *App) doHTTPWithProxyFallbackOptions(
 ) (*http.Response, func(), error) {
 	proxyFunc := a.updateProxyFunc
 	if proxyFunc == nil {
-		proxyFunc = http.ProxyFromEnvironment
+		envProxyFn := a.envProxyFunc
+		readSysProxy := a.readSystemProxyFn
+		proxyFunc = func(req *http.Request) (*url.URL, error) {
+			return resolveProxyWithSystemFallback(req, envProxyFn, readSysProxy)
+		}
 	}
 
 	probeReq, err := buildUpdateRequest(ctx, method, rawURL, headers)

@@ -706,3 +706,208 @@ func TestDownloadIdleTimeoutSlowSteadySucceedsAndStallAborts(t *testing.T) {
 		}
 	})
 }
+
+func TestWindowsSystemProxyParsingAndOverrides(t *testing.T) {
+	mustReq := func(rawURL string) *http.Request {
+		req, err := http.NewRequest(http.MethodGet, rawURL, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return req
+	}
+
+	// 1. 未启用系统代理时返回 nil。
+	if got := resolveWindowsProxy(mustReq("https://api.github.com/repos"), windowsProxyConfig{
+		Enabled: false,
+		Server:  "127.0.0.1:7890",
+	}); got != nil {
+		t.Fatalf("disabled proxy should return nil, got %v", got)
+	}
+
+	// 2. 单一 host:port 自动补齐 http://，同时适用于 http 与 https。
+	singleCfg := windowsProxyConfig{Enabled: true, Server: "127.0.0.1:7890"}
+	for _, target := range []string{"https://api.github.com/latest", "http://example.com/a"} {
+		got := resolveWindowsProxy(mustReq(target), singleCfg)
+		if got == nil || got.String() != "http://127.0.0.1:7890" {
+			t.Fatalf("single proxy for %q = %v, want http://127.0.0.1:7890", target, got)
+		}
+	}
+
+	// 3. 分协议 http=...;https=...;socks=... 优先匹配对应协议，忽略 socks=。
+	perSchemeCfg := windowsProxyConfig{
+		Enabled: true,
+		Server:  "http=127.0.0.1:8080;https=127.0.0.1:8443;socks=127.0.0.1:1080",
+	}
+	if got := resolveWindowsProxy(mustReq("http://example.com/x"), perSchemeCfg); got == nil || got.String() != "http://127.0.0.1:8080" {
+		t.Fatalf("http per-scheme proxy = %v, want http://127.0.0.1:8080", got)
+	}
+	if got := resolveWindowsProxy(mustReq("https://api.github.com/x"), perSchemeCfg); got == nil || got.String() != "http://127.0.0.1:8443" {
+		t.Fatalf("https per-scheme proxy = %v, want http://127.0.0.1:8443", got)
+	}
+	if got := resolveWindowsProxy(mustReq("https://api.github.com/x"), windowsProxyConfig{
+		Enabled: true,
+		Server:  "socks=127.0.0.1:1080",
+	}); got != nil {
+		t.Fatalf("socks-only ProxyServer should be ignored, got %v", got)
+	}
+
+	// 4. ProxyOverride 通配符、端口匹配、<local> 与回环规则。
+	overrideCfg := windowsProxyConfig{
+		Enabled:  true,
+		Server:   "127.0.0.1:7890",
+		Override: "*.corp.local;10.*;example.com:8080;<local>",
+	}
+	bypassed := []string{
+		"http://intranet/status",
+		"https://git.corp.local/repo",
+		"http://10.0.0.8:9000/api",
+		"http://example.com:8080/health",
+		"http://localhost:3000/",
+		"http://127.0.0.1:8080/",
+		"http://[::1]:8080/",
+	}
+	for _, target := range bypassed {
+		if got := resolveWindowsProxy(mustReq(target), overrideCfg); got != nil {
+			t.Fatalf("expected %q to bypass proxy via ProxyOverride, got %v", target, got)
+		}
+	}
+	proxied := []string{
+		"https://api.github.com/repos/git-yafaya/foolscap/releases/latest",
+		"https://objects.githubusercontent.com/asset.exe",
+		"http://example.com:9090/health",
+	}
+	for _, target := range proxied {
+		if got := resolveWindowsProxy(mustReq(target), overrideCfg); got == nil || got.String() != "http://127.0.0.1:7890" {
+			t.Fatalf("expected %q to use proxy, got %v", target, got)
+		}
+	}
+
+	// 显式 <-loopback> 允许回环地址走代理。
+	loopbackCfg := windowsProxyConfig{
+		Enabled:  true,
+		Server:   "127.0.0.1:7890",
+		Override: "<-loopback>",
+	}
+	if got := resolveWindowsProxy(mustReq("http://127.0.0.1:5000/test"), loopbackCfg); got == nil || got.String() != "http://127.0.0.1:7890" {
+		t.Fatalf("expected <-loopback> to route loopback via proxy, got %v", got)
+	}
+
+	// 默认只读系统注册表调用跨平台安全不 panic。
+	_, _ = readSystemProxyConfigOS()
+}
+
+func TestCheckForUpdateUsesWindowsSystemProxyAndRespectsEnvPrecedence(t *testing.T) {
+	// 清空本机代理环境变量，确保测试环境确定性。
+	for _, env := range []string{"HTTP_PROXY", "http_proxy", "HTTPS_PROXY", "https_proxy", "NO_PROXY", "no_proxy"} {
+		t.Setenv(env, "")
+	}
+
+	var sysProxyHits int
+	sysProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		sysProxyHits++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(githubRelease{
+			TagName: "v0.9.1",
+			HTMLURL: "https://github.com/git-yafaya/foolscap/releases/tag/v0.9.1",
+			Assets: []githubAsset{
+				{
+					Name:               "foolscap-0.9.1-amd64-installer.exe",
+					BrowserDownloadURL: "https://github.com/git-yafaya/foolscap/releases/download/v0.9.1/foolscap-0.9.1-amd64-installer.exe",
+				},
+			},
+		})
+	}))
+	defer sysProxy.Close()
+	sysProxyURL, err := url.Parse(sysProxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 无环境变量代理时，CheckForUpdate 自动走 Windows 系统代理。
+	app := NewApp(nil)
+	app.currentVersion = "0.8.0"
+	app.updateAPIURL = "http://update.invalid/releases/latest"
+	app.envProxyFunc = func(*http.Request) (*url.URL, error) { return nil, nil }
+	app.readSystemProxyFn = func() (windowsProxyConfig, bool) {
+		return windowsProxyConfig{
+			Enabled: true,
+			Server:  sysProxyURL.Host,
+		}, true
+	}
+
+	info, err := app.CheckForUpdate()
+	if err != nil || !info.HasUpdate || info.LatestVersion != "0.9.1" {
+		t.Fatalf("CheckForUpdate via Windows system proxy failed: info=%+v err=%v", info, err)
+	}
+	if sysProxyHits != 1 {
+		t.Fatalf("expected Windows system proxy to handle request once, hits=%d", sysProxyHits)
+	}
+
+	// 2. 同时存在环境变量代理时，环境变量必须优先于系统代理。
+	var envProxyHits int
+	envProxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		envProxyHits++
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(githubRelease{
+			TagName: "v0.9.2",
+			HTMLURL: "https://github.com/git-yafaya/foolscap/releases/tag/v0.9.2",
+			Assets: []githubAsset{
+				{
+					Name:               "foolscap-0.9.2-amd64-installer.exe",
+					BrowserDownloadURL: "https://github.com/git-yafaya/foolscap/releases/download/v0.9.2/foolscap-0.9.2-amd64-installer.exe",
+				},
+			},
+		})
+	}))
+	defer envProxy.Close()
+	envProxyURL, err := url.Parse(envProxy.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	app.envProxyFunc = func(*http.Request) (*url.URL, error) { return envProxyURL, nil }
+
+	infoEnv, err := app.CheckForUpdate()
+	if err != nil || !infoEnv.HasUpdate || infoEnv.LatestVersion != "0.9.2" {
+		t.Fatalf("CheckForUpdate with HTTP_PROXY precedence failed: info=%+v err=%v", infoEnv, err)
+	}
+	if envProxyHits != 1 || sysProxyHits != 1 {
+		t.Fatalf("expected env proxy precedence (envHits=%d sysHits=%d)", envProxyHits, sysProxyHits)
+	}
+
+	// 3. 系统代理指向失效端口时仍自动回退直连成功。
+	app.envProxyFunc = func(*http.Request) (*url.URL, error) { return nil, nil }
+	directSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(githubRelease{
+			TagName: "v0.9.3",
+			HTMLURL: "https://github.com/git-yafaya/foolscap/releases/tag/v0.9.3",
+			Assets: []githubAsset{
+				{
+					Name:               "foolscap-0.9.3-amd64-installer.exe",
+					BrowserDownloadURL: "https://github.com/git-yafaya/foolscap/releases/download/v0.9.3/foolscap-0.9.3-amd64-installer.exe",
+				},
+			},
+		})
+	}))
+	defer directSrv.Close()
+
+	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadAddr := deadLn.Addr().String()
+	_ = deadLn.Close()
+
+	app.updateAPIURL = directSrv.URL
+	app.readSystemProxyFn = func() (windowsProxyConfig, bool) {
+		return windowsProxyConfig{
+			Enabled:  true,
+			Server:   deadAddr,
+			Override: "<-loopback>",
+		}, true
+	}
+	infoDirect, err := app.CheckForUpdate()
+	if err != nil || !infoDirect.HasUpdate || infoDirect.LatestVersion != "0.9.3" {
+		t.Fatalf("expected dead Windows system proxy to fall back to direct, got info=%+v err=%v", infoDirect, err)
+	}
+}

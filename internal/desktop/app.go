@@ -174,6 +174,12 @@ type FilePayload struct {
 	ModTime   int64  `json:"modTime"`
 }
 
+// BatchFilesResult 表示批量打开或读取多个文件时的部分成功结果，保留全部可读文件并汇总失败原因。
+type BatchFilesResult struct {
+	Files  []FilePayload `json:"files"`
+	Errors []string      `json:"errors,omitempty"`
+}
+
 // FileStatInfo 表示单个本地文件的存在性与修改元数据，用于窗口获焦时快速检测外部修改。
 type FileStatInfo struct {
 	Path    string `json:"path"`
@@ -195,13 +201,15 @@ type SaveRequest struct {
 	OverwriteDest   bool   `json:"overwriteDest,omitempty"`
 }
 
-// SaveResult 表示文件保存结果、外部修改冲突或重命名目标已存在信息。
+// SaveResult 表示文件保存结果、外部修改冲突、重命名目标已存在或旧文件清理失败信息。
 type SaveResult struct {
-	Name       string `json:"name"`
-	Path       string `json:"path"`
-	ModTime    int64  `json:"modTime"`
-	Conflict   bool   `json:"conflict"`
-	DestExists bool   `json:"destExists,omitempty"`
+	Name                string `json:"name"`
+	Path                string `json:"path"`
+	ModTime             int64  `json:"modTime"`
+	Conflict            bool   `json:"conflict"`
+	DestExists          bool   `json:"destExists,omitempty"`
+	OldFileRemoveFailed bool   `json:"oldFileRemoveFailed,omitempty"`
+	OldFileName         string `json:"oldFileName,omitempty"`
 }
 
 // App 持有窗口上下文、启动参数队列、多窗口会话、窗口状态、更新与字体配置。
@@ -250,16 +258,22 @@ type App struct {
 	downloadIdleTimeout time.Duration
 	openBrowser         func(ctx context.Context, url string)
 	setAlwaysOnTopFn    func(ctx context.Context, pinned bool)
-	updateProxyFunc     func(*http.Request) (*url.URL, error)
-	allowUpdateURL      func(*url.URL) bool
-	launchInstaller     func(installerPath, args, workDir string) (bool, error)
-	readPreviousVersion func() string
-	managedFontCatalog  map[string]managedFontSpec
-	allowFontURL        func(*url.URL) bool
-	pickFontFile        func(ctx context.Context) (string, error)
-	saveFileDialogFn    func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error)
-	writeFileAtomicFn   func(targetPath string, data []byte) (os.FileInfo, error)
-	revealInExplorerFn  func(cleanPath string) error
+	updateProxyFunc           func(*http.Request) (*url.URL, error)
+	envProxyFunc              func(*http.Request) (*url.URL, error)
+	readSystemProxyFn         func() (windowsProxyConfig, bool)
+	allowUpdateURL            func(*url.URL) bool
+	launchInstaller           func(installerPath, args, workDir string) (bool, error)
+	readPreviousVersion       func() string
+	managedFontCatalog        map[string]managedFontSpec
+	allowFontURL              func(*url.URL) bool
+	pickFontFile              func(ctx context.Context) (string, error)
+	openMultipleFilesDialogFn func(ctx context.Context, opts runtime.OpenDialogOptions) ([]string, error)
+	saveFileDialogFn          func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error)
+	writeFileAtomicFn         func(targetPath string, data []byte) (os.FileInfo, error)
+	resolveSymlinkFn          func(targetPath string) (string, error)
+	statFileFn                func(path string) (os.FileInfo, error)
+	removeFileFn              func(path string) error
+	revealInExplorerFn        func(cleanPath string) error
 	bringFrontFn        func(keepAlwaysOnTop bool)
 	hasOtherInstancesFn func() bool
 	selfExecutableFn    func() (string, error)
@@ -339,21 +353,47 @@ func (a *App) OnSecondInstanceLaunch(data options.SecondInstanceData) {
 
 // OpenFiles 弹出系统多选打开框并读取所选文件的原始字节；取消时返回空切片。
 func (a *App) OpenFiles() ([]FilePayload, error) {
-	ctx := a.currentContext()
-	if ctx == nil {
-		return nil, errors.New("窗口尚未就绪。")
-	}
-
-	paths, err := runtime.OpenMultipleFilesDialog(ctx, runtime.OpenDialogOptions{
-		Title: "打开文件",
-	})
+	paths, err := a.promptOpenMultipleFiles()
 	if err != nil {
-		return nil, errors.New("无法打开文件选择框。")
+		return nil, err
 	}
 	if len(paths) == 0 {
 		return []FilePayload{}, nil
 	}
 	return a.ReadFiles(paths)
+}
+
+// OpenFilesBatch 弹出系统多选打开框并逐个读取文件，单个文件失败时保留其余正常文件并汇总错误列表；取消时返回空结果。
+func (a *App) OpenFilesBatch() (*BatchFilesResult, error) {
+	paths, err := a.promptOpenMultipleFiles()
+	if err != nil {
+		return nil, err
+	}
+	if len(paths) == 0 {
+		return &BatchFilesResult{Files: []FilePayload{}}, nil
+	}
+	return a.ReadFilesBatch(paths)
+}
+
+func (a *App) promptOpenMultipleFiles() ([]string, error) {
+	ctx := a.currentContext()
+	if ctx == nil && a.openMultipleFilesDialogFn == nil {
+		return nil, errors.New("窗口尚未就绪。")
+	}
+	opts := runtime.OpenDialogOptions{
+		Title: "打开文件",
+	}
+	var paths []string
+	var err error
+	if a.openMultipleFilesDialogFn != nil {
+		paths, err = a.openMultipleFilesDialogFn(ctx, opts)
+	} else {
+		paths, err = runtime.OpenMultipleFilesDialog(ctx, opts)
+	}
+	if err != nil {
+		return nil, errors.New("无法打开文件选择框。")
+	}
+	return paths, nil
 }
 
 // ReadFile 按路径读取单个文件；文件已不存在时返回 nil, nil。
@@ -404,19 +444,84 @@ func (a *App) ReadFiles(paths []string) ([]FilePayload, error) {
 	return results, nil
 }
 
-// StatFiles 批量读取多个本地文件的存在性、修改时间（毫秒）与大小；自动跳过空路径、非本地路径及文件夹。
+// ReadFilesBatch 逐个读取多个路径的原始字节，单个文件失败不影响其余正常文件，按文件收集中文错误原因。
+func (a *App) ReadFilesBatch(paths []string) (*BatchFilesResult, error) {
+	candidates := make([]string, 0, len(paths))
+	for _, rawPath := range paths {
+		if trimmed := strings.TrimSpace(rawPath); trimmed != "" {
+			candidates = append(candidates, trimmed)
+		}
+	}
+
+	res := &BatchFilesResult{
+		Files: make([]FilePayload, 0, len(candidates)),
+	}
+	singleTarget := len(candidates) == 1
+
+	for _, rawPath := range candidates {
+		cleanPath := filepath.Clean(rawPath)
+		baseName := filepath.Base(cleanPath)
+		info, err := os.Stat(cleanPath)
+		if err != nil {
+			if os.IsNotExist(err) {
+				res.Errors = append(res.Errors, fmt.Sprintf("找不到“%s”，文件可能已被移动或删除。", baseName))
+			} else {
+				res.Errors = append(res.Errors, fmt.Sprintf("无法读取“%s”，请检查文件权限。", baseName))
+			}
+			continue
+		}
+		if info.IsDir() {
+			continue
+		}
+		payload, err := a.readFileWithInfo(cleanPath, info)
+		if err != nil {
+			res.Errors = append(res.Errors, formatBatchReadError(baseName, err, singleTarget))
+			continue
+		}
+		res.Files = append(res.Files, *payload)
+	}
+	return res, nil
+}
+
+func formatBatchReadError(baseName string, err error, singleTarget bool) string {
+	msg := err.Error()
+	if singleTarget {
+		return msg
+	}
+	if msg == errFileTooLarge {
+		return fmt.Sprintf("“%s”超过 100 MB，暂不支持打开。", baseName)
+	}
+	if strings.Contains(msg, baseName) {
+		return msg
+	}
+	return fmt.Sprintf("无法打开“%s”：%s", baseName, msg)
+}
+
+// StatFiles 批量读取多个本地或合法 UNC 网络共享文件的存在性、修改时间（毫秒）与大小；自动跳过空路径、设备路径及文件夹。
 func (a *App) StatFiles(paths []string) ([]FileStatInfo, error) {
+	statFn := a.statFileFn
+	if statFn == nil {
+		statFn = os.Stat
+	}
 	results := make([]FileStatInfo, 0, len(paths))
 	for _, rawPath := range paths {
 		trimmed := strings.TrimSpace(rawPath)
-		if trimmed == "" || isUnsafeLocalPath(trimmed) || hasWindowsReservedDeviceName(trimmed) {
+		if trimmed == "" || hasWindowsReservedDeviceName(trimmed) {
+			continue
+		}
+		isUNC := isValidUNCFilePath(trimmed)
+		if !isUNC && isUnsafeLocalPath(trimmed) {
 			continue
 		}
 		cleanPath := filepath.Clean(trimmed)
-		if isUnsafeLocalPath(cleanPath) || !filepath.IsAbs(cleanPath) {
+		if isUNC {
+			if !isValidUNCFilePath(cleanPath) {
+				continue
+			}
+		} else if isUnsafeLocalPath(cleanPath) || !filepath.IsAbs(cleanPath) {
 			continue
 		}
-		info, err := os.Stat(cleanPath)
+		info, err := statFn(cleanPath)
 		if err != nil {
 			if os.IsNotExist(err) {
 				results = append(results, FileStatInfo{
@@ -595,7 +700,7 @@ func (a *App) SaveFile(req SaveRequest) (*SaveResult, error) {
 				return nil, formatSaveWriteError(newPath, err)
 			}
 			if cleanOldPath != newPath {
-				if err := replaceFileAtomic(cleanOldPath, newPath); err != nil {
+				if err := moveFileAtomic(cleanOldPath, newPath); err != nil {
 					return nil, formatSaveWriteError(newPath, err)
 				}
 				if renamedStat, statErr := os.Stat(newPath); statErr == nil {
@@ -614,18 +719,38 @@ func (a *App) SaveFile(req SaveRequest) (*SaveResult, error) {
 		if err != nil {
 			return nil, formatSaveWriteError(newPath, err)
 		}
-		// 仅在新文件已完整同步并原子替换落盘后，再清理旧文件。
-		_ = os.Remove(cleanOldPath)
+		// 仅在新文件已完整同步并原子替换落盘后，再清理旧文件；若旧文件被占用删除失败，保留成功状态并回报文件名供界面提示。
+		removeOld := a.removeFileFn
+		if removeOld == nil {
+			removeOld = os.Remove
+		}
+		oldRemoveFailed := false
+		oldFileName := ""
+		if rmErr := removeOld(cleanOldPath); rmErr != nil && !os.IsNotExist(rmErr) {
+			oldRemoveFailed = true
+			oldFileName = filepath.Base(cleanOldPath)
+		}
 
 		return &SaveResult{
-			Name:     filepath.Base(newPath),
-			Path:     newPath,
-			ModTime:  finalStat.ModTime().UnixMilli(),
-			Conflict: false,
+			Name:                filepath.Base(newPath),
+			Path:                newPath,
+			ModTime:             finalStat.ModTime().UnixMilli(),
+			Conflict:            false,
+			OldFileRemoveFailed: oldRemoveFailed,
+			OldFileName:         oldFileName,
 		}, nil
 	}
 
-	finalStat, err := writeAtomic(cleanOldPath, rawBytes)
+	// 普通保存时若目标为符号链接，写入其解析后的真实文件，保持链接关系与界面展示路径不变。
+	resolveSymlink := a.resolveSymlinkFn
+	if resolveSymlink == nil {
+		resolveSymlink = resolveSymlinkWriteTarget
+	}
+	writeTarget, resolveErr := resolveSymlink(cleanOldPath)
+	if resolveErr != nil {
+		return nil, formatSaveWriteError(cleanOldPath, resolveErr)
+	}
+	finalStat, err := writeAtomic(writeTarget, rawBytes)
 	if err != nil {
 		return nil, formatSaveWriteError(cleanOldPath, err)
 	}
@@ -816,6 +941,20 @@ func (a *App) ConsumeStartupFiles() ([]FilePayload, error) {
 	return a.ReadFiles(paths)
 }
 
+// ConsumeStartupFilesBatch 标记前端已就绪，并逐个读取启动队列中的命令行文件；个别失败不影响其余文件打开。
+func (a *App) ConsumeStartupFilesBatch() (*BatchFilesResult, error) {
+	a.mu.Lock()
+	a.frontendReady = true
+	paths := a.startupPaths
+	a.startupPaths = nil
+	a.mu.Unlock()
+
+	if len(paths) == 0 {
+		return &BatchFilesResult{Files: []FilePayload{}}, nil
+	}
+	return a.ReadFilesBatch(paths)
+}
+
 // ConfirmClose 在前端刷写草稿完毕后放行窗口关闭并退出应用。
 func (a *App) ConfirmClose() {
 	a.mu.Lock()
@@ -950,19 +1089,77 @@ func (a *App) readFileWithInfo(cleanPath string, info os.FileInfo) (*FilePayload
 	}, nil
 }
 
-// writeFileAtomic 先写入同目录临时文件并落盘，再原子替换目标文件。
+// resolveSymlinkWriteTarget 在目标本身是符号链接时解析其最终实体文件路径，防止原子替换把符号链接覆盖为普通文件。
+func resolveSymlinkWriteTarget(targetPath string) (string, error) {
+	return resolveSymlinkTargetWithFS(targetPath, os.Lstat, filepath.EvalSymlinks, os.Readlink)
+}
+
+func resolveSymlinkTargetWithFS(
+	targetPath string,
+	lstatFn func(string) (os.FileInfo, error),
+	evalFn func(string) (string, error),
+	readlinkFn func(string) (string, error),
+) (string, error) {
+	const maxSymlinkHops = 16
+	current := filepath.Clean(targetPath)
+	linfo, err := lstatFn(current)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return current, nil
+		}
+		return "", err
+	}
+	if linfo.Mode()&os.ModeSymlink == 0 {
+		return current, nil
+	}
+	if resolved, evalErr := evalFn(current); evalErr == nil {
+		return filepath.Clean(resolved), nil
+	} else if !os.IsNotExist(evalErr) {
+		return "", evalErr
+	}
+
+	// 悬空符号链接（目标文件被删除）：沿链接逐跳解析最终位置，以便重建真实目标文件而不破坏链接本身。
+	for hop := 0; hop < maxSymlinkHops; hop++ {
+		info, lerr := lstatFn(current)
+		if lerr != nil {
+			if os.IsNotExist(lerr) {
+				return current, nil
+			}
+			return "", lerr
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			return current, nil
+		}
+		dest, rerr := readlinkFn(current)
+		if rerr != nil {
+			return "", rerr
+		}
+		if !filepath.IsAbs(dest) {
+			dest = filepath.Join(filepath.Dir(current), dest)
+		}
+		current = filepath.Clean(dest)
+	}
+	return "", errors.New("too many symlink levels")
+}
+
+// writeFileAtomic 先解析目标符号链接并在真实目标所在目录创建临时文件落盘，再原子替换目标文件。
 func writeFileAtomic(targetPath string, data []byte) (os.FileInfo, error) {
+	writeTarget, err := resolveSymlinkWriteTarget(targetPath)
+	if err != nil {
+		return nil, err
+	}
+
 	perm := os.FileMode(0o666)
-	if existing, err := os.Stat(targetPath); err == nil {
+	if existing, err := os.Stat(writeTarget); err == nil {
 		if existing.IsDir() {
-			return nil, fmt.Errorf("target %s is a directory", targetPath)
+			return nil, fmt.Errorf("target %s is a directory", writeTarget)
 		}
 		perm = existing.Mode().Perm()
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
 
-	dir := filepath.Dir(targetPath)
+	dir := filepath.Dir(writeTarget)
 	tmpFile, err := os.CreateTemp(dir, ".foolscap-tmp-*")
 	if err != nil {
 		return nil, err
@@ -989,12 +1186,12 @@ func writeFileAtomic(targetPath string, data []byte) (os.FileInfo, error) {
 	}
 	_ = os.Chmod(tmpPath, perm)
 
-	if err := replaceFileAtomic(tmpPath, targetPath); err != nil {
+	if err := replaceFileAtomic(tmpPath, writeTarget); err != nil {
 		return nil, err
 	}
 	committed = true
 
-	return os.Stat(targetPath)
+	return os.Stat(writeTarget)
 }
 
 // validateExternalURL 只允许 http、https 和 mailto 协议。
@@ -1147,6 +1344,35 @@ func isUnsafeLocalPath(p string) bool {
 	return strings.HasPrefix(normalized, "//") ||
 		strings.HasPrefix(normalized, "/?/") ||
 		strings.HasPrefix(normalized, "/./")
+}
+
+// isValidUNCFilePath 判定路径是否为合法的 Windows UNC 文件路径（\\server\share\path...），排除设备路径、缺失共享名及保留设备名。
+func isValidUNCFilePath(p string) bool {
+	if p == "" || strings.ContainsRune(p, 0) || hasWindowsReservedDeviceName(p) {
+		return false
+	}
+	normalized := strings.ReplaceAll(p, `\`, `/`)
+	if !strings.HasPrefix(normalized, "//") || strings.HasPrefix(normalized, "///") {
+		return false
+	}
+	parts := strings.Split(normalized[2:], "/")
+	if len(parts) < 3 {
+		return false
+	}
+	server := strings.TrimSpace(parts[0])
+	share := strings.TrimSpace(parts[1])
+	if server == "" || share == "" || server == "." || server == ".." || server == "?" || share == "." || share == ".." {
+		return false
+	}
+	if strings.ContainsAny(server, `:*?"<>|`) || strings.ContainsAny(share, `:*?"<>|`) {
+		return false
+	}
+	for _, seg := range parts[2:] {
+		if seg != "" && seg != "." && seg != ".." {
+			return true
+		}
+	}
+	return false
 }
 
 func hasWindowsReservedDeviceName(p string) bool {

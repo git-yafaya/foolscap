@@ -21,30 +21,45 @@ import (
 	"unicode/utf16"
 )
 
-// buildMinimalSFNTWithName 构造带有合法 SFNT 头与 name 表的最小测试 TTF 字节流。
-func buildMinimalSFNTWithName(familyName string, langID uint16, nameID uint16) []byte {
-	u16 := utf16.Encode([]rune(familyName))
-	strBytes := make([]byte, len(u16)*2)
-	for i, code := range u16 {
-		binary.BigEndian.PutUint16(strBytes[i*2:i*2+2], code)
+type sfntTestNameRecord struct {
+	nameID uint16
+	langID uint16
+	text   string
+}
+
+// buildMinimalSFNTWithRecords 构造带有多条 name 记录的最小测试 TTF 字节流。
+func buildMinimalSFNTWithRecords(records []sfntTestNameRecord, extraSalt string) []byte {
+	encoded := make([][]byte, len(records))
+	for i, rec := range records {
+		u16 := utf16.Encode([]rune(rec.text))
+		b := make([]byte, len(u16)*2)
+		for j, code := range u16 {
+			binary.BigEndian.PutUint16(b[j*2:j*2+2], code)
+		}
+		encoded[i] = b
 	}
 
-	// name 表：6 字节头 + 1 条 12 字节记录 + UTF-16BE 字符串数据。
-	storageOff := uint16(6 + 12)
+	storageOff := uint16(6 + len(records)*12)
 	var nameBuf bytes.Buffer
 	_ = binary.Write(&nameBuf, binary.BigEndian, uint16(0)) // format
-	_ = binary.Write(&nameBuf, binary.BigEndian, uint16(1)) // count
+	_ = binary.Write(&nameBuf, binary.BigEndian, uint16(len(records)))
 	_ = binary.Write(&nameBuf, binary.BigEndian, storageOff)
-	_ = binary.Write(&nameBuf, binary.BigEndian, uint16(3)) // platformID: Windows
-	_ = binary.Write(&nameBuf, binary.BigEndian, uint16(1)) // encodingID: Unicode BMP
-	_ = binary.Write(&nameBuf, binary.BigEndian, langID)    // languageID
-	_ = binary.Write(&nameBuf, binary.BigEndian, nameID)    // nameID
-	_ = binary.Write(&nameBuf, binary.BigEndian, uint16(len(strBytes)))
-	_ = binary.Write(&nameBuf, binary.BigEndian, uint16(0)) // string offset
-	nameBuf.Write(strBytes)
+
+	strOffset := uint16(0)
+	for i, rec := range records {
+		_ = binary.Write(&nameBuf, binary.BigEndian, uint16(3)) // platformID: Windows
+		_ = binary.Write(&nameBuf, binary.BigEndian, uint16(1)) // encodingID: Unicode BMP
+		_ = binary.Write(&nameBuf, binary.BigEndian, rec.langID)
+		_ = binary.Write(&nameBuf, binary.BigEndian, rec.nameID)
+		_ = binary.Write(&nameBuf, binary.BigEndian, uint16(len(encoded[i])))
+		_ = binary.Write(&nameBuf, binary.BigEndian, strOffset)
+		strOffset += uint16(len(encoded[i]))
+	}
+	for _, b := range encoded {
+		nameBuf.Write(b)
+	}
 	nameTable := nameBuf.Bytes()
 
-	// SFNT 12 字节偏移表 + 1 条 16 字节表目录项 + name 表数据。
 	tableOffset := uint32(12 + 16)
 	var out bytes.Buffer
 	out.Write([]byte{0x00, 0x01, 0x00, 0x00})             // sfntVersion (TrueType)
@@ -57,7 +72,17 @@ func buildMinimalSFNTWithName(familyName string, langID uint16, nameID uint16) [
 	_ = binary.Write(&out, binary.BigEndian, tableOffset) // offset
 	_ = binary.Write(&out, binary.BigEndian, uint32(len(nameTable)))
 	out.Write(nameTable)
+	if extraSalt != "" {
+		out.WriteString(extraSalt)
+	}
 	return out.Bytes()
+}
+
+// buildMinimalSFNTWithName 构造带有合法 SFNT 头与 name 表的最小测试 TTF 字节流。
+func buildMinimalSFNTWithName(familyName string, langID uint16, nameID uint16) []byte {
+	return buildMinimalSFNTWithRecords([]sfntTestNameRecord{
+		{nameID: nameID, langID: langID, text: familyName},
+	}, "")
 }
 
 // buildTestTarGz 构造包含给定文件的最小 .tar.gz 字节流，供 npmmirror 镜像提取测试使用。
@@ -648,5 +673,123 @@ func TestImportLoadAndRemoveLocalFontRoundTrip(t *testing.T) {
 	}
 	if len(stateFiltered.Imported) != 0 || len(stateFiltered.DownloadedIDs) != 0 {
 		t.Fatalf("expected stale imported and corrupt managed fonts to be filtered out, got %+v", stateFiltered)
+	}
+}
+
+func TestImportSameFamilyDifferentWeightsProduceDistinctLabelsAndIDs(t *testing.T) {
+	tmp := t.TempDir()
+	app := NewApp(nil)
+	app.dataDir = filepath.Join(tmp, "Foolscap")
+
+	// 1. 标准 Full Font Name（nameID 4）：Arial Regular 与 Arial Bold 各自得到清晰可区分的名称。
+	arialRegBytes := buildMinimalSFNTWithRecords([]sfntTestNameRecord{
+		{nameID: 1, langID: 0x0409, text: "Arial"},
+		{nameID: 2, langID: 0x0409, text: "Regular"},
+		{nameID: 4, langID: 0x0409, text: "Arial"},
+	}, "reg")
+	arialBoldBytes := buildMinimalSFNTWithRecords([]sfntTestNameRecord{
+		{nameID: 1, langID: 0x0409, text: "Arial"},
+		{nameID: 2, langID: 0x0409, text: "Bold"},
+		{nameID: 4, langID: 0x0409, text: "Arial Bold"},
+	}, "bold")
+
+	arialRegPath := filepath.Join(tmp, "Arial.ttf")
+	arialBoldPath := filepath.Join(tmp, "Arial Bold.ttf")
+	if err := os.WriteFile(arialRegPath, arialRegBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(arialBoldPath, arialBoldBytes, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	regPayload, err := app.importLocalFontFromPath(arialRegPath)
+	if err != nil {
+		t.Fatalf("import Arial Regular failed: %v", err)
+	}
+	boldPayload, err := app.importLocalFontFromPath(arialBoldPath)
+	if err != nil {
+		t.Fatalf("import Arial Bold failed: %v", err)
+	}
+	if regPayload.ID == boldPayload.ID {
+		t.Fatalf("expected distinct IDs for different weights, both %q", regPayload.ID)
+	}
+	if regPayload.Label != "Arial" || boldPayload.Label != "Arial Bold" {
+		t.Fatalf("expected distinct labels Arial vs Arial Bold, got %q vs %q", regPayload.Label, boldPayload.Label)
+	}
+	if regPayload.Family == boldPayload.Family {
+		t.Fatalf("expected distinct families for different weights, both %q", regPayload.Family)
+	}
+
+	// 2. 缺少 nameID 4 时组合 Typographic Family/Subfamily（16 + 17）。
+	lightBytes := buildMinimalSFNTWithRecords([]sfntTestNameRecord{
+		{nameID: 16, langID: 0x0409, text: "Source Han Sans"},
+		{nameID: 17, langID: 0x0409, text: "Light"},
+	}, "light")
+	heavyBytes := buildMinimalSFNTWithRecords([]sfntTestNameRecord{
+		{nameID: 16, langID: 0x0409, text: "Source Han Sans"},
+		{nameID: 17, langID: 0x0409, text: "Heavy"},
+	}, "heavy")
+	if got := parseSFNTFamilyName(lightBytes); got != "Source Han Sans Light" {
+		t.Fatalf("expected 'Source Han Sans Light', got %q", got)
+	}
+	if got := parseSFNTFamilyName(heavyBytes); got != "Source Han Sans Heavy" {
+		t.Fatalf("expected 'Source Han Sans Heavy', got %q", got)
+	}
+
+	// 3. 当两个不同字体文件仅有完全相同的 nameID 1（无字重元数据）时，自动通过文件名主干与 ID 去重，绝不同名冲突或覆盖。
+	sameMeta1 := buildMinimalSFNTWithRecords([]sfntTestNameRecord{
+		{nameID: 1, langID: 0x0409, text: "PlainFamily"},
+	}, "weight-400")
+	sameMeta2 := buildMinimalSFNTWithRecords([]sfntTestNameRecord{
+		{nameID: 1, langID: 0x0409, text: "PlainFamily"},
+	}, "weight-700")
+	sameMeta3 := buildMinimalSFNTWithRecords([]sfntTestNameRecord{
+		{nameID: 1, langID: 0x0409, text: "PlainFamily"},
+	}, "weight-900")
+
+	p1 := filepath.Join(tmp, "PlainFamily-Regular.ttf")
+	p2 := filepath.Join(tmp, "PlainFamily-Bold.ttf")
+	subDir := filepath.Join(tmp, "extra")
+	if err := os.MkdirAll(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	p3 := filepath.Join(subDir, "PlainFamily-Bold.ttf")
+	for p, data := range map[string][]byte{p1: sameMeta1, p2: sameMeta2, p3: sameMeta3} {
+		if err := os.WriteFile(p, data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	m1, err := app.importLocalFontFromPath(p1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m2, err := app.importLocalFontFromPath(p2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m3, err := app.importLocalFontFromPath(p3)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m1.Label == m2.Label || m1.Label == m3.Label || m2.Label == m3.Label {
+		t.Fatalf("expected all 3 colliding font imports to get distinct labels: %q, %q, %q", m1.Label, m2.Label, m3.Label)
+	}
+	if m1.ID == m2.ID || m2.ID == m3.ID || m1.ID == m3.ID {
+		t.Fatalf("expected all 3 colliding font imports to get distinct IDs: %q, %q, %q", m1.ID, m2.ID, m3.ID)
+	}
+
+	// 重复导入同一文件仍保持幂等，不产生新条目。
+	m2Again, err := app.importLocalFontFromPath(p2)
+	if err != nil || m2Again.ID != m2.ID || m2Again.Label != m2.Label {
+		t.Fatalf("re-import should stay idempotent: first=(%q,%q) second=(%q,%q) err=%v", m2.ID, m2.Label, m2Again.ID, m2Again.Label, err)
+	}
+
+	state, err := app.GetFontsState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(state.Imported) != 5 {
+		t.Fatalf("expected 5 distinct imported fonts in manifest, got %d: %+v", len(state.Imported), state.Imported)
 	}
 }

@@ -9,3 +9,8 @@ import "os"
 func replaceFileAtomic(src, dst string) error {
 	return os.Rename(src, dst)
 }
+
+// moveFileAtomic 在非 Windows 平台下将源文件原子重命名为目标路径。
+func moveFileAtomic(src, dst string) error {
+	return os.Rename(src, dst)
+}

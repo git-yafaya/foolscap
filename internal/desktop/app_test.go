@@ -441,6 +441,328 @@ func TestSaveFileDialogFiltersAndRenameOnSave(t *testing.T) {
 			t.Fatalf("old file must remain intact after write failure: got=%q err=%v", got, err)
 		}
 	})
+
+	t.Run("rename_old_file_remove_failure_reports_warning_fields", func(t *testing.T) {
+		dir := t.TempDir()
+		app := NewApp(nil)
+		oldPath := filepath.Join(dir, "note.txt")
+		newPath := filepath.Join(dir, "note.md")
+
+		initial, err := app.SaveFile(SaveRequest{Name: "note.txt", Path: oldPath, Bytes: []byte("before\n")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		app.removeFileFn = func(string) error {
+			return os.ErrPermission
+		}
+
+		res, err := app.SaveFile(SaveRequest{
+			Name:            "note.txt",
+			Path:            oldPath,
+			Bytes:           []byte("# after\n"),
+			ExpectedModTime: initial.ModTime,
+			RenameTo:        "note.md",
+		})
+		if err != nil || res == nil || res.Conflict || res.DestExists {
+			t.Fatalf("rename with remove failure should still succeed: res=%+v err=%v", res, err)
+		}
+		if res.Name != "note.md" || res.Path != newPath {
+			t.Fatalf("unexpected rename metadata: %+v", res)
+		}
+		if !res.OldFileRemoveFailed || res.OldFileName != "note.txt" {
+			t.Fatalf("expected OldFileRemoveFailed=true and OldFileName=note.txt, got %+v", res)
+		}
+		if got, err := os.ReadFile(newPath); err != nil || string(got) != "# after\n" {
+			t.Fatalf("new file content mismatch: got=%q err=%v", got, err)
+		}
+		if got, err := os.ReadFile(oldPath); err != nil || string(got) != "before\n" {
+			t.Fatalf("old file should still remain on disk when remove fails: got=%q err=%v", got, err)
+		}
+		encoded, err := json.Marshal(res)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Contains(encoded, []byte(`"oldFileRemoveFailed":true`)) || !bytes.Contains(encoded, []byte(`"oldFileName":"note.txt"`)) {
+			t.Fatalf("expected oldFileRemoveFailed & oldFileName in JSON, got %s", encoded)
+		}
+	})
+}
+
+type fakeModeFileInfo struct {
+	name string
+	mode os.FileMode
+}
+
+func (f fakeModeFileInfo) Name() string       { return f.name }
+func (f fakeModeFileInfo) Size() int64        { return 0 }
+func (f fakeModeFileInfo) Mode() os.FileMode  { return f.mode }
+func (f fakeModeFileInfo) ModTime() time.Time { return time.Time{} }
+func (f fakeModeFileInfo) IsDir() bool        { return f.mode.IsDir() }
+func (f fakeModeFileInfo) Sys() any           { return nil }
+
+func TestResolveSymlinkWriteTargetAndSaveFilePreservesLinkPath(t *testing.T) {
+	dir := t.TempDir()
+	realDir := filepath.Join(dir, "real")
+	linkDir := filepath.Join(dir, "links")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	realFile := filepath.Join(realDir, "target.txt")
+	linkFile := filepath.Join(linkDir, "alias.txt")
+	if err := os.WriteFile(realFile, []byte("old-target\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 普通文件与不存在文件保持原路径，不触发 EvalSymlinks。
+	evalCalled := false
+	gotRegular, err := resolveSymlinkTargetWithFS(
+		realFile,
+		func(string) (os.FileInfo, error) { return fakeModeFileInfo{name: "target.txt", mode: 0o644}, nil },
+		func(string) (string, error) { evalCalled = true; return "", nil },
+		func(string) (string, error) { return "", nil },
+	)
+	if err != nil || gotRegular != realFile || evalCalled {
+		t.Fatalf("regular file resolve = (%q, %v) evalCalled=%v", gotRegular, err, evalCalled)
+	}
+	gotMissing, err := resolveSymlinkTargetWithFS(
+		filepath.Join(dir, "new.txt"),
+		func(string) (os.FileInfo, error) { return nil, os.ErrNotExist },
+		func(string) (string, error) { evalCalled = true; return "", nil },
+		func(string) (string, error) { return "", nil },
+	)
+	if err != nil || gotMissing != filepath.Join(dir, "new.txt") || evalCalled {
+		t.Fatalf("missing file resolve = (%q, %v) evalCalled=%v", gotMissing, err, evalCalled)
+	}
+
+	// 2. 有效符号链接解析到真实目录目标。
+	gotLinked, err := resolveSymlinkTargetWithFS(
+		linkFile,
+		func(string) (os.FileInfo, error) { return fakeModeFileInfo{name: "alias.txt", mode: os.ModeSymlink}, nil },
+		func(string) (string, error) { return realFile, nil },
+		func(string) (string, error) { return "", errors.New("unused") },
+	)
+	if err != nil || gotLinked != realFile {
+		t.Fatalf("active symlink resolve = (%q, %v), want %q", gotLinked, err, realFile)
+	}
+
+	// 3. 悬空相对符号链接沿链解析最终真实目标；循环符号链接报错。
+	danglingTarget := filepath.Join(realDir, "recreated.txt")
+	gotDangling, err := resolveSymlinkTargetWithFS(
+		linkFile,
+		func(p string) (os.FileInfo, error) {
+			if p == linkFile {
+				return fakeModeFileInfo{name: "alias.txt", mode: os.ModeSymlink}, nil
+			}
+			return nil, os.ErrNotExist
+		},
+		func(string) (string, error) { return "", os.ErrNotExist },
+		func(string) (string, error) { return filepath.Join("..", "real", "recreated.txt"), nil },
+	)
+	if err != nil || gotDangling != danglingTarget {
+		t.Fatalf("dangling symlink resolve = (%q, %v), want %q", gotDangling, err, danglingTarget)
+	}
+	if _, err := resolveSymlinkTargetWithFS(
+		linkFile,
+		func(string) (os.FileInfo, error) { return fakeModeFileInfo{name: "loop", mode: os.ModeSymlink}, nil },
+		func(string) (string, error) { return "", os.ErrNotExist },
+		func(string) (string, error) { return linkFile, nil },
+	); err == nil {
+		t.Fatalf("expected symlink loop to return error")
+	}
+
+	// 4. SaveFile 普通保存通过解析后的真实路径原子写入，同时保留 SaveResult.Path 为链接路径；RenameTo 不解析旧链接。
+	app := NewApp(nil)
+	resolveCalls := 0
+	app.resolveSymlinkFn = func(p string) (string, error) {
+		resolveCalls++
+		if p == linkFile {
+			return realFile, nil
+		}
+		return p, nil
+	}
+	res, err := app.SaveFile(SaveRequest{
+		Name:  "alias.txt",
+		Path:  linkFile,
+		Bytes: []byte("saved-through-link\n"),
+	})
+	if err != nil || res == nil || res.Path != linkFile || res.Name != "alias.txt" || resolveCalls != 1 {
+		t.Fatalf("SaveFile via resolved symlink failed: res=%+v calls=%d err=%v", res, resolveCalls, err)
+	}
+	if got, err := os.ReadFile(realFile); err != nil || string(got) != "saved-through-link\n" {
+		t.Fatalf("real target not written: got=%q err=%v", got, err)
+	}
+	if _, err := os.Stat(linkFile); !os.IsNotExist(err) {
+		t.Fatalf("SaveFile should have written to realFile rather than creating regular file at linkFile")
+	}
+
+	// RenameTo 时不得调用 resolveSymlinkFn 解析旧路径。
+	oldPlain := filepath.Join(linkDir, "plain.txt")
+	if err := os.WriteFile(oldPlain, []byte("plain"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	renameRes, err := app.SaveFile(SaveRequest{
+		Name:     "plain.txt",
+		Path:     oldPlain,
+		Bytes:    []byte("# md"),
+		RenameTo: "plain.md",
+	})
+	if err != nil || renameRes == nil || renameRes.Name != "plain.md" || resolveCalls != 1 {
+		t.Fatalf("RenameTo should not invoke resolveSymlinkFn: res=%+v calls=%d err=%v", renameRes, resolveCalls, err)
+	}
+}
+
+func TestSaveFilePreservesSymlinkTarget(t *testing.T) {
+	realDir := filepath.Join(t.TempDir(), "real")
+	linkDir := filepath.Join(t.TempDir(), "links")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	realFile := filepath.Join(realDir, "target.txt")
+	if err := os.WriteFile(realFile, []byte("old-target\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	linkFile := filepath.Join(linkDir, "alias.txt")
+	if err := os.Symlink(realFile, linkFile); err != nil {
+		t.Skipf("symlink creation unavailable in current environment: %v", err)
+	}
+
+	app := NewApp(nil)
+	res, err := app.SaveFile(SaveRequest{
+		Name:  "alias.txt",
+		Path:  linkFile,
+		Bytes: []byte("updated-via-symlink\n"),
+	})
+	if err != nil || res == nil || res.Conflict {
+		t.Fatalf("SaveFile via symlink failed: res=%+v err=%v", res, err)
+	}
+	// 界面展示路径保持原始符号链接路径，真实文件得到更新且链接本身仍有效。
+	if res.Path != linkFile || res.Name != "alias.txt" {
+		t.Fatalf("SaveResult should preserve link path %q, got %+v", linkFile, res)
+	}
+	linfo, err := os.Lstat(linkFile)
+	if err != nil || linfo.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected %q to remain a symlink after SaveFile, linfo=%v err=%v", linkFile, linfo, err)
+	}
+	gotReal, err := os.ReadFile(realFile)
+	if err != nil || string(gotReal) != "updated-via-symlink\n" {
+		t.Fatalf("real target file not updated: got=%q err=%v", gotReal, err)
+	}
+
+	// 直接调用 writeFileAtomic 同样必须保留符号链接并写入真实目标。
+	if _, err := writeFileAtomic(linkFile, []byte("direct-atomic-update\n")); err != nil {
+		t.Fatalf("writeFileAtomic via symlink failed: %v", err)
+	}
+	linfo2, err := os.Lstat(linkFile)
+	if err != nil || linfo2.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf("expected %q to remain a symlink after writeFileAtomic, linfo=%v err=%v", linkFile, linfo2, err)
+	}
+	gotReal2, err := os.ReadFile(realFile)
+	if err != nil || string(gotReal2) != "direct-atomic-update\n" {
+		t.Fatalf("real target file not updated by writeFileAtomic: got=%q err=%v", gotReal2, err)
+	}
+}
+
+func TestReadFilesBatchOpenFilesBatchAndStartupBatch(t *testing.T) {
+	dir := t.TempDir()
+	ok1 := filepath.Join(dir, "ok1.txt")
+	ok2 := filepath.Join(dir, "中文.md")
+	missing := filepath.Join(dir, "missing.txt")
+	subDir := filepath.Join(dir, "sub")
+	oversized := filepath.Join(dir, "huge.log")
+
+	if err := os.WriteFile(ok1, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(ok2, []byte("# 标题"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(subDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f, err := os.Create(oversized)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := f.Truncate(maxFileBytes + 1); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	app := NewApp(nil)
+
+	// 1. 混合打开：正常文件全部打开，失败文件汇总文件名与原因。
+	res, err := app.ReadFilesBatch([]string{ok1, missing, oversized, subDir, ok2})
+	if err != nil || res == nil {
+		t.Fatalf("ReadFilesBatch failed: res=%+v err=%v", res, err)
+	}
+	if len(res.Files) != 2 || res.Files[0].Path != ok1 || res.Files[1].Path != ok2 {
+		t.Fatalf("expected 2 valid files, got %+v", res.Files)
+	}
+	if len(res.Errors) != 2 {
+		t.Fatalf("expected 2 error messages, got %+v", res.Errors)
+	}
+	if !strings.Contains(res.Errors[0], "missing.txt") || !strings.Contains(res.Errors[0], "找不到") {
+		t.Fatalf("unexpected missing file error: %q", res.Errors[0])
+	}
+	if !strings.Contains(res.Errors[1], "huge.log") || !strings.Contains(res.Errors[1], "100 MB") {
+		t.Fatalf("unexpected oversized file error: %q", res.Errors[1])
+	}
+
+	// 2. 单个文件且超过 100 MB 时保持原有提示文案。
+	singleHuge, err := app.ReadFilesBatch([]string{oversized})
+	if err != nil || singleHuge == nil || len(singleHuge.Files) != 0 || len(singleHuge.Errors) != 1 || singleHuge.Errors[0] != errFileTooLarge {
+		t.Fatalf("expected single oversized file exact prompt %q, got %+v err=%v", errFileTooLarge, singleHuge, err)
+	}
+
+	// 3. OpenFilesBatch 支持取消（空非 nil Files）与混合多选打开。
+	app.openMultipleFilesDialogFn = func(context.Context, runtime.OpenDialogOptions) ([]string, error) {
+		return nil, nil
+	}
+	cancelled, err := app.OpenFilesBatch()
+	if err != nil || cancelled == nil || cancelled.Files == nil || len(cancelled.Files) != 0 || len(cancelled.Errors) != 0 {
+		t.Fatalf("cancelled OpenFilesBatch = (%+v, %v)", cancelled, err)
+	}
+	app.openMultipleFilesDialogFn = func(context.Context, runtime.OpenDialogOptions) ([]string, error) {
+		return []string{ok1, missing}, nil
+	}
+	opened, err := app.OpenFilesBatch()
+	if err != nil || opened == nil || len(opened.Files) != 1 || opened.Files[0].Path != ok1 || len(opened.Errors) != 1 {
+		t.Fatalf("mixed OpenFilesBatch = (%+v, %v)", opened, err)
+	}
+
+	// 4. ConsumeStartupFilesBatch 在个别启动文件失败时仍返回有效文件。
+	startupApp := NewApp([]string{missing, ok2, oversized})
+	startupRes, err := startupApp.ConsumeStartupFilesBatch()
+	if err != nil || startupRes == nil || len(startupRes.Files) != 1 || startupRes.Files[0].Path != ok2 || len(startupRes.Errors) != 2 {
+		t.Fatalf("ConsumeStartupFilesBatch = (%+v, %v)", startupRes, err)
+	}
+	secondRes, err := startupApp.ConsumeStartupFilesBatch()
+	if err != nil || secondRes == nil || len(secondRes.Files) != 0 || len(secondRes.Errors) != 0 {
+		t.Fatalf("second ConsumeStartupFilesBatch = (%+v, %v)", secondRes, err)
+	}
+
+	// 5. 启用二进制大文件桥接时，同批失败不得销毁已注册有效大文件的 blobToken。
+	blobApp := NewApp(nil)
+	_ = blobApp.BlobHTTPHandler()
+	bigValid := filepath.Join(dir, "big_ok.txt")
+	if err := os.WriteFile(bigValid, bytes.Repeat([]byte("a"), blobTransferThreshold+1024), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	blobBatch, err := blobApp.ReadFilesBatch([]string{bigValid, missing})
+	if err != nil || len(blobBatch.Files) != 1 || blobBatch.Files[0].BlobToken == "" || len(blobBatch.Errors) != 1 {
+		t.Fatalf("blob ReadFilesBatch = (%+v, %v)", blobBatch, err)
+	}
+	if _, ok := blobApp.popPendingBlob(blobBatch.Files[0].BlobToken); !ok {
+		t.Fatalf("expected valid blobToken to remain registered after sibling file error")
+	}
 }
 
 func TestReadFileMissingAndSizeLimitAndDirectorySkip(t *testing.T) {
@@ -525,8 +847,9 @@ func TestStatFilesAndRevealInExplorer(t *testing.T) {
 		got, err := app.StatFiles([]string{
 			"",
 			"relative/a.md",
-			`\\evil-server\share\a.md`,
 			`\\.\PhysicalDrive0`,
+			`\\?\C:\Windows\win.ini`,
+			`\\server\onlyshare`,
 			subDir,
 			fileA,
 			missingFile,
@@ -546,6 +869,87 @@ func TestStatFilesAndRevealInExplorer(t *testing.T) {
 		}
 		if got[2].Path != fileB || !got[2].Exists || got[2].Size != 11 {
 			t.Fatalf("unexpected stat for fileB: %+v", got[2])
+		}
+	})
+
+	t.Run("stat_files_allows_valid_unc_shares_and_blocks_devices", func(t *testing.T) {
+		// 校验合法 UNC 与非法/设备路径分类
+		for _, valid := range []string{
+			`\\fileserver\docs\note.md`,
+			`//fileserver/docs/sub/中文.txt`,
+			`\\192.168.1.5\share\a.md`,
+		} {
+			if !isValidUNCFilePath(valid) {
+				t.Fatalf("expected %q to be valid UNC file path", valid)
+			}
+		}
+		for _, invalid := range []string{
+			"",
+			`\\.\PhysicalDrive0`,
+			`\\?\C:\Windows\win.ini`,
+			`\\?\UNC\server\share\a.md`,
+			`\\server`,
+			`\\server\share`,
+			`\\server\share\`,
+			`///server/share/a.md`,
+			`\\server\share\CON`,
+			`\\..\share\a.md`,
+			fileA,
+		} {
+			if isValidUNCFilePath(invalid) {
+				t.Fatalf("expected %q to be rejected by isValidUNCFilePath", invalid)
+			}
+		}
+
+		statA, err := os.Stat(fileA)
+		if err != nil {
+			t.Fatal(err)
+		}
+		uncOnline := filepath.Clean(`\\fileserver\docs\note.md`)
+		uncMissing := filepath.Clean(`\\fileserver\docs\deleted.md`)
+		uncOffline := filepath.Clean(`\\offline-host\docs\temp.md`)
+
+		var statCalled []string
+		uncApp := NewApp(nil)
+		uncApp.statFileFn = func(p string) (os.FileInfo, error) {
+			statCalled = append(statCalled, p)
+			switch p {
+			case uncOnline:
+				return statA, nil
+			case uncMissing:
+				return nil, os.ErrNotExist
+			case uncOffline:
+				return nil, errors.New("network path not found")
+			default:
+				return nil, os.ErrNotExist
+			}
+		}
+
+		got, err := uncApp.StatFiles([]string{
+			uncOnline,
+			uncMissing,
+			uncOffline,
+			`\\.\PhysicalDrive0`,
+			`\\?\C:\Windows\win.ini`,
+			`\\fileserver\onlyshare`,
+			`\\fileserver\docs\CON`,
+		})
+		if err != nil {
+			t.Fatalf("StatFiles(UNC) failed: %v", err)
+		}
+		// 非法/设备路径绝不调用底层 statFileFn。
+		if len(statCalled) != 3 {
+			t.Fatalf("expected statFileFn called only for 3 valid UNC paths, got %+v", statCalled)
+		}
+		// 在线文件返回 Exists=true，确认删除返回 Exists=false，网络错误不误判为不存在。
+		if len(got) != 2 {
+			t.Fatalf("expected 2 results (online + missing, omitting network error), got %+v", got)
+		}
+		if got[0].Path != uncOnline || !got[0].Exists || got[0].ModTime != statA.ModTime().UnixMilli() || got[0].Size != statA.Size() {
+			t.Fatalf("unexpected online UNC stat: %+v", got[0])
+		}
+		if got[1].Path != uncMissing || got[1].Exists {
+			t.Fatalf("unexpected missing UNC stat: %+v", got[1])
 		}
 	})
 

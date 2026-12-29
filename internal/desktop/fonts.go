@@ -440,7 +440,6 @@ func (a *App) importLocalFontFromPath(srcPath string) (*FontBinaryPayload, error
 	fileName := id + canonicalExt
 
 	label := extractFontDisplayName(data, cleanSrc)
-	family := sanitizeCSSFamilyName(label, id)
 
 	fontsDir, err := a.resolveFontsBaseDir()
 	if err != nil {
@@ -455,6 +454,10 @@ func (a *App) importLocalFontFromPath(srcPath string) (*FontBinaryPayload, error
 		return nil, errors.New("无法创建本地字体缓存目录。")
 	}
 
+	entries := loadValidImportedManifest(importedDir)
+	label = disambiguateImportedFontLabel(label, cleanSrc, id, entries)
+	family := sanitizeCSSFamilyName(label, id)
+
 	targetPath := filepath.Join(importedDir, fileName)
 	if _, err := writeFileAtomic(targetPath, data); err != nil {
 		return nil, errors.New("无法保存导入的字体文件，磁盘空间可能不足。")
@@ -467,7 +470,6 @@ func (a *App) importLocalFontFromPath(srcPath string) (*FontBinaryPayload, error
 		FileName: fileName,
 		Format:   format,
 	}
-	entries := loadValidImportedManifest(importedDir)
 	updated := false
 	for i := range entries {
 		if entries[i].ID == id {
@@ -840,20 +842,58 @@ func isSafeImportedFileName(name string) bool {
 	return filepath.Base(name) == name
 }
 
-// extractFontDisplayName 优先从 SFNT name 表解析可读字体名称，失败或 WOFF2 时回退到清理后的文件名主干。
+// extractFontDisplayName 优先从 SFNT name 表解析含字重/样式的完整字体名称，失败或 WOFF2 时回退到清理后的文件名主干。
 func extractFontDisplayName(data []byte, srcPath string) string {
 	if parsed := sanitizeFontDisplayName(parseSFNTFamilyName(data)); parsed != "" {
 		return parsed
 	}
-	stem := strings.TrimSuffix(filepath.Base(srcPath), filepath.Ext(srcPath))
-	stem = strings.ReplaceAll(stem, "_", " ")
-	if fallback := sanitizeFontDisplayName(stem); fallback != "" {
+	if fallback := fontFileStem(srcPath); fallback != "" {
 		return fallback
 	}
 	return "自定义字体"
 }
 
-// parseSFNTFamilyName 安全解析 TTF/OTF/TTC 字体内的 SFNT name 表，提取优先字体族名称。
+func fontFileStem(srcPath string) string {
+	stem := strings.TrimSuffix(filepath.Base(srcPath), filepath.Ext(srcPath))
+	stem = strings.ReplaceAll(stem, "_", " ")
+	return sanitizeFontDisplayName(stem)
+}
+
+// disambiguateImportedFontLabel 当新导入的不同字体文件与既有条目重名时，用文件名主干或唯一 ID 区分显示名称，避免列表同名冲突。
+func disambiguateImportedFontLabel(label string, srcPath string, id string, existing []ImportedFontMeta) string {
+	collides := func(candidate string) bool {
+		candFamily := sanitizeCSSFamilyName(candidate, id)
+		for _, entry := range existing {
+			if entry.ID == id {
+				continue
+			}
+			if strings.EqualFold(entry.Label, candidate) || strings.EqualFold(entry.Family, candFamily) {
+				return true
+			}
+		}
+		return false
+	}
+
+	if !collides(label) {
+		return label
+	}
+
+	if stem := fontFileStem(srcPath); stem != "" && !strings.EqualFold(stem, label) {
+		var candidate string
+		if strings.Contains(strings.ToLower(stem), strings.ToLower(label)) {
+			candidate = stem
+		} else {
+			candidate = sanitizeFontDisplayName(fmt.Sprintf("%s (%s)", label, stem))
+		}
+		if candidate != "" && !collides(candidate) {
+			return candidate
+		}
+	}
+
+	return sanitizeFontDisplayName(fmt.Sprintf("%s (%s)", label, id))
+}
+
+// parseSFNTFamilyName 安全解析 TTF/OTF/TTC 字体内的 SFNT name 表，优先提取含字重的完整名称（nameID 4）或家族+子族组合（16/17、1/2）。
 func parseSFNTFamilyName(data []byte) string {
 	if len(data) < 12 {
 		return ""
@@ -908,8 +948,11 @@ func parseSFNTFamilyName(data []byte) string {
 		return ""
 	}
 
-	bestScore := -1
-	bestName := ""
+	type scoredName struct {
+		text  string
+		score int
+	}
+	bestByID := make(map[uint16]scoredName, 5)
 	for i := 0; i < count; i++ {
 		rec := nameTable[6+i*12 : 6+(i+1)*12]
 		platformID := binary.BigEndian.Uint16(rec[0:2])
@@ -919,8 +962,8 @@ func parseSFNTFamilyName(data []byte) string {
 		strLen := int(binary.BigEndian.Uint16(rec[8:10]))
 		strOff := int(binary.BigEndian.Uint16(rec[10:12]))
 
-		// 仅提取字体族名称：nameID 16（Typographic Family）与 nameID 1（Font Family）。
-		if nameID != 1 && nameID != 16 {
+		// 提取完整字体名（4）、排版家族/子族（16/17）与兼容家族/子族（1/2）。
+		if nameID != 1 && nameID != 2 && nameID != 4 && nameID != 16 && nameID != 17 {
 			continue
 		}
 		start := storageOffset + strOff
@@ -935,13 +978,52 @@ func parseSFNTFamilyName(data []byte) string {
 			continue
 		}
 
-		score := scoreSFNTNameRecord(platformID, encodingID, languageID, nameID)
-		if score > bestScore {
-			bestScore = score
-			bestName = decoded
+		score := scoreSFNTPlatformLang(platformID, encodingID, languageID)
+		if cur, exists := bestByID[nameID]; !exists || score > cur.score {
+			bestByID[nameID] = scoredName{text: decoded, score: score}
 		}
 	}
-	return bestName
+
+	baseFamily, baseScore := bestByID[16].text, bestByID[16].score
+	if baseFamily == "" {
+		baseFamily, baseScore = bestByID[1].text, bestByID[1].score
+	}
+	subfamily := bestByID[17].text
+	if subfamily == "" {
+		subfamily = bestByID[2].text
+	}
+	fullName, fullScore := bestByID[4].text, bestByID[4].score
+
+	if fullName != "" {
+		// 若字体仅提供了英文 nameID 4 但有中文排版家族名（16），优先拼装中文家族名与字重。
+		if baseFamily != "" && baseScore > fullScore {
+			return appendSFNTSubfamily(baseFamily, subfamily)
+		}
+		return appendSFNTSubfamily(fullName, subfamily)
+	}
+	if baseFamily != "" {
+		return appendSFNTSubfamily(baseFamily, subfamily)
+	}
+	return ""
+}
+
+func appendSFNTSubfamily(base string, subfamily string) string {
+	if subfamily == "" || isDefaultFontSubfamily(subfamily) {
+		return base
+	}
+	if strings.Contains(strings.ToLower(base), strings.ToLower(subfamily)) {
+		return base
+	}
+	return sanitizeFontDisplayName(base + " " + subfamily)
+}
+
+func isDefaultFontSubfamily(sub string) bool {
+	switch strings.ToLower(strings.TrimSpace(sub)) {
+	case "regular", "normal", "常规", "标准":
+		return true
+	default:
+		return false
+	}
 }
 
 func decodeSFNTNameString(platformID, encodingID uint16, raw []byte) string {
@@ -969,13 +1051,8 @@ func decodeSFNTNameString(platformID, encodingID uint16, raw []byte) string {
 	}
 }
 
-func scoreSFNTNameRecord(platformID, encodingID, languageID, nameID uint16) int {
+func scoreSFNTPlatformLang(platformID, encodingID, languageID uint16) int {
 	score := 0
-	if nameID == 16 {
-		score += 40
-	} else {
-		score += 20
-	}
 	switch platformID {
 	case 3: // Windows Unicode
 		if encodingID == 1 || encodingID == 10 {
