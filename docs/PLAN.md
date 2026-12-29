@@ -21,7 +21,7 @@
 
 ## 当前进度
 
-Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，可执行文件 `build/bin/foolscap.exe` 已在 Windows 11 上构建并通过实测，并已在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布 `v0.1.0`–`v0.8.0` 预编译 Windows x64 安装包；浏览器预览模式继续保留可用。
+Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，可执行文件 `build/bin/foolscap.exe` 已在 Windows 11 上构建并通过实测，并已在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布 `v0.1.0`–`v0.8.1` 预编译 Windows x64 安装包；浏览器预览模式继续保留可用。
 
 - 桌面窗口：Wails v2.17.5 无边框窗口、自定义标题栏（左上角“打开 / 菜单”与多标签栏或单标签完整文件名 `#doc-title` 合一、右上角红笔按钮 `#redpen`、“编辑 / 阅读”切换、置顶按钮 `#pin` 与窗口按钮）、外部打开文件自动前台弹出激活（`AllowSetForegroundWindow` + Win32 `BringMainWindowToFront` 并聚焦编辑区）、标题栏空白处双击最大化 / 三击就近贴靠左或右半屏（还原最大化并按 DWM 扩展边框内缩补偿）、多窗口独立运行、与 `tabMode` 解耦的 `PrimaryWindowMutex` 主窗口互斥锁（运行时热切多/单标签仍保持单实例转发且仅唯一主窗口持有 `drafts.json`）与 `RunningInstanceMutex` 跨窗口运行态检测、高分屏清单与图标（`build/appicon.png`、`build/windows/icon.ico`）。
 - 文件读写与安全：原始字节读写（编码转换仅在 `core/encoding.js`）、超过 256 KB 的文件经 Wails 内部二进制流桥接（`GET /__foolscap_blob/<token>` 64 KB 缓冲区流式直读免百兆 Go 堆占用，`POST /__foolscap_upload/<token>` 大上传释放后防抖 `debug.FreeOSMemory()`）直传免 Base64 JSON IPC 膨胀、同目录临时文件 + `MoveFileEx` 原子保存、按当前语言自动匹配保存后缀（未命名文档 `Ctrl+S` 与另存为预填规范后缀，已保存文件手动切换语言后保存可一键安全重命名并校验同名覆盖）、切回窗口批量检查外部修改（`StatFiles`，未改动静默热重载、已改动单次询问保留或重载）、外部修改时间冲突提示与强制覆盖、单文件 100 MiB 上限；多窗口共享的偏好与红笔标注经 Win32 `StoreLockMutex` 跨进程原子增量合并（`PatchPreferences` / `PatchAnnotationsStore`），`annotations.json` 损坏时自动备份至 `annotations.corrupt-<时间戳>.json` 且读错时暂停写入保护原数据；超过 1600 万字符的已修改大文件跳过自动草稿 JSON 序列化并提醒及时保存。
@@ -45,7 +45,7 @@ cmd/
   installer/       Go 原生无边框安装程序入口、zlib 内嵌载荷（embedpayload 标签）与构建辅助工具
   uninstaller/     Go 原生无边框卸载程序入口（支持 %TEMP% 副本重拉起与 /S /PURGE 静默卸载）
 internal/
-  desktop/         桌面端 Go 绑定方法（app.go：原始字节读写、MoveFileEx 原子保存、StatFiles、应用数据、链接与本地图片校验、置顶状态；blob_bridge.go：>256 KB 一次性令牌 64 KB 流式直读与上传桥接、防抖 FreeOSMemory；session.go：PrimaryWindowMutex 角色判定 ResolveWindowRole、两阶段 GetWindowSession / AckHandoff / ReadOrphanDrafts / AckOrphanDraft 与新窗口派生；store_merge.go：StoreLockMutex 跨进程原子增量合并 PatchPreferences / PatchAnnotationsStore 与 LoadAnnotationsStore 损坏备份保护；window_windows.go / window_other.go：DWM 边框补偿半屏贴靠、SHOpenFolderAndSelectItems 资源管理器定位与提权启动安装；update.go：GitHub Releases 版本检查、代理回退与 SHA-256 校验更新；fonts.go / fonts_windows.go / fonts_other.go：系统字体枚举、按需开源字体下载缓存与本地字体导入）
+  desktop/         桌面端 Go 绑定方法（app.go / atomic_windows.go / atomic_other.go：原始字节与批量容错读写、符号链接保留与 ReplaceFileW / MoveFileEx 原子保存、支持 UNC 的 StatFiles、应用数据、链接与本地图片校验、置顶状态；blob_bridge.go：>256 KB 一次性令牌 64 KB 流式直读与上传桥接、防抖 FreeOSMemory；session.go：PrimaryWindowMutex 角色判定 ResolveWindowRole、两阶段 GetWindowSession / AckHandoff / ReadOrphanDrafts / AckOrphanDraft 与新窗口派生；store_merge.go：StoreLockMutex 跨进程原子增量合并 PatchPreferences / PatchAnnotationsStore 与 LoadPreferencesStore / LoadDraftsStore / LoadAnnotationsStore 损坏备份保护；window_windows.go / window_other.go：DWM 边框补偿半屏贴靠、SHOpenFolderAndSelectItems 资源管理器定位与提权启动安装；update.go / proxy.go / proxy_windows.go / proxy_other.go：GitHub Releases 版本检查、Windows 系统代理读取与代理失败直连回退、SHA-256 校验更新；fonts.go / fonts_windows.go / fonts_other.go：系统字体枚举、按需开源字体下载缓存与本地字体导入）
   setup/           纯 Go 安装/卸载核心（磁盘探测、互斥体检测、waitpid_windows.go 进程退出等待与既有安装偏好探测、WebView2 引导、快捷方式、注册表与 COFF .syso 生成）
   setupui/         纯 Go Win32 + DWM + GDI+ 无边框绿格稿纸卡片界面与 COM 目录选择器
 frontend/
@@ -67,7 +67,7 @@ frontend/
       fonts.js       内置免费商用开源字体目录、双槽字体栈构造与偏好校验
       markdown-tasks.js GFM 任务清单安全回写（跳过 Frontmatter 与代码块）
       changelog.js   版本比较、内置更新日志与 Release Markdown 结构化解析
-    app/           操作流程：命令表、打开保存关闭与外部同步、草稿（含光标/阅读位置恢复、两阶段确认与大文件草稿保护）、红笔标注协调/增量持久化与动作控制器（annotations.js）、偏好（跨进程增量合并）、自动更新（updater.js）、字体管理（fonts.js）
+    app/           操作流程：命令表、打开保存关闭与外部同步、草稿（含独立 view_state 视图位置恢复、两阶段确认与大文件草稿保护）、红笔标注协调与增量持久化（annotations.js）、红笔交互与采纳控制器（red-pen-controller.js）、偏好（跨进程增量合并）、自动更新（updater.js）、字体管理（fonts.js）
     editor/        CodeMirror 封装、查找替换（WeakMap 缓存与低内存分块检索）、代码块、Markdown 视口语法装饰（markdown-decorations.js）、红笔校对装饰/替换徽章与偏移映射（red-pen.js）、智能输入辅助（smart-input.js）
     views/         界面区域：标签页（拖拽与右键菜单）、状态栏、主菜单、调色盘、跳转到行弹窗（goto-line.js）、红笔校对与列表弹窗（annotations.js）、阅读模式红笔渲染与划词映射（reader-annotations.js）、划词快捷浮条（redpen-toolbar.js）、自定义字体弹窗（font-dialog.js）、快捷键设置弹窗（shortcuts-dialog.js）、关于弹窗（about.js）、更新内容弹窗（release-notes.js）、正文与阅读页、快捷键（动态 keybindings 分发）、窗口
     ui/            通用部件：菜单与二级浮层（menu.js）、自绘下拉框（select.js）、确认框、提示条、分段选择、复制按钮
@@ -168,16 +168,16 @@ frontend/
 
 | 函数 | Go 侧实现 |
 | --- | --- |
-| `openFiles` / `readFileByPath` / `readFilesByPaths` / `statFiles` | 系统多选打开框、按路径读取原始字节（上限 100 MiB；超过 256 KB 时返回一次性 32 位十六进制 `BlobToken` 经 `GET /__foolscap_blob/<token>` 以 64 KB 缓冲流式直读）及窗口获焦批量 `StatFiles` 外部修改检测 |
+| `openFiles` / `openFilesBatch` / `readFileByPath` / `readFilesByPaths` / `readFilesByPathsBatch` / `consumeStartupFilesBatch` / `statFiles` | 系统多选打开框、按路径单个或容错批量读取原始字节（上限 100 MiB；超过 256 KB 时返回一次性 32 位十六进制 `BlobToken` 经 `GET /__foolscap_blob/<token>` 以 64 KB 缓冲流式直读）及窗口获焦批量 `StatFiles` 外部修改与删除检测（支持 UNC 共享路径） |
 | `revealInExplorer` | 通过 Win32 COM `SHOpenFolderAndSelectItems` 在资源管理器中安全高亮定位当前本地文件（拦截 UNC/设备路径与目录） |
-| `saveFile` | `path` 为空或 `saveAs` 时弹出带当前后缀过滤器的保存框；超过 256 KB 时经 `PrepareUploadBlob` + `POST /__foolscap_upload/<token>` 二进制直传免 Base64 膨胀（大上传释放后防抖 `debug.FreeOSMemory()`）；同目录临时文件 + `MoveFileEx` 原子替换；保存前比对 `modTime`，冲突时询问用户；支持 `renameTo` / `destExists` / `overwriteDest` 零丢数原子重命名保存 |
-| `load` / `store` / `patchPreferences` / `loadAnnotationsStore` / `patchAnnotationsStore` | 原子读写 `%AppData%\Foolscap\<key>.json`（校验键名防止越界）；多窗口共享的偏好与红笔标注经 Win32 `StoreLockMutex` 跨进程原子增量合并，`loadAnnotationsStore` 对损坏的 `annotations.json` 自动备份至 `annotations.corrupt-<时间戳>.json`，读取失败时拒绝静默覆盖 |
+| `saveFile` | `path` 为空或 `saveAs` 时弹出带当前后缀过滤器的保存框；超过 256 KB 时经 `PrepareUploadBlob` + `POST /__foolscap_upload/<token>` 二进制直传免 Base64 膨胀（大上传释放后防抖 `debug.FreeOSMemory()`）；写入既有目标时保留符号链接指向并优先以 `ReplaceFileW`（新文件回退 `MoveFileEx`）原子替换以保留 NTFS 权限；保存前比对 `modTime`，冲突时询问用户；支持 `renameTo` / `destExists` / `overwriteDest` 零丢数原子重命名保存并回报旧文件删除失败状态 |
+| `load` / `store` / `loadPreferencesStore` / `loadDraftsStore` / `patchPreferences` / `loadAnnotationsStore` / `patchAnnotationsStore` | 原子读写 `%AppData%\Foolscap\<key>.json`（校验键名防止越界）；多窗口共享的偏好与红笔标注经 Win32 `StoreLockMutex` 跨进程原子增量合并（支持 `recentFiles` / `keybindings` 原子补丁与按标注 ID `itemPatches` 合并），`loadPreferencesStore` / `loadDraftsStore` / `loadAnnotationsStore` 对损坏 JSON 自动备份至 `*.corrupt-<时间戳>.json`，读取失败时拒绝静默覆盖 |
 | `openLink` | 仅允许 `http`、`https` 和 `mailto`，调用 `BrowserOpenURL` |
 | `resolveLocalLink` | 解析 Markdown 中的本地相对路径与 `file://` 链接，拦截 UNC/设备路径、目录及可执行/二进制文件后返回规范路径供新标签页打开 |
 | `readLocalImage` | 按 `.md` 所在目录读取相对路径图片，校验后缀与文件头魔数，上限 20 MB |
 | `setAlwaysOnTop` / `rememberWindowSide` / `snapNearestHalf` / `bringWindowToFront` | 切换窗口置顶状态；记录双击前窗口偏向并在三击时还原最大化、补偿 DWM 透明边框后贴靠左/右半屏；外部打开或新开窗口时通过 Win32 API 前台弹出激活 |
 | `getWindowSession` / `ackHandoff` / `readOrphanDrafts` / `ackOrphanDraft` / `removeStore` / `spawnNewWindow` / `spawnWindowWithDraft` | 读取次窗口会话、`handoffToken` 与非破坏孤儿草稿列表，待前端 `drafts.flush()` 落盘成功后再两阶段确认删除（超 30 秒滞留 handoff 亦可自动回收）；移除草稿键及按坐标派生新窗口（支持单标签一窗一档与标签撕离无损传递未保存草稿） |
-| `getAppVersion` / `getPreviousVersion` / `checkForUpdate` / `downloadAndApplyUpdate` | 查询当前版本、安装程序记录的升级前版本与 GitHub Releases 最新版（代理失败直连回退）；校验下载地址白名单与 SHA-256、流式空闲断流超时（慢速稳定下载不受总时长截断）后提权静默安装并重拉起 |
+| `getAppVersion` / `getPreviousVersion` / `checkForUpdate` / `downloadAndApplyUpdate` | 查询当前版本、安装程序记录的升级前版本与 GitHub Releases 最新版（优先环境变量代理，其次读取 Windows 系统代理设置，代理失败直连回退）；校验下载地址白名单与 SHA-256、流式空闲断流超时（慢速稳定下载不受总时长截断）后提权静默安装并重拉起 |
 | `listSystemFonts` / `getFontsState` / `downloadManagedFont` / `loadCachedFont` / `importLocalFont` / `removeImportedFont` | 经 Win32 `EnumFontFamiliesExW` 枚举本机字体；按白名单流式下载（支持多镜像快速切源与空闲断流超时）并魔数校验 4 款 `SIL OFL 1.1` 开源字体至 `%AppData%\Foolscap\fonts\` 离线缓存；支持本地 `.ttf`/`.otf`/`.woff2` 导入与移除 |
 
 - 恢复草稿时，未改动的文件从磁盘重新读取且不在 `drafts.json` 中重复保存正文；文件已不存在时提示并跳过；草稿损坏时安全降级不阻塞启动。
@@ -218,7 +218,8 @@ frontend/
     - [`v0.6.1`](https://github.com/git-yafaya/foolscap/releases/tag/v0.6.1)：`foolscap-0.6.1-amd64-installer.exe`（13,831,168 B / 约 13.19 MiB，开源许可证切换为 GNU GPL v3.0，修复 Windows 8.3 短路径临时目录快捷方式测试并接入 CI 状态徽章）。
     - [`v0.6.2`](https://github.com/git-yafaya/foolscap/releases/tag/v0.6.2)：`foolscap-0.6.2-amd64-installer.exe`（13,838,848 B / 约 13.20 MiB，修复慢速网络下载总时长封顶改为 30 秒断流超时、应用内更新失败提示与自动重开恢复，以及 `/D=` 自动补齐 `\Foolscap` 与盘符/UNC 根目录保护，关闭 Issues `#6`–`#8`）。
     - [`v0.7.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.7.0)：`foolscap-0.7.0-amd64-installer.exe`（13,888,000 B / 约 13.24 MiB，新增非侵入式红笔标注与批注、100 MiB 大文件 `64 KB` 二进制流秒开/低内存分块查找/瞬时分页阅读与零滞留内存释放、单标签/多标签切换与标签拖出新窗口、主菜单「恢复上次会话」开关、外部打开文件置顶弹出及菜单/卸载细节修复）。
-    - [`v0.8.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.8.0)（最新）：`foolscap-0.8.0-amd64-installer.exe`（13,912,064 B / 约 13.27 MiB，新增红笔 v2「划线 · 更改 · 备注」全流程与顶部/划词入口、`Ctrl+R` / `Ctrl+Shift+R` 与一键采纳更改、全量自定义快捷键设置弹窗，并加固多窗口跨进程原子合并存储、两阶段草稿交接、未存盘红笔持久化、100 MiB 折行行号对齐、光标/滚动/页码续读记忆及分页打印范围选择，关闭 Issues `#9`–`#17`）。
+    - [`v0.8.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.8.0)：`foolscap-0.8.0-amd64-installer.exe`（13,912,064 B / 约 13.27 MiB，新增红笔 v2「划线 · 更改 · 备注」全流程与顶部/划词入口、`Ctrl+R` / `Ctrl+Shift+R` 与一键采纳更改、全量自定义快捷键设置弹窗，并加固多窗口跨进程原子合并存储、两阶段草稿交接、未存盘红笔持久化、100 MiB 折行行号对齐、光标/滚动/页码续读记忆及分页打印范围选择，关闭 Issues `#9`–`#17`）。
+    - [`v0.8.1`](https://github.com/git-yafaya/foolscap/releases/tag/v0.8.1)（最新）：`foolscap-0.8.1-amd64-installer.exe`（13,957,632 B / 约 13.31 MiB，全面修复多窗口细粒度合并与配置/草稿损坏备份、符号链接与 NTFS 权限保留、UNC 探测与系统代理、红笔防丢与单事务撤销、多字重字体、轻量 `view_state` 续读、Markdown 阅读勾选/分页/打印与智能输入等 35 项问题，关闭 Issues `#18`–`#52`）。
 - **待人工验证**：
   - 交互 GUI 手测：标题栏鼠标拖动与 Aero Snap 贴边、100% / 150% / 200% 多屏 DPI 跨屏拖动、微软拼音输入法候选框位置、资源管理器直接拖放文件到窗口。
   - 实机运行 `build/bin/foolscap-amd64-installer.exe` 验证安装流程、右键“打开方式”菜单、可选设为默认程序（含系统默认应用设置跳转与卸载恢复）与卸载向导（运行中拦截提示、默认保留草稿与勾选清理 `%AppData%\Foolscap`）；未签名程序可能触发 SmartScreen 警告，发布说明与 README 已写明。

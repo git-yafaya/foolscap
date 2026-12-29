@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.8.0'
+export const CURRENT_VERSION = '0.8.1'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,55 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.8.1',
+    previousVersion: '0.8.0',
+    date: '2026-12-30',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.8.1`,
+    summary: [
+      '稿纸 0.8.1 聚焦多窗口数据安全、红笔校对防丢与单事务撤销、符号链接与权限保留、Windows 系统代理兼容，以及轻量续读状态、Markdown 阅读打印和智能输入等 35 项边界问题修复。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、红笔标注、快捷键与字体缓存自动保留',
+            body: '覆盖安装或应用内更新升级后，未保存草稿、红笔标注、主题配色、双字体搭配及本地字体缓存均自动兼容并原样保留。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'fix',
+        label: '安全与修复',
+        layout: 'cards',
+        items: [
+          {
+            title: '多窗口细粒度合并与配置/草稿损坏备份',
+            body: '同一文件跨多窗口红笔标注升级为按标注 ID 增量合并，“最近打开”与自定义快捷键改为细粒度合并；`preferences.json` 与 `drafts.json` 损坏时均自动生成备份文件并提示用户，读取异常时停止覆盖原文件。',
+          },
+          {
+            title: '符号链接与权限保留、系统代理及文件容错',
+            body: '保存符号链接时解析真实目标并通过 `ReplaceFileW` 保留原文件权限与属性；支持多选打开部分失败容错、UNC 网络共享文件外部变更探测、改后缀保存旧文件占用提醒与同一文档连续 `Ctrl+S` 串行保护；应用内更新自动兼容 Windows 系统代理并在失败时提供下载页跳转。',
+          },
+          {
+            title: '红笔校对防丢、单事务撤销与多字重字体',
+            body: '“另存为”完整保留原文件红笔标注；误切编码或文件临时变化时未定位标注自动保留并在恢复后重现；采纳红笔更改完整保留换行缩进并与 `Ctrl+Z` 单事务原子撤销；阅读页重复文字按跨节点上下文精准定位；缓存字体临时读取异常时不重置偏好，导入同族不同字重采用独立字体别名即时生效。',
+          },
+          {
+            title: '轻量续读状态、Markdown 阅读打印与智能输入',
+            body: '光标与滚动位置独立存入轻量 `view_state`，避免移动光标重写大文件草稿；拖出标签保留光标滚动并保护启动间隙的新输入；更新下载完退出前二次刷写草稿与标注；关窗保存出错显式提示并阻止关窗；外部删除文件自动标脏提醒；手动编码跨重启与外部刷新持久记住；阅读模式勾选任务基于统一解析偏移并保留编辑撤销历史，修复 `---` 分隔线开头误判、分页跨页 `#章节` 跳转与围栏切分、全量打印代码上色与本地图片等待，以及智能回车对纯数字行与嵌套清单的处理。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.8.0',
     previousVersion: '0.7.0',
