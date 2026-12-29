@@ -223,6 +223,7 @@ test('openAboutDialog 渲染完整品牌顶栏、信息行、外链按钮与自�
     const rows = dialog.querySelectorAll('div.about-info-row')
     assert.equal(rows.length, 4)
     assert.equal(rows[0].textContent, '作者git-yafaya')
+    assert.equal(rows[3].textContent, '开源许可GPL-3.0 License')
     assert.equal(dialog.querySelector('code').textContent, '%AppData%\\Foolscap')
     assert.equal(dialog.querySelector('span.about-copyright').textContent, 'Copyright © 2026 git-yafaya')
 

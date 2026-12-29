@@ -140,4 +140,4 @@ npm run build
 
 ## 许可证
 
-[MIT](LICENSE) © [git-yafaya](https://github.com/git-yafaya)
+[GPL-3.0](LICENSE) © [git-yafaya](https://github.com/git-yafaya)

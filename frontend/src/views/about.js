@@ -12,7 +12,7 @@ const INFO_ROWS = [
   { label: '作者', value: 'git-yafaya' },
   { label: '运行平台', value: 'Windows 10 / 11（64 位）' },
   { label: '数据目录', value: '%AppData%\\Foolscap', code: true },
-  { label: '开源许可', value: 'MIT License' },
+  { label: '开源许可', value: 'GPL-3.0 License' },
 ]
 
 /** 创建命名空间正确的 SVG 节点，避免使用 innerHTML 拼接标记。 */
