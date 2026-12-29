@@ -521,7 +521,7 @@ func writeUninstallRegistryWithPrev(store regStore, installDir string, estimated
 
 	strValues := [][2]string{
 		{"DisplayName", AppName},
-		{"Publisher", CompanyName},
+		{"Publisher", Publisher},
 		{"DisplayVersion", targetVersion},
 		{"DisplayIcon", exePath},
 		{"InstallLocation", installDir},

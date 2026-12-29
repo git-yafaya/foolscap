@@ -6,16 +6,18 @@ import "errors"
 const (
 	// AppName 为产品中文名称，用于界面展示、快捷方式与卸载注册表。
 	AppName = "稿纸"
-	// CompanyName 为纯英文目录与发布者标识，用于安装路径避免中文路径问题。
+	// CompanyName 为纯英文目录名标识，用于安装路径避免中文路径问题。
 	CompanyName = "Foolscap"
+	// Publisher 为作者与发布者标识，用于卸载注册表 Publisher 与版本信息 CompanyName 字段。
+	Publisher = "git-yafaya"
 	// ExeName 为主程序可执行文件名。
 	ExeName = "foolscap.exe"
 	// UninstallExeName 为卸载程序可执行文件名。
 	UninstallExeName = "uninstall.exe"
 	// Version 为当前产品版本号。
-	Version = "0.5.0"
+	Version = "0.6.0"
 	// Copyright 为版本信息中的版权声明。
-	Copyright = "Copyright © Foolscap Contributors"
+	Copyright = "Copyright © 2026 git-yafaya"
 	// AppDescription 为快捷方式与文件版本信息的简短描述。
 	AppDescription = "面向 Windows 的简洁文本编辑器"
 	// UninstallRegKey 为 Windows“已安装的应用”注册表子键路径。

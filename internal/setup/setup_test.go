@@ -2056,7 +2056,7 @@ func verifyLinkedResourcesWin32(t *testing.T, exePath string, expectedIconCount 
 	}
 
 	checks := map[string]string{
-		"CompanyName":     CompanyName,
+		"CompanyName":     Publisher,
 		"FileDescription": expectedDesc,
 		"ProductName":     AppName,
 		"ProductVersion":  Version,

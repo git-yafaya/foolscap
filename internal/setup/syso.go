@@ -275,7 +275,7 @@ func buildVersionInfoData(verParts [4]uint16, ver4 string, displayVer string, fi
 
 	langHex := fmt.Sprintf("%04x%04x", rsrcLangZHCN, rsrcCharsetUTF16)
 	stringEntries := [][2]string{
-		{"CompanyName", CompanyName},
+		{"CompanyName", Publisher},
 		{"FileDescription", fileDesc},
 		{"FileVersion", ver4},
 		{"InternalName", "foolscap"},
