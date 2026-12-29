@@ -1,0 +1,97 @@
+name: Windows CI
+
+on:
+  push:
+    branches:
+      - main
+    tags:
+      - 'v*'
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !startsWith(github.ref, 'refs/tags/') }}
+
+jobs:
+  build-and-test:
+    name: Test & Build Windows Installer
+    runs-on: windows-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: Set up Node.js 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: 'npm'
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Run Go vet & unit tests
+        shell: pwsh
+        run: |
+          go vet ./...
+          go test -count=1 ./...
+
+      - name: Install frontend dependencies, test & build
+        shell: pwsh
+        working-directory: frontend
+        run: |
+          npm ci
+          npm test
+          npm run build
+
+      - name: Install Wails v2 CLI
+        shell: pwsh
+        run: |
+          go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.5
+          $goBin = Join-Path (& go env GOPATH).Trim() 'bin'
+          Add-Content -Path $env:GITHUB_PATH -Value $goBin
+
+      - name: Build desktop binary & Windows native installer
+        shell: pwsh
+        # Optional Authenticode / SignPath signing hook:
+        # Configure repository secrets FOOLSCAP_SIGN_PFX (path to .pfx) + FOOLSCAP_SIGN_PASSWORD
+        # or FOOLSCAP_SIGN_THUMBPRINT (machine/user cert store thumbprint) to enable 3-stage signing
+        # of foolscap.exe, uninstall.exe, and foolscap-amd64-installer.exe inside build_installer.ps1.
+        # env:
+        #   FOOLSCAP_SIGN_THUMBPRINT: ${{ secrets.FOOLSCAP_SIGN_THUMBPRINT }}
+        #   FOOLSCAP_SIGN_PFX: ${{ secrets.FOOLSCAP_SIGN_PFX }}
+        #   FOOLSCAP_SIGN_PASSWORD: ${{ secrets.FOOLSCAP_SIGN_PASSWORD }}
+        run: |
+          pwsh -File build/windows/build_installer.ps1
+
+      - name: Compute installer SHA-256 checksum
+        shell: pwsh
+        run: |
+          $installer = 'build/bin/foolscap-amd64-installer.exe'
+          if (-not (Test-Path -LiteralPath $installer)) {
+            throw "Expected installer not found: $installer"
+          }
+          $hash = (Get-FileHash -LiteralPath $installer -Algorithm SHA256).Hash.ToLowerInvariant()
+          $size = (Get-Item -LiteralPath $installer).Length
+          "$hash  foolscap-amd64-installer.exe" | Set-Content -Path 'build/bin/SHA256SUMS.txt' -Encoding ascii
+          Write-Host "SHA-256 ($size B): $hash"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value "### Windows x64 Installer"
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ('- Size: `{0}` bytes' -f $size)
+          Add-Content -Path $env:GITHUB_STEP_SUMMARY -Value ('- SHA-256: `{0}`' -f $hash)
+
+      - name: Upload installer artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: foolscap-windows-amd64-installer
+          path: |
+            build/bin/foolscap-amd64-installer.exe
+            build/bin/SHA256SUMS.txt
+          retention-days: 14
+          if-no-files-found: error

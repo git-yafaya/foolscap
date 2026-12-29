@@ -27,12 +27,12 @@ Download the installer from **[GitHub Releases (latest)](https://github.com/git-
 
 ## Features
 
-- **Static Markdown micro-rendering**: Syntax marks stay visible yet softly recede while `H1`–`H6` step cleanly across 6 colors and sizes, with crisp bold, italic, inline code pills, and dimmed completed tasks—zero cursor-driven layout jumping.
-- **Universal reading mode & local links**: Press `Ctrl+E` to switch any document into Reading Mode—formatted Markdown with tables, local images, clickable local file links, and `#heading` jumps, or centered read-only views for code and plain text.
+- **Static Markdown micro-rendering & smart input**: Syntax marks softly recede while `H1`–`H6` step cleanly across 6 colors and sizes without cursor jumping; includes IME-safe bracket/backtick auto-pairing & selection wrapping (with a menu toggle), triple-backtick fence auto-close, paste-URL-over-text links with 2-step undo, and task-list `Enter` continuation.
+- **Universal reading, task toggling & print**: Press `Ctrl+E` to read any file—formatted Markdown with tables, local images, clickable task checkboxes synced back to source, local file links, and `#heading` jumps, or centered read-only code and plain text; press `Ctrl+P` for clean black-on-white multi-page printing or PDF export.
 - **Dual Chinese/English font pairing & on-demand fonts**: Pair separate Chinese and English/code fonts from installed system fonts or imported `.ttf` / `.otf` / `.woff2` files in **Custom Font…**; curated `SIL OFL 1.1` fonts (LXGW WenKai, LXGW Neo ZhiSong, JetBrains Mono, IBM Plex Mono) download on demand over fast multi-mirror CDNs and cache offline, keeping the installer slim.
 - **Five paper-and-ink themes & 3-color palette**: Switch Foolscap, Ivory, Rice Paper, Moonlight, and Snow (light/dark) live from the top-left menu's **Display** submenu via custom-drawn dropdowns, or craft a custom paper/ink/accent palette with live WCAG contrast checks.
-- **~140 languages & safe file handling**: Fine-grained highlighting separates functions, properties, control flow, regexes, and decorators (skipping files > 2 MB), with language-matched extensions on save; convert or reopen `UTF-8`, `UTF-16`, `GBK`, and line endings from the status bar, with read-only protection so files are never corrupted.
-- **Thoughtful desktop details**: Unsaved drafts stay across restarts and external edits warn before saving; includes always-on-top pin, double-click maximize / triple-click half-screen snap, middle-click tab close, and file drag-and-drop.
+- **~140 languages & multi-encoding safety**: Fine-grained highlighting separates functions, properties, control flow, regexes, and decorators (skipping files > 2 MB), with language-matched extensions on save; convert or reopen `UTF-8`, `UTF-16`, `GBK`, `Big5`, `Shift_JIS`, and line endings from the status bar, with read-only protection so files are never corrupted.
+- **Thoughtful desktop & tab workflow**: Unsaved drafts persist across restarts and external edits sync cleanly on window focus; includes `Ctrl+Shift+T` reopen closed tab, Recent Files history, `Ctrl+G` Go to Line, tab drag-reordering & right-click context menu (copy path / reveal in Explorer), always-on-top pin, and double/triple-click half-screen snap.
 
 | Ivory · Reading View & Display Submenu | Dark Mode · Fine-Grained Code Highlighting |
 | :---: | :---: |
@@ -49,11 +49,13 @@ Download the installer from **[GitHub Releases (latest)](https://github.com/git-
 | New tab | `Ctrl+N` / `Ctrl+T` |
 | Open file | `Ctrl+O` or drag & drop files onto the window |
 | Save / Save as | `Ctrl+S` / `Ctrl+Shift+S` |
-| Close tab | `Ctrl+W` or **middle-click** a tab |
-| Switch tabs | `Ctrl+Tab` / `Ctrl+Shift+Tab` (mouse wheel scrolls the tab strip) |
-| Toggle edit / reading mode (all files) | `Ctrl+E` |
+| Close / reopen closed tab | `Ctrl+W` / `Ctrl+Shift+T` (or **middle-click** a tab to close) |
+| Switch & organize tabs | `Ctrl+Tab` / `Ctrl+Shift+Tab`, **drag to reorder**, wheel scroll, **right-click menu** |
+| Toggle edit / reading mode (all files) | `Ctrl+E` (Markdown checkboxes toggle live in reading mode) |
+| Print / export to PDF | `Ctrl+P` |
 | Find / Replace | `Ctrl+F` / `Ctrl+H` (`Esc` closes the panel) |
 | Find next / previous | `F3` / `Shift+F3` (`Enter` / `Shift+Enter` inside find box) |
+| Go to line | `Ctrl+G` or click **line/column** in bottom-left (`line:col` supported) |
 | Select next occurrence (multi-cursor) | `Ctrl+D` |
 | Indent / outdent | `Tab` / `Shift+Tab` |
 | Zoom in / out / reset font size | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
@@ -124,7 +126,9 @@ npm run dev
 
 Open the address shown in the terminal, and append `?frame` to display the full title bar and window buttons. In browser preview, saving downloads a file and leaves the original untouched.
 
-## Tests
+## Tests & CI
+
+[`.github/workflows/ci.yml`](.github/workflows/ci.yml) runs Go and frontend tests plus full Wails and native installer packaging on `windows-latest` for every push and PR. Local verification:
 
 ```powershell
 go vet ./...
@@ -136,4 +140,4 @@ npm run build
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) © [git-yafaya](https://github.com/git-yafaya)
