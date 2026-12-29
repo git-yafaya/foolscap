@@ -656,3 +656,152 @@ test('恢复上次会话（restoreSession）开关：关闭时退出询问保存
   assert.equal(handoffWs.active.name, 'torn.md')
   assert.equal(handoffWs.active.content.toString(), '拖出内容')
 })
+
+test('#12 两阶段交接与孤儿草稿确认：落盘成功才 ack，落盘失败保留源文件不丢草稿', async () => {
+  const fileA = makeFile('a.md', '# A')
+
+  // 1. handoffDraft + handoffToken：先 flush 落盘 drafts_<sessionId>，成功后再调 ackHandoff
+  {
+    const steps = []
+    const mock = createDesktopMock({ diskFiles: [fileA] })
+    const baseStore = mock.platform.store
+    mock.platform.store = async (key, value) => {
+      steps.push(`store:${key}`)
+      return baseStore(key, value)
+    }
+    mock.platform.ackHandoff = async (token) => { steps.push(`ackHandoff:${token}`) }
+
+    const ws = createWorkspace()
+    const drafts = createDrafts({
+      workspace: ws,
+      platform: mock.platform,
+      notify: () => {},
+      session: {
+        isSecondary: true,
+        sessionId: 'sec1',
+        handoffToken: 'aabbccddeeff00112233445566778899',
+        handoffDraft: JSON.stringify({ name: 'tear.md', path: null, text: '未保存拖出', dirty: true }),
+      },
+    })
+    await drafts.restore()
+    assert.deepEqual(steps, ['store:drafts_sec1', 'ackHandoff:aabbccddeeff00112233445566778899'])
+  }
+
+  // 2. handoff 落盘失败时绝不调用 ackHandoff
+  {
+    const acks = []
+    const mock = createDesktopMock()
+    mock.platform.store = async () => { throw new Error('磁盘写满') }
+    mock.platform.ackHandoff = async (token) => acks.push(token)
+    const ws = createWorkspace()
+    const drafts = createDrafts({
+      workspace: ws,
+      platform: mock.platform,
+      notify: () => {},
+      session: {
+        isSecondary: true,
+        sessionId: 'sec2',
+        handoffToken: 'aabbccddeeff00112233445566778899',
+        handoffDraft: JSON.stringify({ name: 'tear.md', path: null, text: '重要草稿', dirty: true }),
+      },
+    })
+    await drafts.restore()
+    assert.deepEqual(acks, [], '落盘失败时必须保留 handoff 文件，不可调用 ackHandoff')
+  }
+
+  // 3. readOrphanDrafts：主窗口接管并 flush 成功后逐条 ackOrphanDraft；失败时不 ack
+  {
+    const steps = []
+    const mock = createDesktopMock({ diskFiles: [fileA] })
+    const baseStore = mock.platform.store
+    mock.platform.store = async (key, value) => {
+      steps.push(`store:${key}`)
+      return baseStore(key, value)
+    }
+    mock.platform.readOrphanDrafts = async () => [
+      { kind: 'draft', key: 'drafts_dead1', raw: JSON.stringify({ docs: [{ name: '孤儿.md', path: null, text: '急救内容', dirty: true }], active: 0 }) },
+      { kind: 'handoff', key: '0123456789abcdef0123456789abcdef', raw: JSON.stringify({ name: '半途拖出.md', path: null, text: '半途内容', dirty: true }) },
+    ]
+    mock.platform.ackOrphanDraft = async (kind, key) => { steps.push(`ack:${kind}:${key}`) }
+
+    const ws = createWorkspace()
+    const drafts = createDrafts({ workspace: ws, platform: mock.platform, notify: () => {} })
+    await drafts.restore()
+    assert.deepEqual(ws.docs.map((d) => d.name), ['孤儿.md', '半途拖出.md'])
+    assert.deepEqual(steps, [
+      'store:drafts',
+      'ack:draft:drafts_dead1',
+      'ack:handoff:0123456789abcdef0123456789abcdef',
+    ])
+
+    // 写入失败时拒绝 ack
+    const failedAcks = []
+    mock.platform.store = async () => { throw new Error('权限不足') }
+    mock.platform.ackOrphanDraft = async (kind, key) => failedAcks.push(`${kind}:${key}`)
+    const ws2 = createWorkspace()
+    await createDrafts({ workspace: ws2, platform: mock.platform, notify: () => {} }).restore()
+    assert.deepEqual(failedAcks, [])
+  }
+})
+
+test('#13 单标签外部打开文件前台激活策略 + #9.4 草稿光标/滚动/阅读页码持久与恢复', async () => {
+  const fileA = makeFile('a.md', '# 第一章\n\n正文内容很长很长\n')
+  const fileB = makeFile('b.md', '# 第二章\n')
+  const mock = createDesktopMock({ diskFiles: [fileA, fileB] })
+  let frontCalls = 0
+  mock.platform.bringWindowToFront = async () => { frontCalls++ }
+
+  const preferences = await loadPreferences({ platform: mock.platform, onError: assert.fail })
+  await preferences.set('tabMode', 'single')
+  const ws = createWorkspace()
+  const files = createFiles({ workspace: ws, platform: mock.platform, preferences, confirm: async () => 'discard', notify: () => {} })
+
+  // 1. #13 单标签模式且当前是唯一空白页：在当前窗口打开第 1 个文件并激活前台，第 2 个新开窗口
+  ws.addBlank()
+  await files.openPaths([fileA.path])
+  assert.equal(ws.active.name, 'a.md')
+  assert.equal(frontCalls, 1, '复用唯一空白页时应将当前窗口拉到前台')
+
+  // 2. #13 单标签模式再次打开同文件：激活当前窗口前台
+  await files.openPaths([fileA.path])
+  assert.equal(frontCalls, 2)
+
+  // 3. #13 单标签模式已有不同文件打开时：只拉起新窗口，不闪现当前窗口前台
+  await files.openPaths([fileB.path])
+  assert.equal(frontCalls, 2, '直接拉起新窗口时不得闪烁抢占原窗口前台')
+  assert.deepEqual(mock.spawnedPaths.at(-1), [fileB.path])
+
+  // 4. #9.4 光标、滚动位置与分页阅读页码在草稿保存与恢复中完整往返（含干净磁盘文件与脏草稿）
+  const wsSave = createWorkspace()
+  const filesSave = createFiles({ workspace: wsSave, platform: mock.platform, notify: () => {} })
+  filesSave.openLoaded([fileA])
+  wsSave.addBlank()
+  wsSave.update(wsSave.active, { content: Text.of(['未保存长文内容']), reading: true })
+
+  const viewStates = new Map([
+    [wsSave.docs[0], { cursor: 14, scrollTop: 320, readerPage: 0 }],
+    [wsSave.docs[1], { cursor: 5, scrollTop: 180, readerPage: 3 }],
+  ])
+  const drafts1 = createDrafts({
+    workspace: wsSave,
+    platform: mock.platform,
+    notify: () => {},
+    getViewState: (doc) => viewStates.get(doc),
+  })
+  await drafts1.flush()
+
+  const restoredViews = []
+  const wsRestore = createWorkspace()
+  const drafts2 = createDrafts({
+    workspace: wsRestore,
+    platform: mock.platform,
+    notify: () => {},
+    applyViewState: (doc, state) => restoredViews.push({ name: doc.name, ...state }),
+  })
+  await drafts2.restore()
+
+  assert.deepEqual(restoredViews, [
+    { name: 'a.md', cursor: 14, scrollTop: 320, readerPage: 0 },
+    { name: '未命名', cursor: 5, scrollTop: 180, readerPage: 3 },
+  ])
+})

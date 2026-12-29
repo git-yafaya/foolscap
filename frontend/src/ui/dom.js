@@ -14,6 +14,7 @@ const ICONS = {
   chevron: '<path d="m4.5 6.25 3.5 3.5 3.5-3.5"/>',
   chevronRight: '<path d="m6.25 4.5 3.5 3.5-3.5 3.5"/>',
   pin: '<path d="M9.5 2.75 13.25 6.5M10.15 3.4 7.45 6.1Q6.15 5.45 5.1 5.9l5 5q.45-1.05-.2-2.35l2.7-2.7M7.6 8.4 3 13"/>',
+  pen: '<path d="M11.6 2.4a1.4 1.4 0 0 1 2 2L6.2 11.8l-3 .8.8-3 7.6-7.2Z"/><path d="m9.8 4.2 2 2"/>',
 }
 
 export const icon = (name) => `<svg viewBox="0 0 16 16" aria-hidden="true">${ICONS[name]}</svg>`

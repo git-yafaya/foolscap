@@ -44,6 +44,8 @@ test('模块之间没有循环依赖', () => {
   for (const file of files) visit(file, [])
 })
 
+const MAX_MAIN_LINES = 220
+
 test('core 和 app 不碰界面，系统功能只在 platform.js 使用', () => {
   for (const file of files) {
     const source = sourceOf(file)
@@ -54,4 +56,9 @@ test('core 和 app 不碰界面，系统功能只在 platform.js 使用', () => 
       assert.doesNotMatch(source, /localStorage|navigator\.clipboard|window\.(open|runtime|go)\b/, `${file} 绕过了 platform.js`)
     }
   }
+})
+
+test('main.js 保持精简组装入口（不超过 220 行）', () => {
+  const lines = sourceOf('main.js').split(/\r?\n/).length
+  assert.ok(lines <= MAX_MAIN_LINES, `main.js 当前为 ${lines} 行，超过上限 ${MAX_MAIN_LINES} 行；请将业务逻辑抽到 app/ 或 views/`)
 })

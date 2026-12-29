@@ -185,8 +185,8 @@ export function bindFileDrop({ platform, onDropFiles, onDropPaths }) {
   }, true)
 }
 
-/** 退出前保护未保存内容：开启会话恢复的主窗口自动留存草稿；独立窗口或关闭会话恢复时逐个询问保存/不保存并清理草稿。 */
-export function protectOnExit({ drafts, platform, confirm, workspace, files, preferences, isSecondary = false }) {
+/** 退出前保护未保存内容：开启会话恢复的主窗口自动留存草稿与红笔；独立窗口或关闭会话恢复时逐个询问保存/不保存并清理草稿。 */
+export function protectOnExit({ drafts, annotations, platform, confirm, workspace, files, preferences, isSecondary = false }) {
   let closing = false
   const shouldPromptOnClose = () => isSecondary || preferences?.get?.('restoreSession') === false
 
@@ -215,11 +215,13 @@ export function protectOnExit({ drafts, platform, confirm, workspace, files, pre
               return
             }
           }
+          await annotations?.flush?.()
           await drafts.cleanup?.()
           await platform.confirmClose()
           return
         }
 
+        await annotations?.flush?.()
         await drafts.flush()
         if (drafts.atRisk) {
           const choice = await confirm({
@@ -240,10 +242,12 @@ export function protectOnExit({ drafts, platform, confirm, workspace, files, pre
   )
   if (handledByDesktop) return
   window.addEventListener('pagehide', () => {
+    void annotations?.flush?.()
     if (shouldPromptOnClose()) void drafts.cleanup?.()
     else void drafts.flush()
   })
   window.addEventListener('beforeunload', (event) => {
+    void annotations?.flush?.()
     if (shouldPromptOnClose()) {
       if ((workspace?.docs ?? []).some(isDirty)) event.preventDefault()
       else void drafts.cleanup?.()

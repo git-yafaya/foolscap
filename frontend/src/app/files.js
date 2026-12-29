@@ -2,19 +2,13 @@
 import { applyChange, decodeAgain, fromDraft, isDirty, isPristine, openDocument, savedChange, snapshot, toDraft } from '../core/document.js'
 import { LINE_ENDINGS, labelOf } from '../core/encoding.js'
 import { doesFilenameMatchLanguage, preferredExtension, replaceFilenameExtension } from '../core/languages.js'
+import { RAW_BYTES_RELEASE_THRESHOLD, fileBaseName, samePath } from '../core/paths.js'
 
 const MAX_RECENT_FILES = 10
 const MAX_CLOSED_TABS = 20
 // 关闭超大脏/无路径文档时拒绝把整篇字符串留在撤回栈里，防止关掉 100 MiB 标签后内存不释放。
 const MAX_CLOSED_TAB_TEXT_LENGTH = 4_000_000
-// 桌面端 > 2 MB 的有路径文件解码后立即释放原始 bytes，重读编码时再按需从磁盘读取，省去双倍百兆内存。
-const LARGE_RAW_BYTES_THRESHOLD = 2 * 1024 * 1024
-const isWinDrivePath = (path) => /^[a-z]:[\\/]/i.test(path)
-const normalizeWinPath = (path) => path.replaceAll('/', '\\').toLowerCase()
-const samePath = (a, b) =>
-  Boolean(a && b) && (a === b || (isWinDrivePath(a) && isWinDrivePath(b) && normalizeWinPath(a) === normalizeWinPath(b)))
 const hasExtension = (name) => /\.[^./\\]+$/.test(name)
-const fileBaseName = (filePath) => String(filePath ?? '').split(/[\\/]/).filter(Boolean).pop() || String(filePath ?? '')
 
 /** 计算保存对话框的建议文件名，使未命名文档与“另存为”自动匹配当前语言的标准后缀。 */
 function resolveSaveName(doc, { saveAs }) {
@@ -76,7 +70,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
 
   /** 桌面端超过 2 MB 的有路径文件解码后释放重复的原始字节缓冲，需要换编码重读时再按需从磁盘读取。 */
   function releaseLargeRawBytes(doc) {
-    if (canReadDisk() && doc?.path && (doc.bytes?.byteLength ?? 0) > LARGE_RAW_BYTES_THRESHOLD) {
+    if (canReadDisk() && doc?.path && (doc.bytes?.byteLength ?? 0) > RAW_BYTES_RELEASE_THRESHOLD) {
       applyChange(doc, { bytes: null, canReopenFromDisk: true })
     }
   }
@@ -162,20 +156,28 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
     }
     const blank = solePristineBlank()
     const fresh = []
+    let activatedExisting = false
     for (const filePath of clean) {
       const existing = workspace.docs.find((doc) => samePath(doc.path, filePath))
       if (existing) {
         workspace.activate(existing)
         recordRecent(existing.path)
+        activatedExisting = true
         continue
       }
       if (!fresh.some((item) => samePath(item, filePath))) fresh.push(filePath)
     }
-    if (!fresh.length) return
+    if (!fresh.length) {
+      if (activatedExisting) await platform.bringWindowToFront?.()
+      return
+    }
     if (blank) {
       const [firstPath, ...restPaths] = fresh
       const loaded = await platform.readFilesByPaths([firstPath])
-      if (loaded?.length) await openAll(loaded)
+      if (loaded?.length) {
+        await openAll(loaded)
+        await platform.bringWindowToFront?.()
+      }
       for (const filePath of restPaths) {
         recordRecent(filePath)
         await platform.spawnNewWindow([filePath])
@@ -308,7 +310,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
     }
     if (!target || target.conflict || target.destExists) return false
     const change = savedChange(doc, pending, target)
-    if (canReadDisk() && target.path && (pending.bytes?.byteLength ?? 0) > LARGE_RAW_BYTES_THRESHOLD) {
+    if (canReadDisk() && target.path && (pending.bytes?.byteLength ?? 0) > RAW_BYTES_RELEASE_THRESHOLD) {
       change.bytes = null
       change.canReopenFromDisk = true
     } else if (doc.canReopenFromDisk) {
@@ -460,7 +462,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
   /** 将磁盘最新文件内容覆盖回现有文档，保留阅读状态与用户手动固定的语言。 */
   function applyReloadedDiskFile(doc, diskFile) {
     const { doc: reloaded, mixedEol } = openDocument(diskFile)
-    const releaseBytes = canReadDisk() && Boolean(doc.path) && (reloaded.bytes?.byteLength ?? 0) > LARGE_RAW_BYTES_THRESHOLD
+    const releaseBytes = canReadDisk() && Boolean(doc.path) && (reloaded.bytes?.byteLength ?? 0) > RAW_BYTES_RELEASE_THRESHOLD
     workspace.update(doc, {
       content: reloaded.content,
       bytes: releaseBytes ? null : reloaded.bytes,
@@ -555,7 +557,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
           return
         }
         const change = decodeAgain({ ...doc, bytes: diskFile.bytes }, encoding)
-        const releaseBytes = (diskFile.bytes?.byteLength ?? 0) > LARGE_RAW_BYTES_THRESHOLD
+        const releaseBytes = (diskFile.bytes?.byteLength ?? 0) > RAW_BYTES_RELEASE_THRESHOLD
         workspace.update(doc, {
           ...change,
           bytes: releaseBytes ? null : diskFile.bytes,

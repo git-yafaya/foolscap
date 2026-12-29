@@ -1,7 +1,11 @@
-// 本模块负责非侵入式红笔标注的数据清洗、上下文摘录、外部修改后重锚与偏移行号换算（纯数据，不触碰界面）。
+// 本模块负责非侵入式红笔标注（划线 / 更改 / 备注）的数据清洗、上下文摘录、定位查询、外部修改重锚与行号换算。
+import { normalizePathKey } from './paths.js'
 
-const WIN_DRIVE_PATH_RE = /^[a-zA-Z]:[\\/]/
+export const ANNOTATION_KINDS = ['mark', 'replace', 'note']
+const ANNOTATION_KIND_SET = new Set(ANNOTATION_KINDS)
+
 const MAX_QUOTE_LENGTH = 2000
+const MAX_REPLACEMENT_LENGTH = 2000
 const CONTEXT_SLICE_LENGTH = 24
 const MAX_CONTEXT_LENGTH = 32
 const MAX_NOTE_LENGTH = 4000
@@ -38,15 +42,10 @@ const sliceReader = (reader, from, to) => {
   return ''
 }
 
-/** 规范化文件路径作为批注存储键：Windows 盘符路径统一反斜杠并小写，其余路径去首尾空白。 */
-export function normalizeAnnotationPath(filePath) {
-  if (typeof filePath !== 'string') return ''
-  const trimmed = filePath.trim()
-  if (!trimmed) return ''
-  return WIN_DRIVE_PATH_RE.test(trimmed) ? trimmed.replaceAll('/', '\\').toLowerCase() : trimmed
-}
+/** 规范化文件路径作为批注存储键，复用 core/paths 单一真源。 */
+export const normalizeAnnotationPath = normalizePathKey
 
-/** 校验并清洗单条红笔标注数据，不合法时返回 null。 */
+/** 校验并清洗单条红笔标注数据（兼容旧版无 kind/replacement 字段），不合法时返回 null。 */
 export function sanitizeAnnotation(raw) {
   if (!raw || typeof raw !== 'object') return null
   const from = Math.trunc(Number(raw.from))
@@ -59,15 +58,21 @@ export function sanitizeAnnotation(raw) {
   const id = typeof raw.id === 'string' && raw.id.trim() ? detachString(raw.id.trim()) : generateId()
   const prefix = typeof raw.prefix === 'string' ? detachString(raw.prefix.slice(-MAX_CONTEXT_LENGTH)) : ''
   const suffix = typeof raw.suffix === 'string' ? detachString(raw.suffix.slice(0, MAX_CONTEXT_LENGTH)) : ''
+  const replacement =
+    typeof raw.replacement === 'string' ? detachString(raw.replacement.slice(0, MAX_REPLACEMENT_LENGTH)) : ''
   const note = typeof raw.note === 'string' ? detachString(raw.note.trim().slice(0, MAX_NOTE_LENGTH)) : ''
+  const kind = ANNOTATION_KIND_SET.has(raw.kind) ? raw.kind : replacement ? 'replace' : note ? 'note' : 'mark'
   const rawCreated = Number(raw.createdAt)
   const createdAt = Number.isFinite(rawCreated) && rawCreated > 0 ? Math.trunc(rawCreated) : Date.now()
 
-  return { id, from, to, quote, prefix, suffix, note, createdAt }
+  return { id, kind, from, to, quote, prefix, suffix, replacement, note, createdAt }
 }
 
 /** 根据 CodeMirror Text 或普通字符串中的选区范围创建一条带上下文锚点的红笔标注。 */
-export function createAnnotationFromText(reader, { from, to, note = '', id, createdAt } = {}) {
+export function createAnnotationFromText(
+  reader,
+  { from, to, kind, replacement = '', note = '', id, createdAt } = {},
+) {
   const len = readerLength(reader)
   if (!len) return null
   const start = Math.max(0, Math.min(len, Math.trunc(Number(from))))
@@ -82,14 +87,25 @@ export function createAnnotationFromText(reader, { from, to, note = '', id, crea
   const suffix = sliceReader(reader, end, Math.min(len, end + CONTEXT_SLICE_LENGTH))
   return sanitizeAnnotation({
     id: id || generateId(),
+    kind,
     from: start,
     to: end,
     quote,
     prefix,
     suffix,
+    replacement,
     note,
     createdAt: createdAt ?? Date.now(),
   })
+}
+
+/** 找出覆盖指定光标或与选区重叠的第一条红笔标注（编辑区与协调层共享，避免重复实现）。 */
+export function findAnnotationAt(list, from, to = from) {
+  if (!Array.isArray(list) || !list.length) return null
+  if (from === to) {
+    return list.find((item) => from >= item.from && from <= item.to) ?? null
+  }
+  return list.find((item) => item.from < to && item.to > from) ?? null
 }
 
 /** 在指定文本切片内寻找与原位置最近、且优先命中前后文的匹配偏移。 */

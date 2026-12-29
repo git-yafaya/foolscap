@@ -1,6 +1,8 @@
 // 本模块负责标题栏主菜单，内容取自命令表和偏好。
 import { DEFAULT_FONT_ID, MANAGED_FONTS, fontDisplayLabel, isDefaultFontPref, sanitizeFontPreference } from '../core/fonts.js'
+import { splitFilePath } from '../core/paths.js'
 import { PALETTES, sanitizeCustomColors } from '../core/themes.js'
+import { confirmDialog } from '../ui/dialog.js'
 import { byId, el } from '../ui/dom.js'
 import { closeMenu, openMenu, submenu } from '../ui/menu.js'
 import { segmented } from '../ui/segmented.js'
@@ -8,26 +10,16 @@ import { select } from '../ui/select.js'
 import { guard } from '../ui/toast.js'
 import { openFontDialog } from './font-dialog.js'
 import { openPaletteDialog } from './palette.js'
+import { openShortcutsDialog } from './shortcuts-dialog.js'
 import { shortcutText } from './shortcuts.js'
 import { applyFontPreference } from './window.js'
 
-const FIND_COMMANDS = ['find', 'replace', 'goToLine', 'redPenMark', 'redPenList']
+const FIND_COMMANDS = ['find', 'replace', 'goToLine', 'redPenMark', 'redPenNote', 'redPenList']
 const VIEW_COMMANDS = ['reading', 'wrap', 'lineNumbers', 'autoPair', 'restoreSession']
 const THEMES = [{ id: 'system', label: '跟随系统' }, { id: 'light', label: '浅色' }, { id: 'dark', label: '深色' }]
 const TAB_MODES = [{ id: 'multi', label: '多标签' }, { id: 'single', label: '单标签' }]
 
 const row = (label, control) => el('div', { className: 'menu-row' }, el('span', { textContent: label }), control)
-
-/** 将完整文件路径拆分为文件名与简短父目录，用于“最近打开”二级面板展示。 */
-function splitFilePath(filePath) {
-  const normalized = String(filePath ?? '').trim()
-  const sepIndex = Math.max(normalized.lastIndexOf('\\'), normalized.lastIndexOf('/'))
-  if (sepIndex < 0) return { name: normalized, dir: '' }
-  return {
-    name: normalized.slice(sepIndex + 1) || normalized,
-    dir: normalized.slice(0, sepIndex),
-  }
-}
 
 /** 创建随当前深浅外观切换的预设色点。 */
 function presetSwatch(palette) {
@@ -58,13 +50,22 @@ function fontSelectValue(pref) {
   return 'custom'
 }
 
-export function createMainMenu({ commands, preferences, fonts, onOpenRecent, onClearRecent, onChangeTabMode, onOpenAbout }) {
-  const itemOf = (id) => {
+export function createMainMenu({
+  commands,
+  preferences,
+  fonts,
+  confirm = confirmDialog,
+  onOpenRecent,
+  onClearRecent,
+  onChangeTabMode,
+  onOpenAbout,
+}) {
+  const itemOf = (id, keybindings) => {
     const command = commands[id]
     if (!command) return null
     return {
       label: command.label,
-      hint: shortcutText(command),
+      hint: shortcutText(command, id, keybindings),
       checked: command.checked?.(),
       disabled: command.disabled?.(),
       run: command.run,
@@ -255,17 +256,18 @@ export function createMainMenu({ commands, preferences, fonts, onOpenRecent, onC
   }
 
   byId('menu').onclick = ({ currentTarget }) => {
+    const keybindings = preferences.get('keybindings') ?? {}
     const fileGroup = [
-      itemOf('new'),
-      itemOf('open'),
+      itemOf('new', keybindings),
+      itemOf('open', keybindings),
       recentSubmenu(),
-      itemOf('reopenClosed'),
-      itemOf('save'),
-      itemOf('saveAs'),
-      itemOf('print'),
+      itemOf('reopenClosed', keybindings),
+      itemOf('save', keybindings),
+      itemOf('saveAs', keybindings),
+      itemOf('print', keybindings),
     ].filter(Boolean)
-    const findGroup = FIND_COMMANDS.map(itemOf).filter(Boolean)
-    const viewGroup = VIEW_COMMANDS.map(itemOf).filter(Boolean)
+    const findGroup = FIND_COMMANDS.map((id) => itemOf(id, keybindings)).filter(Boolean)
+    const viewGroup = VIEW_COMMANDS.map((id) => itemOf(id, keybindings)).filter(Boolean)
     const items = [
       ...fileGroup,
       'separator',
@@ -273,8 +275,10 @@ export function createMainMenu({ commands, preferences, fonts, onOpenRecent, onC
       'separator',
       ...viewGroup,
       displaySubmenu(),
+      'separator',
+      { label: '快捷键…', run: () => openShortcutsDialog({ commands, preferences, confirm }) },
     ]
-    if (onOpenAbout) items.push('separator', { label: '关于…', run: onOpenAbout })
-    openMenu(currentTarget, items, { maxHeight: 680 })
+    if (onOpenAbout) items.push({ label: '关于…', run: onOpenAbout })
+    openMenu(currentTarget, items, { maxHeight: 720 })
   }
 }

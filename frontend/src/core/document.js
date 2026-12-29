@@ -1,10 +1,24 @@
 // 本模块负责单个文档的数据和规则，不涉及界面；修改文档一律经过 workspace.update。
 import { Text } from '@codemirror/state'
+import { sanitizeAnnotation } from './annotations.js'
 import { decode, detectAndDecode, detectLineEnding, encode } from './encoding.js'
 import { MARKDOWN, matchLanguage } from './languages.js'
 
 const SMALL_LF_SPLIT_LIMIT = 1_000_000
 const TEXT_BATCH_LINES = 32_768
+
+const nonNegativeInt = (value) => {
+  const n = Math.trunc(Number(value))
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+const nonNegativeScroll = (value) => {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0
+}
+
+const sanitizeDraftAnnotations = (list) =>
+  Array.isArray(list) ? list.map(sanitizeAnnotation).filter(Boolean) : []
 
 /**
  * 零正则分块构造 CodeMirror Text 树，兼容 LF / CRLF / CR 与百兆大文件。
@@ -65,7 +79,21 @@ export function toText(string, batchSize = TEXT_BATCH_LINES) {
 }
 
 /** saved 记录磁盘上的样子，为 null 表示这份草稿从未存盘或已被改过。 */
-function createDocument({ name, path = null, bytes = null, modTime = null, content, encoding, eol, lossy = false, language }) {
+function createDocument({
+  name,
+  path = null,
+  bytes = null,
+  modTime = null,
+  content,
+  encoding,
+  eol,
+  lossy = false,
+  language,
+  draftAnnotations = [],
+  cursor = 0,
+  scrollTop = 0,
+  readerPage = 0,
+}) {
   return {
     name,
     path,
@@ -81,6 +109,10 @@ function createDocument({ name, path = null, bytes = null, modTime = null, conte
     // 记录窗口失焦切回时已询问过的外部修改时间戳，避免每次切回窗口重复弹窗。
     promptedExternalModTime: null,
     reading: false,
+    draftAnnotations: sanitizeDraftAnnotations(draftAnnotations),
+    cursor: nonNegativeInt(cursor),
+    scrollTop: nonNegativeScroll(scrollTop),
+    readerPage: nonNegativeInt(readerPage),
     content,
     saved: { content, encoding, eol },
   }
@@ -104,7 +136,8 @@ export function isDirty({ content, encoding, eol, saved }) {
   return !saved || encoding !== saved.encoding || eol !== saved.eol || !content.eq(saved.content)
 }
 
-export const isPristine = (doc) => !doc.path && !doc.bytes && !doc.content.length && !isDirty(doc)
+export const isPristine = (doc) =>
+  !doc.path && !doc.bytes && !doc.content.length && !doc.draftAnnotations?.length && !isDirty(doc)
 
 /** 写入改动并维持文档规则，返回真正变化的字段。 */
 export function applyChange(doc, change) {
@@ -149,11 +182,49 @@ export function toDraft(doc, { omitCleanText = false } = {}) {
   const { name, path, modTime, encoding, eol, language, languagePinned, reading } = doc
   const dirty = isDirty(doc)
   const text = omitCleanText && !dirty && path ? '' : doc.content.toString()
-  return { name, path, modTime, encoding, eol, language, languagePinned, reading, text, dirty }
+  const draft = {
+    name,
+    path,
+    modTime,
+    encoding,
+    eol,
+    language,
+    languagePinned,
+    reading,
+    text,
+    dirty,
+    cursor: nonNegativeInt(doc.cursor),
+    scrollTop: nonNegativeScroll(doc.scrollTop),
+    readerPage: nonNegativeInt(doc.readerPage),
+  }
+  // 未存盘草稿的红笔标注随草稿一起持久化；有路径文件由 annotations.json 独立管理，不混入 drafts。
+  if (!path && Array.isArray(doc.draftAnnotations) && doc.draftAnnotations.length > 0) {
+    const cleanAnnotations = sanitizeDraftAnnotations(doc.draftAnnotations)
+    if (cleanAnnotations.length) draft.annotations = cleanAnnotations
+  }
+  return draft
 }
 
-export function fromDraft({ text = '', dirty = false, languagePinned = false, reading = false, ...fields }) {
-  const doc = createDocument({ ...fields, content: toText(text) })
+export function fromDraft({
+  text = '',
+  dirty = false,
+  languagePinned = false,
+  reading = false,
+  cursor = 0,
+  scrollTop = 0,
+  readerPage = 0,
+  annotations,
+  ...fields
+}) {
+  const draftAnnotations = !fields.path ? sanitizeDraftAnnotations(annotations) : []
+  const doc = createDocument({
+    ...fields,
+    content: toText(text),
+    draftAnnotations,
+    cursor,
+    scrollTop,
+    readerPage,
+  })
   Object.assign(doc, { languagePinned, reading: Boolean(reading) && canRead(doc) })
   if (dirty) doc.saved = null
   return doc

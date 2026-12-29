@@ -1,0 +1,319 @@
+/* “快捷键设置”模态对话框；全部色彩严格由 --paper、--ink、--accent 三色推导。 */
+
+.shortcuts-dialog {
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(680px, calc(100vh - 40px));
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+/* 仅在打开状态启用 flex，避免覆盖关闭态原生 display: none。 */
+.shortcuts-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.shortcuts-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.shortcuts-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* 顶栏 */
+.shortcuts-header {
+  flex: none;
+  padding: 16px 22px 13px;
+  border-bottom: 1px solid var(--line);
+  background: var(--raised);
+}
+
+.shortcuts-dialog h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 16px;
+  font-weight: 600;
+  line-height: 1.3;
+  letter-spacing: -0.01em;
+}
+
+.shortcuts-subtitle {
+  margin: 3px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+/* 搜索与校验提示栏 */
+.shortcuts-toolbar {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 22px 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--paper);
+}
+
+.shortcuts-search-box {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: 34px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+  transition: border-color var(--ease);
+}
+
+.shortcuts-search-box:focus-within {
+  border-color: var(--line-strong);
+}
+
+.shortcuts-search-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  color: var(--muted);
+}
+
+.shortcuts-search-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.shortcuts-search-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--ink);
+  font-size: 13px;
+}
+
+.shortcuts-feedback {
+  margin: 0;
+  padding: 6px 10px;
+  border: 1px solid color-mix(in oklab, var(--paper), var(--danger) 36%);
+  border-radius: var(--radius);
+  background: color-mix(in oklab, var(--paper), var(--danger) 9%);
+  color: var(--danger);
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* 分组滚动列表 */
+.shortcuts-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 16px;
+  min-height: 0;
+  padding: 14px 22px 18px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+
+.shortcuts-group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.shortcuts-group-title {
+  margin: 0;
+  padding-left: 2px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.shortcuts-group-list {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+}
+
+.shortcuts-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+  padding: 6px 12px;
+  transition: background-color var(--ease);
+}
+
+.shortcuts-row + .shortcuts-row {
+  border-top: 1px solid color-mix(in oklab, var(--paper), var(--ink) 8%);
+}
+
+.shortcuts-row:hover {
+  background: color-mix(in oklab, var(--paper), var(--ink) 3%);
+}
+
+.shortcuts-name {
+  display: flex;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.shortcuts-label {
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.shortcuts-modified {
+  flex: none;
+  padding: 1px 6px;
+  border: 1px solid color-mix(in oklab, var(--paper), var(--accent) 30%);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--paper), var(--accent) 12%);
+  color: color-mix(in oklab, var(--accent) 80%, var(--ink));
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.shortcuts-controls {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+}
+
+.shortcuts-key-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 84px;
+  height: 28px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  font-size: 12px;
+  cursor: pointer;
+  transition: border-color var(--ease), background-color var(--ease), color var(--ease);
+}
+
+.shortcuts-key-btn:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+.shortcuts-key-btn.is-recording {
+  border-color: color-mix(in oklab, var(--paper), var(--accent) 56%);
+  background: color-mix(in oklab, var(--paper), var(--accent) 12%);
+  color: color-mix(in oklab, var(--accent) 82%, var(--ink));
+}
+
+.shortcuts-kbd {
+  font: 600 12px/1 var(--font-text);
+  letter-spacing: 0.01em;
+}
+
+.shortcuts-unbound {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.shortcuts-recording-hint {
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.shortcuts-row-btn {
+  height: 26px;
+  padding: 0 7px;
+  border-radius: var(--radius);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color var(--ease), color var(--ease);
+}
+
+.shortcuts-row-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.shortcuts-empty {
+  margin: auto;
+  padding: 28px 12px;
+  color: var(--muted);
+  font-size: 12.5px;
+  text-align: center;
+}
+
+/* 底栏 */
+.shortcuts-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 22px;
+  border-top: 1px solid var(--line);
+  background: var(--raised);
+}
+
+@media (max-width: 520px) {
+  .shortcuts-header {
+    padding: 14px 16px 12px;
+  }
+
+  .shortcuts-toolbar {
+    padding: 10px 16px;
+  }
+
+  .shortcuts-body {
+    padding: 12px 16px 16px;
+  }
+
+  .shortcuts-row {
+    flex-wrap: wrap;
+    row-gap: 6px;
+  }
+
+  .shortcuts-controls {
+    width: 100%;
+    justify-content: flex-end;
+  }
+
+  .shortcuts-footer {
+    padding: 12px 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shortcuts-dialog,
+  .shortcuts-dialog::backdrop,
+  .shortcuts-search-box,
+  .shortcuts-row,
+  .shortcuts-key-btn,
+  .shortcuts-row-btn {
+    transition: none;
+    animation: none;
+  }
+}

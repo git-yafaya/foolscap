@@ -243,9 +243,19 @@ export function renderPlainText(container, source) {
   container.replaceChildren(el('div', { className: 'reader-plain', textContent: text }))
 }
 
-/** 按文档语言分派阅读模式渲染：Markdown 排版、代码高亮或纯文本居中阅读；大文档自动分页切片。 */
-export function renderDocument(container, doc, copy, { loadImage, page = 0, onPageChange } = {}) {
-  const pageInfo = getReaderPageRange(doc.content, page)
+/** 按文档语言分派阅读模式渲染：Markdown 排版、代码高亮或纯文本居中阅读；大文档默认自动分页，forceFull 时整篇渲染。 */
+export function renderDocument(container, doc, copy, { loadImage, page = 0, onPageChange, forceFull = false } = {}) {
+  const pageInfo = forceFull
+    ? {
+        paginated: false,
+        page: 0,
+        totalPages: 1,
+        from: 0,
+        to: doc.content?.length ?? 0,
+        startLine: 1,
+        endLine: doc.content?.lines ?? 1,
+      }
+    : getReaderPageRange(doc.content, page)
   const source = pageInfo.paginated
     ? (typeof doc.content.sliceString === 'function'
         ? doc.content.sliceString(pageInfo.from, pageInfo.to)

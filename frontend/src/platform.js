@@ -228,22 +228,150 @@ export async function removeStore(key) {
   else if (typeof localStorage !== 'undefined') localStorage.removeItem(key)
 }
 
+/** 仅合并写入本次改动的顶层偏好字段，避免多窗口并发互相覆盖未修改项。 */
+export async function patchPreferences(patch) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !Object.keys(patch).length) return null
+  const app = goApp()
+  if (app?.PatchPreferences) {
+    const raw = await app.PatchPreferences(JSON.stringify(patch))
+    return raw ? JSON.parse(raw) : null
+  }
+  let base = {}
+  if (typeof localStorage !== 'undefined') {
+    const raw = localStorage.getItem('preferences')
+    if (raw) {
+      try {
+        const parsed = JSON.parse(raw)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) base = parsed
+      } catch {}
+    }
+  }
+  const merged = { ...base, ...patch }
+  if (typeof localStorage !== 'undefined') localStorage.setItem('preferences', JSON.stringify(merged))
+  return merged
+}
+
+/** 读取红笔标注存储；桌面端区分缺失与损坏备份，底层 I/O 失败则直接抛错以保护原文件。 */
+export async function loadAnnotationsStore() {
+  const app = goApp()
+  if (app?.LoadAnnotationsStore) {
+    const res = await app.LoadAnnotationsStore()
+    return {
+      status: typeof res?.status === 'string' && res.status ? res.status : 'ok',
+      backupPath: typeof res?.backupPath === 'string' ? res.backupPath : '',
+      files: res?.files && typeof res.files === 'object' && !Array.isArray(res.files) ? res.files : {},
+    }
+  }
+  if (typeof localStorage === 'undefined') return { status: 'missing', backupPath: '', files: {} }
+  const raw = localStorage.getItem('annotations')
+  if (!raw) return { status: 'missing', backupPath: '', files: {} }
+  try {
+    const parsed = JSON.parse(raw)
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      !parsed.files ||
+      typeof parsed.files !== 'object' ||
+      Array.isArray(parsed.files)
+    ) {
+      throw new Error('invalid annotations store')
+    }
+    return { status: 'ok', backupPath: '', files: parsed.files }
+  } catch {
+    const stamp = new Date().toISOString().replace(/[-:T.Z]/g, '').slice(0, 14)
+    const backupKey = `annotations.corrupt-${stamp}`
+    localStorage.setItem(backupKey, raw)
+    localStorage.setItem('annotations', JSON.stringify({ version: 1, files: {} }))
+    return { status: 'corrupt_backed_up', backupPath: backupKey, files: {} }
+  }
+}
+
+/** 按路径键增量合并当前窗口修改过的红笔标注，空变更直接返回不触碰存储。 */
+export async function patchAnnotationsStore({ updates = {}, deletes = [] } = {}) {
+  const cleanUpdates = updates && typeof updates === 'object' && !Array.isArray(updates) ? updates : {}
+  const cleanDeletes = Array.isArray(deletes) ? deletes.filter((key) => typeof key === 'string' && key) : []
+  if (!Object.keys(cleanUpdates).length && !cleanDeletes.length) return
+  const app = goApp()
+  if (app?.PatchAnnotationsStore) {
+    await app.PatchAnnotationsStore(JSON.stringify({ updates: cleanUpdates, deletes: cleanDeletes }))
+    return
+  }
+  if (typeof localStorage === 'undefined') return
+  const raw = localStorage.getItem('annotations')
+  let files = {}
+  if (raw) {
+    const parsed = JSON.parse(raw)
+    if (
+      !parsed ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed) ||
+      (parsed.files != null && (typeof parsed.files !== 'object' || Array.isArray(parsed.files)))
+    ) {
+      throw new Error('红笔标注存储格式异常，已中止覆盖写入。')
+    }
+    files = { ...(parsed.files ?? {}) }
+  }
+  for (const key of cleanDeletes) delete files[key]
+  for (const [key, list] of Object.entries(cleanUpdates)) files[key] = list
+  localStorage.setItem('annotations', JSON.stringify({ version: 1, files }))
+}
+
 /** 当前是否支持拉起新的独立桌面窗口（多标签拖出与单标签一窗一档）。 */
 export const canSpawnWindow = () => Boolean(goApp()?.SpawnNewWindow && goApp()?.SpawnWindowWithDraft)
 
-/** 获取当前窗口会话信息（主窗口/独立窗口、会话标识与单次交接草稿）。 */
+/** 获取当前窗口会话信息（主窗口/独立窗口、会话标识、单次交接草稿与两阶段确认令牌）。 */
 export async function getWindowSession() {
   const app = goApp()
-  if (!app?.GetWindowSession) return { isSecondary: false, sessionId: '', handoffDraft: '' }
+  if (!app?.GetWindowSession) return { isSecondary: false, sessionId: '', handoffDraft: '', handoffToken: '' }
   const info = await app.GetWindowSession()
   return {
     isSecondary: Boolean(info?.isSecondary),
     sessionId: typeof info?.sessionId === 'string' ? info.sessionId.trim() : '',
     handoffDraft: typeof info?.handoffDraft === 'string' ? info.handoffDraft : '',
+    handoffToken: typeof info?.handoffToken === 'string' ? info.handoffToken.trim() : '',
   }
 }
 
-/** 取出并清理崩溃遗留的独立窗口临时草稿列表（仅在无其他实例运行时返回）。 */
+/** 确认交接草稿已落盘接管，通知桌面壳清理对应的一次性 handoff 文件。 */
+export async function ackHandoff(token) {
+  const clean = typeof token === 'string' ? token.trim() : ''
+  if (!clean) return
+  await goApp()?.AckHandoff?.(clean)
+}
+
+/** 读取崩溃或中断遗留的孤儿草稿列表（不立即删除，需调用方落盘后逐条确认）。 */
+export async function readOrphanDrafts() {
+  const app = goApp()
+  if (app?.ReadOrphanDrafts) {
+    const list = await app.ReadOrphanDrafts()
+    if (!Array.isArray(list)) return []
+    return list
+      .filter((item) => item && typeof item.raw === 'string' && item.raw.trim())
+      .map((item) => ({
+        kind: typeof item.kind === 'string' ? item.kind.trim() : '',
+        key: typeof item.key === 'string' ? item.key.trim() : '',
+        raw: item.raw,
+      }))
+  }
+  if (app?.ConsumeOrphanDrafts) {
+    const list = await app.ConsumeOrphanDrafts()
+    return Array.isArray(list)
+      ? list.filter((raw) => typeof raw === 'string' && raw.trim()).map((raw) => ({ kind: 'legacy', key: '', raw }))
+      : []
+  }
+  return []
+}
+
+/** 确认指定孤儿草稿已落盘接管，通知桌面壳清理对应临时文件。 */
+export async function ackOrphanDraft(kind, key) {
+  const cleanKind = typeof kind === 'string' ? kind.trim() : ''
+  const cleanKey = typeof key === 'string' ? key.trim() : ''
+  if (!cleanKind || !cleanKey || cleanKind === 'legacy') return
+  await goApp()?.AckOrphanDraft?.(cleanKind, cleanKey)
+}
+
+/** 取出并清理崩溃遗留的独立窗口临时草稿列表（兼容旧调用方）。 */
 export async function consumeOrphanDrafts() {
   const app = goApp()
   if (!app?.ConsumeOrphanDrafts) return []
@@ -350,7 +478,7 @@ export async function snapNearestHalf() {
   return (await goApp()?.SnapNearestHalf?.()) ?? null
 }
 
-const FALLBACK_APP_VERSION = '0.7.0'
+const FALLBACK_APP_VERSION = '0.8.0'
 
 /** 获取桌面端内嵌的当前版本号；浏览器预览回退到内置版本。 */
 export async function getAppVersion() {

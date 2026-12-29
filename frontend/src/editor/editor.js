@@ -59,7 +59,7 @@ function detectIndent(content) {
  * 编辑状态（光标、撤销记录、滚动位置）都留在本模块里，文档数据里不放。
  * copy(text) 写入剪贴板；onCursor 在光标或内容变化后收到位置和字数。
  */
-export function createEditor(parent, { workspace, copy, onCursor, onError, onAnnotationAction, onAnnotationsMapped }) {
+export function createEditor(parent, { workspace, copy, onCursor, onError, onAnnotationAction, onAnnotationsMapped, getShortcutHint }) {
   const languageSlot = new Compartment()
   const heavySlot = new Compartment()
   const wrapSlot = new Compartment()
@@ -68,6 +68,8 @@ export function createEditor(parent, { workspace, copy, onCursor, onError, onAnn
   const sessions = new Map()
   let current = null
   let preferences = {}
+  let prefsVersion = 0
+  let measureRaf = 0
 
   const heavyExtensions = [
     bracketMatching(),
@@ -76,12 +78,13 @@ export function createEditor(parent, { workspace, copy, onCursor, onError, onAnn
     markdownDecorations(),
   ]
 
-  const extensions = [
-    languageSlot.of([]),
-    heavySlot.of([]),
-    wrapSlot.of([]),
-    gutterSlot.of([]),
-    pairSlot.of([]),
+  const heavyExtensionFor = (doc) => (doc && doc.content.length <= MAX_HIGHLIGHT_LENGTH ? heavyExtensions : [])
+  const wrapExtensionFor = (doc) => (preferences.wrap && !isMegaSingleLine(doc) ? EditorView.lineWrapping : [])
+  const gutterExtensionFor = () => (preferences.lineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : [])
+  const pairExtensionFor = () =>
+    preferences.autoPair !== false ? [smartPairing(), closeBrackets(), keymap.of(closeBracketsKeymap)] : []
+
+  const baseExtensions = [
     history(),
     drawSelection(),
     dropCursor(),
@@ -93,12 +96,11 @@ export function createEditor(parent, { workspace, copy, onCursor, onError, onAnn
     highlightActiveLine(),
     syntaxHighlighting(highlightStyle),
     searchPanel(),
-    redPenExtension({ copy, onAnnotationAction }),
+    redPenExtension({ copy, onAnnotationAction, getShortcutHint }),
     EditorView.contentAttributes.of({ 'aria-label': '正文' }),
     keymap.of([
       { key: 'Tab', run: insertIndent, shift: indentLess },
       { key: 'F3', run: findNext, shift: findPrevious, scope: 'editor search-panel', preventDefault: true },
-      { key: 'Mod-d', run: selectNextOccurrence, preventDefault: true },
       { key: 'Escape', run: closeSearchPanel, scope: 'editor search-panel' },
       ...historyKeymap,
       ...defaultKeymap,
@@ -122,11 +124,30 @@ export function createEditor(parent, { workspace, copy, onCursor, onError, onAnn
 
   const view = new EditorView({ parent })
 
+  /** 在下一帧触发一次行高与行号槽重测，防止百兆文件软折行与字体就绪后行号错位重叠。 */
+  const scheduleMeasure = () => {
+    if (typeof requestAnimationFrame !== 'function') {
+      view.requestMeasure()
+      return
+    }
+    if (measureRaf) cancelAnimationFrame(measureRaf)
+    measureRaf = requestAnimationFrame(() => {
+      measureRaf = 0
+      view.requestMeasure()
+    })
+  }
+
+  if (typeof document !== 'undefined' && document.fonts?.ready) {
+    void document.fonts.ready.then(() => {
+      if (current) scheduleMeasure()
+    })
+  }
+
   const preferenceEffects = (doc = current) => [
-    heavySlot.reconfigure(doc && doc.content.length <= MAX_HIGHLIGHT_LENGTH ? heavyExtensions : []),
-    wrapSlot.reconfigure(preferences.wrap && !isMegaSingleLine(doc) ? EditorView.lineWrapping : []),
-    gutterSlot.reconfigure(preferences.lineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
-    pairSlot.reconfigure(preferences.autoPair !== false ? [smartPairing(), closeBrackets(), keymap.of(closeBracketsKeymap)] : []),
+    heavySlot.reconfigure(heavyExtensionFor(doc)),
+    wrapSlot.reconfigure(wrapExtensionFor(doc)),
+    gutterSlot.reconfigure(gutterExtensionFor()),
+    pairSlot.reconfigure(pairExtensionFor()),
   ]
 
   function reportCursor() {
@@ -137,28 +158,76 @@ export function createEditor(parent, { workspace, copy, onCursor, onError, onAnn
     onCursor({ line: line.number, column: head - line.from + 1, selected, total: doc.length })
   }
 
-  /** 按文档现有内容新建编辑状态，撤销记录从这里开始。 */
+  /** 按文档现有内容与当前偏好直接建好编辑状态，避免挂载后再切折行/行号造成大文件行号槽错位。 */
   function openSession(doc) {
-    const prevAnnotations = sessions.get(doc)?.annotations ?? []
+    const prev = sessions.get(doc)
+    const prevAnnotations = prev?.annotations ?? []
     let state = EditorState.create({
       doc: doc.content,
-      extensions: [extensions, indentUnit.of(detectIndent(doc.content)), EditorState.readOnly.of(doc.lossy)],
+      extensions: [
+        languageSlot.of([]),
+        heavySlot.of(heavyExtensionFor(doc)),
+        wrapSlot.of(wrapExtensionFor(doc)),
+        gutterSlot.of(gutterExtensionFor()),
+        pairSlot.of(pairExtensionFor()),
+        baseExtensions,
+        indentUnit.of(detectIndent(doc.content)),
+        EditorState.readOnly.of(doc.lossy),
+      ],
     })
     if (prevAnnotations.length) {
       state = state.update({ effects: setAnnotationsEffect.of(prevAnnotations) }).state
     }
-    sessions.set(doc, { state, scroll: null, annotations: state.field(redPenState, false) ?? [] })
+    sessions.set(doc, {
+      state,
+      scroll: null,
+      scrollTop: 0,
+      pendingScrollTop: null,
+      pendingScrollCursor: null,
+      prefsVersion,
+      annotations: state.field(redPenState, false) ?? [],
+    })
   }
 
   function show(doc) {
     if (current && current !== doc) {
       const prev = sessions.get(current)
-      if (prev) prev.scroll = view.scrollSnapshot()
+      if (prev) {
+        prev.scroll = view.scrollSnapshot()
+        prev.scrollTop = view.scrollDOM.scrollTop
+      }
     }
     current = doc
-    const { state, scroll } = sessions.get(doc)
+    const session = sessions.get(doc)
+    const { state, scroll } = session
     view.setState(state)
-    view.dispatch({ effects: [...preferenceEffects(doc), ...(scroll ? [scroll] : [])] })
+
+    const effects = []
+    if (session.prefsVersion !== prefsVersion) {
+      effects.push(...preferenceEffects(doc))
+      session.prefsVersion = prefsVersion
+    }
+    if (session.pendingScrollCursor != null) {
+      effects.push(EditorView.scrollIntoView(session.pendingScrollCursor, { y: 'center' }))
+      session.pendingScrollCursor = null
+    } else if (scroll && session.pendingScrollTop == null) {
+      effects.push(scroll)
+    }
+    if (effects.length) view.dispatch({ effects })
+
+    if (session.pendingScrollTop != null) {
+      const targetScroll = session.pendingScrollTop
+      session.pendingScrollTop = null
+      const applyScroll = () => {
+        if (current !== doc) return
+        view.scrollDOM.scrollTop = targetScroll
+        view.requestMeasure()
+      }
+      applyScroll()
+      if (typeof requestAnimationFrame === 'function') requestAnimationFrame(applyScroll)
+    } else {
+      scheduleMeasure()
+    }
     reportCursor()
   }
 
@@ -209,6 +278,7 @@ export function createEditor(parent, { workspace, copy, onCursor, onError, onAnn
   return {
     focus: () => view.focus(),
     openSearch: (withReplace) => openSearch(view, withReplace),
+    selectNextOccurrence: () => selectNextOccurrence(view),
 
     /** 当前文档总行数。 */
     lineCount: () => view.state.doc.lines || 1,
@@ -260,6 +330,23 @@ export function createEditor(parent, { workspace, copy, onCursor, onError, onAnn
       }
     },
 
+    /** 获取非空主选区在视口内的锚定包围盒，供划词红笔浮条定位。 */
+    getSelectionAnchorRect() {
+      const { main } = view.state.selection
+      if (main.empty) return null
+      const startRect = view.coordsAtPos(main.from)
+      const endRect = view.coordsAtPos(main.to)
+      if (!startRect && !endRect) return null
+      const a = startRect ?? endRect
+      const b = endRect ?? startRect
+      return {
+        left: Math.min(a.left, b.left),
+        right: Math.max(a.right, b.right),
+        top: Math.min(a.top, b.top),
+        bottom: Math.max(a.bottom, b.bottom),
+      }
+    },
+
     /** 选中并居中滚动到指定字符区间，用于红笔标注列表跳转。 */
     selectRange(from, to) {
       const len = view.state.doc.length
@@ -272,6 +359,76 @@ export function createEditor(parent, { workspace, copy, onCursor, onError, onAnn
       view.focus()
     },
 
+    /** 将指定区间正文替换为建议文本（可被 Ctrl+Z 撤销），用于红笔“采纳更改”。 */
+    replaceRange(from, to, text) {
+      if (view.state.readOnly) return false
+      const len = view.state.doc.length
+      const start = Math.max(0, Math.min(len, Math.trunc(Number(from) || 0)))
+      const end = Math.max(start, Math.min(len, Math.trunc(Number(to) || start)))
+      const insert = String(text ?? '')
+      view.dispatch({
+        changes: { from: start, to: end, insert },
+        selection: { anchor: start + insert.length },
+        scrollIntoView: true,
+        userEvent: 'input.redpen',
+      })
+      view.focus()
+      return true
+    },
+
+    /** 读取指定文档的光标偏移与滚动位置，用于会话持久化。 */
+    getViewState(doc = current) {
+      const target = doc ?? current
+      const session = sessions.get(target)
+      if (!session) return { cursor: 0, scrollTop: 0 }
+      const state = target === current ? view.state : session.state
+      const cursor = state?.selection?.main?.head ?? 0
+      const rawScroll = target === current ? view.scrollDOM.scrollTop : (session.scrollTop ?? 0)
+      return {
+        cursor,
+        scrollTop: Number.isFinite(rawScroll) && rawScroll > 0 ? Math.round(rawScroll) : 0,
+      }
+    },
+
+    /** 恢复指定文档的光标偏移与滚动位置（自动夹取到文档边界）。 */
+    restoreViewState(doc, { cursor = 0, scrollTop = 0 } = {}) {
+      const target = doc ?? current
+      const session = sessions.get(target)
+      if (!session) return
+      const state = target === current ? view.state : session.state
+      if (!state) return
+      const len = state.doc.length
+      const clampedCursor = Math.max(0, Math.min(len, Math.trunc(Number(cursor) || 0)))
+      const clampedScroll = Number.isFinite(Number(scrollTop)) && Number(scrollTop) > 0 ? Math.round(Number(scrollTop)) : 0
+      session.scrollTop = clampedScroll
+      session.scroll = null
+
+      if (target === current) {
+        const effects =
+          clampedScroll <= 0 && clampedCursor > 0
+            ? [EditorView.scrollIntoView(clampedCursor, { y: 'center' })]
+            : []
+        view.dispatch({
+          selection: { anchor: clampedCursor },
+          ...(effects.length ? { effects } : {}),
+        })
+        if (clampedScroll > 0) {
+          const applyScroll = () => {
+            if (current !== target) return
+            view.scrollDOM.scrollTop = clampedScroll
+            view.requestMeasure()
+          }
+          applyScroll()
+          if (typeof requestAnimationFrame === 'function') requestAnimationFrame(applyScroll)
+        }
+        return
+      }
+
+      session.state = state.update({ selection: { anchor: clampedCursor } }).state
+      session.pendingScrollTop = clampedScroll > 0 ? clampedScroll : null
+      session.pendingScrollCursor = clampedScroll <= 0 && clampedCursor > 0 ? clampedCursor : null
+    },
+
     /** 当前滚动到了全文的几成，取值 0 到 1。 */
     scrollProgress() {
       const { scrollTop, scrollHeight, clientHeight } = view.scrollDOM
@@ -280,8 +437,14 @@ export function createEditor(parent, { workspace, copy, onCursor, onError, onAnn
 
     setPreferences(next) {
       preferences = next
-      if (current) view.dispatch({ effects: preferenceEffects(current) })
+      prefsVersion++
+      if (current) {
+        view.dispatch({ effects: preferenceEffects(current) })
+        const session = sessions.get(current)
+        if (session) session.prefsVersion = prefsVersion
+      }
       view.requestMeasure()
+      scheduleMeasure()
     },
   }
 }

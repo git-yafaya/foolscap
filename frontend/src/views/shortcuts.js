@@ -1,24 +1,49 @@
-// 本模块负责快捷键：把按键对应到命令表里的命令。
+// 本模块负责全局快捷键格式化与动态分发，实时响应用户自定义键位覆盖。
+import {
+  eventToCanonicalShortcut,
+  formatShortcut,
+  normalizeLegacyKey,
+  resolveCommandKeys,
+} from '../core/keybindings.js'
 import { closeMenu } from '../ui/menu.js'
 
-/** 把第一个快捷键写成给人看的样子，如 shift+s 写成 Ctrl+Shift+S。 */
-export function shortcutText({ keys }) {
-  return keys && ['ctrl', ...keys[0].split('+')].map((key) => key[0].toUpperCase() + key.slice(1)).join('+')
+/** 把命令当前生效的第一个快捷键写成可读文字（如 Ctrl+Shift+S / Alt+Z / F2）；未绑定时返回空串。 */
+export function shortcutText(command, id = command?.id, overrides = null) {
+  if (!command) return ''
+  const resolved =
+    id && overrides
+      ? resolveCommandKeys(id, command, overrides)
+      : (command.keys ?? []).map(normalizeLegacyKey).filter(Boolean)
+  return resolved.length ? formatShortcut(resolved[0]) : ''
 }
 
-export function bindShortcuts(commands) {
-  const byKey = new Map(Object.values(commands).flatMap((command) => (command.keys ?? []).map((key) => [key, command])))
+/** 监听窗口按键并按最新偏好 keybindings 动态分派命令，支持 Ctrl/Alt 组合与 F1–F12 功能键。 */
+export function bindShortcuts(commands, preferences = null) {
+  window.addEventListener(
+    'keydown',
+    (event) => {
+      // 快捷键设置框打开时放行按键，避免全局捕获拦截录制框对 Ctrl+S / Ctrl+R 等组合键的监听。
+      if (document.querySelector('dialog.shortcuts-dialog[open]')) return
+      const pressed = eventToCanonicalShortcut(event)
+      if (!pressed) return
 
-  window.addEventListener('keydown', (event) => {
-    // 排除输入法组字与欧式 AltGr 键盘，仅放行明确登记了 alt+ 的命令（如 Ctrl+Alt+M）。
-    if (!(event.ctrlKey || event.metaKey) || event.isComposing || event.getModifierState?.('AltGraph')) return
-    const prefix = `${event.altKey ? 'alt+' : ''}${event.shiftKey ? 'shift+' : ''}`
-    const command = byKey.get(`${prefix}${event.key.toLowerCase()}`)
-    if (!command) return
-    event.preventDefault()
-    event.stopPropagation()
-    if (document.querySelector('dialog[open]') || command.disabled?.()) return
-    closeMenu()
-    command.run()
-  }, true)
+      const overrides = preferences?.get?.('keybindings') ?? {}
+      let matched = null
+      for (const [id, command] of Object.entries(commands)) {
+        if (!command) continue
+        if (resolveCommandKeys(id, command, overrides).includes(pressed)) {
+          matched = command
+          break
+        }
+      }
+      if (!matched) return
+
+      event.preventDefault()
+      event.stopPropagation()
+      if (document.querySelector('dialog[open]') || matched.disabled?.()) return
+      closeMenu()
+      matched.run()
+    },
+    true,
+  )
 }

@@ -1,5 +1,7 @@
-// 本模块负责用户偏好：读取、修改、存储，并在变化时通知界面。
+// 本模块负责用户偏好：读取、修改、按改动字段增量存储，并在变化时通知界面。
 import { DEFAULT_FONT_PREF, cloneFontPreference, sanitizeFontPreference } from '../core/fonts.js'
+import { sanitizeKeybindingsMap } from '../core/keybindings.js'
+import { normalizePathKey } from '../core/paths.js'
 import { DEFAULT_CUSTOM_COLORS, isValidPaletteId, sanitizeCustomColors } from '../core/themes.js'
 
 const FONT = { min: 10, max: 32, default: 15 }
@@ -21,10 +23,10 @@ const DEFAULTS = {
   skippedVersion: '',
   lastSeenVersion: '',
   recentFiles: [],
+  keybindings: {},
 }
 
 const clampFont = (size) => Math.min(FONT.max, Math.max(FONT.min, size))
-const pathKey = (path) => (/^[a-z]:[\\/]/i.test(path) ? path.replaceAll('/', '\\').toLowerCase() : path)
 
 /** 清理并去重最近打开路径列表（Windows 盘符路径忽略大小写与斜杠差异），最多保留 10 条。 */
 function sanitizeRecentFiles(list) {
@@ -35,8 +37,8 @@ function sanitizeRecentFiles(list) {
     if (typeof item !== 'string') continue
     const trimmed = item.trim()
     if (!trimmed) continue
-    const key = pathKey(trimmed)
-    if (seen.has(key)) continue
+    const key = normalizePathKey(trimmed)
+    if (!key || seen.has(key)) continue
     seen.add(key)
     result.push(trimmed)
     if (result.length >= MAX_RECENT_FILES) break
@@ -49,7 +51,16 @@ const cloneValues = (values) => ({
   customColors: { ...values.customColors },
   font: cloneFontPreference(values.font),
   recentFiles: [...values.recentFiles],
+  keybindings: { ...values.keybindings },
 })
+
+const cloneEntry = (key, value) => {
+  if (key === 'customColors') return { ...value }
+  if (key === 'font') return cloneFontPreference(value)
+  if (key === 'recentFiles') return [...value]
+  if (key === 'keybindings') return { ...value }
+  return value
+}
 
 /** 校验并补全持久化读取到的偏好，兼容旧版本和损坏字段。 */
 function sanitizePreferences(saved) {
@@ -69,6 +80,7 @@ function sanitizePreferences(saved) {
     skippedVersion: typeof raw.skippedVersion === 'string' ? raw.skippedVersion.trim() : DEFAULTS.skippedVersion,
     lastSeenVersion: typeof raw.lastSeenVersion === 'string' ? raw.lastSeenVersion.trim() : DEFAULTS.lastSeenVersion,
     recentFiles: sanitizeRecentFiles(raw.recentFiles),
+    keybindings: sanitizeKeybindingsMap(raw.keybindings),
   }
 }
 
@@ -100,6 +112,8 @@ function normalizeEntry(key, value, current) {
       return typeof value === 'string' ? value.trim() : undefined
     case 'recentFiles':
       return Array.isArray(value) ? sanitizeRecentFiles(value) : undefined
+    case 'keybindings':
+      return value && typeof value === 'object' && !Array.isArray(value) ? sanitizeKeybindingsMap(value) : undefined
     default:
       return undefined
   }
@@ -119,20 +133,26 @@ export async function loadPreferences({ platform, onError }) {
   const values = sanitizePreferences(saved)
   const listeners = []
 
-  /** 批量更新多个偏好，只通知界面并写入存储一次，返回落盘 Promise。 */
+  /** 批量更新多个偏好，只通知界面并仅将本次改动字段合并落盘，返回落盘 Promise。 */
   function update(patch) {
     if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return Promise.resolve()
+    const delta = {}
     let applied = false
     for (const [key, value] of Object.entries(patch)) {
       const next = normalizeEntry(key, value, values)
       if (next === undefined) continue
       values[key] = next
+      delta[key] = cloneEntry(key, next)
       applied = true
     }
     if (!applied) return Promise.resolve()
     const snapshot = cloneValues(values)
     listeners.forEach((listener) => listener(snapshot))
-    return Promise.resolve(platform.store('preferences', snapshot)).catch(onError)
+    const persist =
+      typeof platform.patchPreferences === 'function'
+        ? platform.patchPreferences(delta)
+        : platform.store('preferences', snapshot)
+    return Promise.resolve(persist).catch(onError)
   }
 
   function set(key, value) {
@@ -142,12 +162,7 @@ export async function loadPreferences({ platform, onError }) {
   return {
     hasSaved,
     hadLastSeenVersion,
-    get: (key) => {
-      if (key === 'customColors') return { ...values.customColors }
-      if (key === 'font') return cloneFontPreference(values.font)
-      if (key === 'recentFiles') return [...values.recentFiles]
-      return values[key]
-    },
+    get: (key) => cloneEntry(key, values[key]),
     set,
     update,
     toggle: (key) => set(key, !values[key]),

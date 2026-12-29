@@ -50,7 +50,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   assert.equal(platform.canReadPaths(), false)
   assert.equal(platform.canControlWindow(), false)
   assert.equal(platform.canUpdate(), false)
-  assert.equal(await platform.getAppVersion(), '0.7.0')
+  assert.equal(await platform.getAppVersion(), '0.8.0')
   assert.equal(await platform.getPreviousVersion(), '')
   assert.equal(await platform.setAlwaysOnTop(true), false)
   assert.equal(await platform.snapNearestHalf(), null)
@@ -64,8 +64,10 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   assert.equal(await platform.revealInExplorer('C:\\a.txt'), false)
   assert.deepEqual(await platform.statFiles(['C:\\a.txt']), [])
   assert.equal(platform.canSpawnWindow(), false)
-  assert.deepEqual(await platform.getWindowSession(), { isSecondary: false, sessionId: '', handoffDraft: '' })
+  assert.deepEqual(await platform.getWindowSession(), { isSecondary: false, sessionId: '', handoffDraft: '', handoffToken: '' })
+  assert.deepEqual(await platform.readOrphanDrafts(), [])
   assert.deepEqual(await platform.consumeOrphanDrafts(), [])
+  assert.deepEqual(await platform.loadAnnotationsStore(), { status: 'missing', backupPath: '', files: {} })
   assert.equal(await platform.spawnNewWindow(['C:\\a.txt']), false)
   assert.equal(await platform.spawnWindowWithDraft({ draftJson: '{}' }), false)
   assert.deepEqual(await platform.listSystemFonts(), [])
@@ -107,8 +109,21 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     Load: async (key) => stored.get(key) ?? '',
     Store: async (key, raw) => { stored.set(key, raw) },
     RemoveStore: async (key) => { stored.delete(key) },
-    GetWindowSession: async () => ({ isSecondary: true, sessionId: 'win-1', handoffDraft: '{"name":"x.md"}' }),
+    GetWindowSession: async () => ({ isSecondary: true, sessionId: 'win-1', handoffDraft: '{"name":"x.md"}', handoffToken: '0123456789abcdef0123456789abcdef' }),
+    AckHandoff: async (token) => { windowOps.push(`ackHandoff:${token}`) },
+    ReadOrphanDrafts: async () => [{ kind: 'draft', key: 'drafts_old1', raw: '{"docs":[]}' }],
+    AckOrphanDraft: async (kind, key) => { windowOps.push(`ackOrphan:${kind}:${key}`) },
     ConsumeOrphanDrafts: async () => ['{"docs":[]}'],
+    PatchPreferences: async (patchJson) => {
+      const patch = JSON.parse(patchJson)
+      const prev = stored.has('preferences') ? JSON.parse(stored.get('preferences')) : {}
+      const merged = { ...prev, ...patch }
+      const raw = JSON.stringify(merged)
+      stored.set('preferences', raw)
+      return raw
+    },
+    LoadAnnotationsStore: async () => ({ status: 'ok', backupPath: '', files: { 'c:\\a.txt': [] } }),
+    PatchAnnotationsStore: async (patchJson) => { stored.set('annotations_patch', patchJson) },
     SpawnNewWindow: async (paths) => { windowOps.push(`spawn:${paths.join(',')}`) },
     SpawnWindowWithDraft: async (req) => { windowOps.push(`handoff:${req.hasPos}:${req.screenX}:${req.screenY}`) },
     BringWindowToFront: async () => { windowOps.push('front') },
@@ -125,7 +140,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     },
     RememberWindowSide: async () => { rememberedSides++ },
     SnapNearestHalf: async () => 'right',
-    GetAppVersion: async () => 'v0.7.0',
+    GetAppVersion: async () => 'v0.8.0',
     GetPreviousVersion: async () => 'v0.2.0',
     ListSystemFonts: async () => ['Cascadia Mono', 'Microsoft YaHei UI'],
     GetFontsState: async () => ({ downloadedIds: ['jetbrains-mono'], imported: [{ id: 'imp-1', label: '楷体', family: 'KaiTi', format: 'truetype' }] }),
@@ -174,7 +189,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     await platform.rememberWindowSide()
     assert.equal(rememberedSides, 1)
     assert.equal(await platform.snapNearestHalf(), 'right')
-    assert.equal(await platform.getAppVersion(), '0.7.0')
+    assert.equal(await platform.getAppVersion(), '0.8.0')
     assert.equal(await platform.getPreviousVersion(), '0.2.0')
 
     assert.deepEqual(await platform.checkForUpdate(), sampleUpdate)
@@ -214,12 +229,31 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     assert.equal(await platform.load('prefs'), null)
 
     assert.equal(platform.canSpawnWindow(), true)
-    assert.deepEqual(await platform.getWindowSession(), { isSecondary: true, sessionId: 'win-1', handoffDraft: '{"name":"x.md"}' })
+    assert.deepEqual(await platform.getWindowSession(), {
+      isSecondary: true,
+      sessionId: 'win-1',
+      handoffDraft: '{"name":"x.md"}',
+      handoffToken: '0123456789abcdef0123456789abcdef',
+    })
+    await platform.ackHandoff('0123456789abcdef0123456789abcdef')
+    assert.deepEqual(await platform.readOrphanDrafts(), [{ kind: 'draft', key: 'drafts_old1', raw: '{"docs":[]}' }])
+    await platform.ackOrphanDraft('draft', 'drafts_old1')
     assert.deepEqual(await platform.consumeOrphanDrafts(), ['{"docs":[]}'])
+    assert.deepEqual(await platform.patchPreferences({ fontSize: 19 }), { fontSize: 19 })
+    assert.deepEqual(await platform.patchPreferences({ theme: 'dark' }), { fontSize: 19, theme: 'dark' })
+    assert.deepEqual(await platform.loadAnnotationsStore(), { status: 'ok', backupPath: '', files: { 'c:\\a.txt': [] } })
+    await platform.patchAnnotationsStore({ updates: { 'c:\\a.txt': [{ id: '1' }] }, deletes: ['c:\\b.txt'] })
+    assert.deepEqual(JSON.parse(stored.get('annotations_patch')), { updates: { 'c:\\a.txt': [{ id: '1' }] }, deletes: ['c:\\b.txt'] })
     assert.equal(await platform.spawnNewWindow(['C:\\1.md', '  ']), true)
     assert.equal(await platform.spawnWindowWithDraft({ draftJson: '{}', screenX: 120.4, screenY: 88.6, hasPos: true }), true)
     await platform.bringWindowToFront()
-    assert.deepEqual(windowOps, ['spawn:C:\\1.md', 'handoff:true:120:89', 'front'])
+    assert.deepEqual(windowOps, [
+      'ackHandoff:0123456789abcdef0123456789abcdef',
+      'ackOrphan:draft:drafts_old1',
+      'spawn:C:\\1.md',
+      'handoff:true:120:89',
+      'front',
+    ])
 
     await platform.openLink('https://example.com')
     await platform.openLink('mailto:test@example.com')
@@ -558,12 +592,12 @@ test('置顶按钮、alwaysOnTop 命令与标题栏双击全屏/三击半屏手�
   }
 })
 
-test('标题栏按钮顺序：菜单按钮紧跟在打开文件按钮之后、标签栏之前，模式切换常驻显示，置顶按钮位于右上角窗口控制前', () => {
+test('标题栏按钮顺序：菜单按钮紧跟打开文件后，红笔按钮紧接在模式切换前，置顶按钮位于窗口控制前', () => {
   const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8')
   const titlebarMatch = html.match(/<header class="titlebar">([\s\S]*?)<\/header>/)
   assert.ok(titlebarMatch, '应存在标题栏结构')
   const ids = [...titlebarMatch[1].matchAll(/id="([^"]+)"/g)].map(([, id]) => id)
-  assert.deepEqual(ids, ['open', 'menu', 'tabs', 'new', 'doc-title', 'mode', 'pin', 'window-controls'])
+  assert.deepEqual(ids, ['open', 'menu', 'tabs', 'new', 'doc-title', 'redpen', 'mode', 'pin', 'window-controls'])
   assert.doesNotMatch(titlebarMatch[1], /id="mode"\s+hidden/, '编辑/阅读切换按钮应始终可见')
 })
 

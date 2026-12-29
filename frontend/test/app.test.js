@@ -122,7 +122,39 @@ test('偏好会存下，字号不超出范围', async () => {
     skippedVersion: '',
     lastSeenVersion: '',
     recentFiles: [],
+    keybindings: {},
   })
+})
+
+test('#10 偏好增量合并（patchPreferences）与自定义快捷键（keybindings）校验隔离', async () => {
+  const patches = []
+  let diskPrefs = { theme: 'dark', fontSize: 16, wrap: true }
+  const platform = {
+    load: async () => ({ ...diskPrefs }),
+    patchPreferences: async (delta) => {
+      patches.push(delta)
+      diskPrefs = { ...diskPrefs, ...delta }
+      return { ...diskPrefs }
+    },
+    store: async () => assert.fail('具备 patchPreferences 时不应退回全量 store'),
+  }
+  const winA = await loadPreferences({ platform, onError: assert.fail })
+  const winB = await loadPreferences({ platform, onError: assert.fail })
+
+  // 窗口 A 仅改字号，窗口 B 仅改快捷键，二者互不覆盖对方修改的顶层键
+  await winA.set('fontSize', 20)
+  await winB.set('keybindings', { redPenMark: 'alt+r', save: 'ctrl+c', invalid: 'a', open: '' })
+
+  assert.deepEqual(patches[0], { fontSize: 20 })
+  assert.deepEqual(patches[1], { keybindings: { redPenMark: 'alt+r', open: '' } })
+  assert.equal(diskPrefs.fontSize, 20)
+  assert.equal(diskPrefs.theme, 'dark')
+  assert.deepEqual(diskPrefs.keybindings, { redPenMark: 'alt+r', open: '' })
+
+  // get('keybindings') 返回独立浅拷贝，外部修改不污染内部状态
+  const leaked = winB.get('keybindings')
+  leaked.redPenMark = 'ctrl+z'
+  assert.equal(winB.get('keybindings').redPenMark, 'alt+r')
 })
 
 test('偏好兼容旧存储与损坏字段，并校验 palette 与 customColors 写入', async () => {
@@ -615,7 +647,7 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
     clearTimeout(timer)
   }
 
-  // 7. 自定义 promptUpdate 回调优先于 confirm，且缺省当前版本回退到 0.7.0
+  // 7. 自定义 promptUpdate 回调优先于 confirm，且缺省当前版本回退到 0.8.0
   {
     const ctx = setup()
     const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
@@ -657,7 +689,7 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
       notify: fallbackCtx.notify,
     })
     await fallbackUpdater.checkNow({ manual: true })
-    assert.deepEqual(fallbackCtx.notices, ['当前已是最新版本（v0.7.0）。'])
+    assert.deepEqual(fallbackCtx.notices, ['当前已是最新版本（v0.8.0）。'])
   }
 })
 

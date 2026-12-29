@@ -1,8 +1,8 @@
-// 本模块集中定义所有命令，菜单和快捷键都从这里取，新增功能先在这里登记。
+// 本模块集中定义所有命令，菜单、快捷键与快捷键设置框都从这里取，新增功能先在这里登记。
 import { canRead } from '../core/document.js'
 
 /**
- * 每个命令：run 执行；label 菜单文字；keys 快捷键（默认带 Ctrl）；
+ * 每个命令：run 执行；label 菜单文字；keys 默认快捷键（无 ctrl+ 前缀时默认带 Ctrl）；
  * checked、disabled 返回当前状态，可省略。
  */
 export function createCommands({
@@ -11,6 +11,7 @@ export function createCommands({
   preferences,
   openSearch,
   openGoToLine,
+  selectNextOccurrence,
   printPage,
   alwaysOnTop,
   redPen,
@@ -46,14 +47,19 @@ export function createCommands({
         openGoToLine?.()
       },
     },
+    selectNextOccurrence: {
+      label: '选中下一个相同词',
+      keys: ['d'],
+      run: () => selectNextOccurrence?.(),
+    },
     redPenMark: {
-      label: '红笔标注',
-      keys: ['shift+m'],
+      label: '红笔划线',
+      keys: ['r'],
       run: () => redPen?.mark?.(),
     },
     redPenNote: {
-      label: '红笔批注…',
-      keys: ['alt+m'],
+      label: '红笔更改 / 备注…',
+      keys: ['shift+r'],
       run: () => redPen?.note?.(),
     },
     redPenList: {

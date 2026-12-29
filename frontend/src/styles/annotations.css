@@ -1,4 +1,4 @@
-/* 非侵入式红笔标注的状态栏计数入口与批注/列表弹窗样式（--redpen 与正文高亮定义在 red-pen.css）。 */
+/* 非侵入式红笔校对的状态栏入口、划词悬浮工具条与校对/列表弹窗样式（--redpen 与正文装饰定义在 red-pen.css）。 */
 
 /* 状态栏红笔计数入口 */
 .statusbar #annotations {
@@ -15,17 +15,110 @@
   background: var(--redpen);
   content: '';
 }
-.statusbar #annotations:hover {
-  background: color-mix(in oklab, transparent, var(--redpen) 12%);
-  color: var(--redpen);
+@media (hover: hover) {
+  .statusbar #annotations:hover {
+    background: color-mix(in oklab, transparent, var(--redpen) 12%);
+    color: var(--redpen);
+  }
 }
 
-/* 批注编辑弹窗 */
+/* 划词红笔悬浮工具条（支持原生 popover 顶层显示与 fixed 定位回退） */
+.redpen-toolbar {
+  position: fixed;
+  inset: auto;
+  z-index: 40;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  margin: 0;
+  padding: 3px;
+  border: 1px solid color-mix(in oklab, var(--line-strong), var(--redpen) 26%);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--ink);
+  box-shadow: 0 8px 22px color-mix(in oklab, transparent, var(--ink) 16%);
+  user-select: none;
+}
+.redpen-toolbar[hidden] {
+  display: none;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .redpen-toolbar {
+    animation: redpen-toolbar-in 120ms ease-out;
+  }
+  @keyframes redpen-toolbar-in {
+    from {
+      opacity: 0;
+      transform: translateY(3px);
+    }
+    to {
+      opacity: 1;
+      transform: translateY(0);
+    }
+  }
+}
+.redpen-toolbar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 44px;
+  min-block-size: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--ink);
+  font: 500 12px/1 var(--font-ui);
+  white-space: nowrap;
+  cursor: pointer;
+}
+.redpen-toolbar-btn[data-action='mark'] {
+  color: var(--redpen);
+}
+@media (hover: hover) {
+  .redpen-toolbar-btn:hover {
+    background: color-mix(in oklab, transparent, var(--redpen) 13%);
+    color: var(--redpen);
+  }
+}
+.redpen-toolbar-btn:active {
+  background: color-mix(in oklab, transparent, var(--redpen) 20%);
+}
+.redpen-toolbar-btn:focus-visible {
+  outline: 1.5px solid color-mix(in oklab, transparent, var(--ink) 50%);
+  outline-offset: -1.5px;
+}
+.redpen-toolbar-sep {
+  width: 1px;
+  height: 14px;
+  border-left: 1px solid var(--line);
+}
+
+/* 校对编辑弹窗（划线 / 更改 / 备注统一入口） */
+.annotation-dialog,
+.annotations-list-dialog {
+  overscroll-behavior: contain;
+}
+.annotation-dialog::backdrop,
+.annotations-list-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
 .annotation-dialog {
-  width: min(440px, calc(100vw - 32px));
+  width: min(460px, calc(100vw - 32px));
+}
+.annotation-kind-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+.annotation-kind-row h2 {
+  margin: 0;
 }
 .annotation-quote {
-  margin: 10px 0 12px;
+  margin: 0 0 12px;
   padding: 8px 12px;
   border-left: 3px solid color-mix(in oklab, transparent, var(--redpen) 82%);
   border-radius: 0 var(--radius) var(--radius) 0;
@@ -35,27 +128,59 @@
   line-height: 1.55;
   overflow-wrap: anywhere;
 }
+.annotation-field {
+  margin-bottom: 10px;
+}
+.annotation-field[hidden] {
+  display: none;
+}
+.annotation-field-label {
+  display: block;
+  margin-bottom: 5px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.annotation-input,
 .annotation-textarea {
   display: block;
   width: 100%;
-  min-height: 88px;
-  padding: 9px 11px;
+  padding: 8px 11px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--paper);
   color: var(--ink);
   font: 13px/1.6 var(--font-ui);
-  resize: vertical;
   user-select: text;
 }
+.annotation-textarea {
+  min-height: 82px;
+  resize: vertical;
+}
+.annotation-input:focus,
 .annotation-textarea:focus {
   outline: none;
   border-color: var(--line-strong);
 }
+.annotation-mark-hint {
+  margin: 4px 0 8px;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.annotation-dialog .button.accent {
+  border: 1px solid color-mix(in oklab, transparent, var(--redpen) 46%);
+  background: color-mix(in oklab, transparent, var(--redpen) 12%);
+  color: var(--redpen);
+}
+@media (hover: hover) {
+  .annotation-dialog .button.accent:hover {
+    background: color-mix(in oklab, transparent, var(--redpen) 20%);
+  }
+}
 
 /* 红笔标注列表弹窗 */
 .annotations-list-dialog {
-  width: min(520px, calc(100vw - 32px));
+  width: min(560px, calc(100vw - 32px));
 }
 .annotations-header {
   margin-bottom: 12px;
@@ -69,7 +194,7 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  max-height: min(380px, 52vh);
+  max-height: min(400px, 54vh);
   overflow-y: auto;
   padding-right: 2px;
 }
@@ -88,8 +213,10 @@
   border-radius: 8px;
   background: var(--paper);
 }
-.annotation-row:hover {
-  border-color: var(--line-strong);
+@media (hover: hover) {
+  .annotation-row:hover {
+    border-color: var(--line-strong);
+  }
 }
 .annotation-row-main {
   flex: 1;
@@ -107,6 +234,9 @@
   border-radius: 4px;
 }
 .annotation-row-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
   margin-bottom: 4px;
 }
 .annotation-line-pill {
@@ -119,6 +249,21 @@
   font-weight: 600;
   font-variant-numeric: tabular-nums;
 }
+.annotation-kind-badge {
+  display: inline-block;
+  padding: 1px 6px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--raised);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+.annotation-kind-badge[data-kind='replace'] {
+  border-color: color-mix(in oklab, transparent, var(--redpen) 38%);
+  background: color-mix(in oklab, transparent, var(--redpen) 10%);
+  color: var(--redpen);
+}
 .annotation-row-quote {
   margin: 0;
   color: var(--ink);
@@ -128,8 +273,16 @@
   text-underline-offset: 3px;
   overflow-wrap: anywhere;
 }
+.annotation-row-replace {
+  margin: 4px 0 0;
+  color: var(--redpen);
+  font-size: 12.5px;
+  font-weight: 500;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
 .annotation-row-note {
-  margin: 5px 0 0;
+  margin: 4px 0 0;
   color: var(--muted);
   font-size: 12px;
   line-height: 1.5;
@@ -141,18 +294,44 @@
   gap: 4px;
 }
 .annotation-row-btn {
-  height: 26px;
+  min-block-size: 26px;
   padding: 0 8px;
   border: 1px solid transparent;
   border-radius: var(--radius);
   background: transparent;
   color: var(--muted);
   font-size: 12px;
+  cursor: pointer;
 }
-.annotation-row-btn:hover {
-  background: var(--hover);
-  color: var(--ink);
+.annotation-row-btn.accent {
+  border-color: color-mix(in oklab, transparent, var(--redpen) 38%);
+  color: var(--redpen);
 }
-.annotation-row-btn.danger:hover {
-  color: var(--danger);
+@media (hover: hover) {
+  .annotation-row-btn:hover {
+    background: var(--hover);
+    color: var(--ink);
+  }
+  .annotation-row-btn.accent:hover {
+    background: color-mix(in oklab, transparent, var(--redpen) 14%);
+    color: var(--redpen);
+  }
+  .annotation-row-btn.danger:hover {
+    color: var(--danger);
+  }
+}
+
+@media (forced-colors: active) {
+  .redpen-toolbar {
+    border: 1px solid CanvasText;
+  }
+  .redpen-toolbar-btn {
+    color: ButtonText;
+  }
+}
+
+@media print {
+  .redpen-toolbar {
+    display: none !important;
+  }
 }
