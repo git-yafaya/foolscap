@@ -21,16 +21,16 @@
 
 ## 当前进度
 
-Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，可执行文件 `build/bin/foolscap.exe` 已在 Windows 11 上构建并通过实测，并已在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布 `v0.1.0` 与 `v0.2.0` 预编译 Windows x64 安装包；浏览器预览模式继续保留可用。
+Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，可执行文件 `build/bin/foolscap.exe` 已在 Windows 11 上构建并通过实测，并已在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布 `v0.1.0`、`v0.2.0` 与 `v0.3.0` 预编译 Windows x64 安装包；浏览器预览模式继续保留可用。
 
-- 桌面窗口：Wails v2.17.5 无边框窗口、自定义标题栏与窗口按钮、高分屏清单与图标（`build/appicon.png`、`build/windows/icon.ico`）。
+- 桌面窗口：Wails v2.17.5 无边框窗口、自定义标题栏与窗口按钮、右上角置顶按钮（`#pin`）、标题栏空白处双击最大化 / 三击就近贴靠左或右半屏（还原最大化并按 DWM 扩展边框内缩补偿）、高分屏清单与图标（`build/appicon.png`、`build/windows/icon.ico`）。
 - 文件读写与安全：原始字节读写（编码转换仅在 `core/encoding.js`）、同目录临时文件 + `MoveFileEx` 原子保存、外部修改时间冲突提示与强制覆盖、单文件 100 MB 上限。
 - 多标签与草稿：新建、关闭、切换、中键关闭、未保存标记、关闭前等草稿刷写完毕再退出；桌面端持久化至 `%AppData%\Foolscap\drafts.json`，未改动文件从磁盘重读并省略草稿正文，已删除文件给出提示。
 - 高亮与大文件：约 140 种语言按后缀自动匹配，可手动更换；新建文档默认按 Markdown 上色；超过 2 MB 自动关闭语法高亮以保持流畅；批处理（`.bat`、`.cmd`）为自行补充。
 - 编码与换行符：UTF-8、UTF-8 BOM、UTF-16 LE/BE、GBK，可转换，也可按另一种编码重新读取；CRLF、LF、CR 保存时沿用原文件写法。
 - Markdown 阅读模式：在标题栏切换“编辑 / 阅读”，或按 `Ctrl+E`；支持表格、任务清单、代码块上色与一键复制；桌面端支持相对路径本地图片（校验扩展名与文件头，上限 20 MB），外链仅允许 `http`、`https` 与 `mailto`。
-- Windows 集成：命令行参数打开（支持中文与空格路径）、单实例唤醒并新建标签页、Wails 原生文件拖放、Go 原生无边框安装与卸载程序（默认仅注册“打开方式”不改动默认程序，另提供可选勾选项与静默开关 `/DEFAULT` 将常见文本与 Markdown 文件设为默认程序，卸载时自动恢复原关联；零外部打包工具依赖）。
-- 查找替换、自动换行、行号、字号、浅色与深色、内置纸墨主题（稿纸、象牙白、宣纸、月白、净白）与自定义三色调色盘（`--paper`、`--ink`、`--accent`）；禁用 WebView2 页面缩放，由编辑器统一处理快捷键。
+- Windows 集成：命令行参数打开（支持中文与空格路径）、单实例唤醒并新建标签页、Wails 原生文件拖放、Go 原生无边框安装与卸载程序（默认仅注册“打开方式”不改动默认程序，另提供可选勾选项与静默开关 `/DEFAULT` 将常见文本与 Markdown 文件设为默认程序，卸载时自动恢复原关联；支持 `--wait-pid=<PID>` 与 `--relaunch` 供应用内静默更新衔接，零外部打包工具依赖）；内置 GitHub Releases 自动更新（代理失败直连回退、下载地址白名单与 SHA-256 校验、UAC 提权安装、更新前刷写草稿）与结构化“更新内容”弹窗。
+- 查找替换、自动换行、行号、字号、浅色与深色、内置纸墨主题（稿纸、象牙白、宣纸、月白、净白，在主菜单中通过自绘主题下拉框切换，零原生 `<select>`）与自定义三色调色盘（`--paper`、`--ink`、`--accent`）；禁用 WebView2 页面缩放，由编辑器统一处理快捷键。
 
 ### 代码结构
 
@@ -42,8 +42,8 @@ cmd/
   installer/       Go 原生无边框安装程序入口、zlib 内嵌载荷（embedpayload 标签）与构建辅助工具
   uninstaller/     Go 原生无边框卸载程序入口（支持 %TEMP% 副本重拉起与 /S /PURGE 静默卸载）
 internal/
-  desktop/         桌面端 Go 绑定方法（原始字节读写、MoveFileEx 原子保存、应用数据、链接与本地图片校验）
-  setup/           纯 Go 安装/卸载核心（磁盘探测、互斥体检测、WebView2 引导、快捷方式、注册表与 COFF .syso 生成）
+  desktop/         桌面端 Go 绑定方法（app.go：原始字节读写、MoveFileEx 原子保存、应用数据、链接与本地图片校验、置顶状态；window_windows.go / window_other.go：DWM 边框补偿半屏贴靠与提权启动安装；update.go：GitHub Releases 版本检查、代理回退与 SHA-256 校验更新）
+  setup/           纯 Go 安装/卸载核心（磁盘探测、互斥体检测、waitpid_windows.go 进程退出等待与既有安装偏好探测、WebView2 引导、快捷方式、注册表与 COFF .syso 生成）
   setupui/         纯 Go Win32 + DWM + GDI+ 无边框绿格稿纸卡片界面与 COM 目录选择器
 frontend/
   assets_*.go      桌面构建嵌入 frontend/dist，测试与绑定阶段使用空占位
@@ -58,10 +58,11 @@ frontend/
       languages.js   后缀与语言的对应关系
       highlight.js   代码配色，编辑和阅读共用
       themes.js      内置纸墨主题、自定义三色校验与对比度计算
-    app/           操作流程：命令表、打开保存关闭、草稿、偏好
+      changelog.js   版本比较、内置更新日志与 Release Markdown 结构化解析
+    app/           操作流程：命令表、打开保存关闭、草稿、偏好、自动更新（updater.js）
     editor/        CodeMirror 封装、查找替换、代码块
-    views/         界面区域：标签页、状态栏、主菜单、调色盘、正文与阅读页、快捷键、窗口
-    ui/            通用部件：菜单、确认框、提示条、分段选择、复制按钮
+    views/         界面区域：标签页、状态栏、主菜单、调色盘、更新内容弹窗（release-notes.js）、正文与阅读页、快捷键、窗口
+    ui/            通用部件：菜单、自绘下拉框（select.js）、确认框、提示条、分段选择、复制按钮
     styles/        样式，与 views 和 ui 对应；种子色在 tokens.css
   test/            单元测试和架构测试
 ```
@@ -143,7 +144,7 @@ frontend/
 
 ### 第 1 步：套上窗口（已完成）
 
-- 已创建 `main.go`、`app.go`、`go.mod`、`wails.json` 和 `build/` 打包资源，开启无边框窗口与自定义标题栏。
+- 已创建 `main.go`、`internal/desktop/app.go`（原根目录 `app.go`）、`go.mod`、`wails.json` 和 `build/` 打包资源，开启无边框窗口与自定义标题栏。
 - 已由 `frontend/public/icon.svg` 生成 1024×1024 `build/appicon.png` 及多尺寸 `build/windows/icon.ico`。
 - **实测结果**：
   - 窗口属性：无边框、标题 `稿纸`、默认 `1040×720`、`WS_THICKFRAME` / 最小化 / 最大化样式齐全。
@@ -162,6 +163,8 @@ frontend/
 | `load` / `store` | 原子读写 `%AppData%\Foolscap\<key>.json`，校验键名防止越界 |
 | `openLink` | 仅允许 `http`、`https` 和 `mailto`，调用 `BrowserOpenURL` |
 | `readLocalImage` | 按 `.md` 所在目录读取相对路径图片，校验后缀与文件头魔数，上限 20 MB |
+| `setAlwaysOnTop` / `rememberWindowSide` / `snapNearestHalf` | 切换窗口置顶状态；记录双击前窗口偏向并在三击时还原最大化、补偿 DWM 透明边框后贴靠左/右半屏 |
+| `getAppVersion` / `checkForUpdate` / `downloadAndApplyUpdate` | 查询当前版本与 GitHub Releases 最新版（代理失败直连回退）；校验下载地址白名单与 SHA-256 后提权静默安装并重拉起 |
 
 - 恢复草稿时，未改动的文件从磁盘重新读取且不在 `drafts.json` 中重复保存正文；文件已不存在时提示并跳过；草稿损坏时安全降级不阻塞启动。
 - 关闭窗口前经 `OnBeforeClose` 等待草稿刷写完毕再调用 `ConfirmClose` 退出。
@@ -173,7 +176,7 @@ frontend/
 - 已支持命令行参数打开文件（含中文、空格路径）并自动去重过滤选项开关。
 - 已接入 `SingleInstanceLock`，再次打开文件时唤醒现有窗口（仅在最小化时还原，避免取消最大化）并在新标签页打开；实测第二实例转发耗时 **22 ms**。
 - 已用纯 Go 原生无边框安装与卸载程序完全替代 NSIS（零外部打包工具依赖、安装阶段不依赖 WebView2）：
-  - **安装与卸载核心（`internal/setup/`）**：首次安装默认优先选择首个可用非系统固定磁盘的纯英文目录（如 `D:\Foolscap`，单盘环境回退至 `C:\Program Files\Foolscap`，覆盖安装与 `/D=` 参数保留原路径，目录浏览自动追加 `\Foolscap`）；支持 `/S`、`/D=`、`/DEFAULT`、`/PURGE` 命令行开关；通过单实例互斥体拦截运行中主程序；自动检查并按需引导 WebView2；原子写入 `foolscap.exe` 与 `uninstall.exe`；通过 COM `IShellLinkW` 创建开始菜单与可选桌面快捷方式；默认注册 `HKLM\Software\Classes\Applications\foolscap.exe` 与 33 种常见文本/代码后缀的 `OpenWithList` 并调用 `SHChangeNotify`，不改动用户默认程序；若勾选“设为默认程序”（或静默安装传入 `/DEFAULT`），则额外注册 `Foolscap.Document` ProgID、Windows 默认应用 `Capabilities` 及 11 种安全文本/Markdown/配置后缀（不含 `.html`/`.bat`/`.cmd`/`.ps1`/`.sh`），备份既有默认关联并在卸载时自动恢复，若系统 `UserChoice` 保护生效则在安装完成页提供“默认应用设置…”快捷跳转；卸载程序在交互模式下自动复制到 `%TEMP%` 重拉起并在退出时延迟自删（静默卸载延迟自删），可选清理 `%AppData%\Foolscap` 草稿偏好与 `%AppData%\foolscap.exe` WebView2 缓存（默认不勾选以保留草稿），并仅删除自身文件后非递归 `os.Remove` 清理安装目录；内置纯 Go AMD64 COFF `.syso` 生成器嵌入多尺寸 `icon.ico`、`PerMonitorV2` + `requireAdministrator` 清单与 `VS_VERSIONINFO`。
+  - **安装与卸载核心（`internal/setup/`）**：首次安装默认优先选择首个可用非系统固定磁盘的纯英文目录（如 `D:\Foolscap`，单盘环境回退至 `C:\Program Files\Foolscap`，覆盖安装与 `/D=` 参数保留原路径，目录浏览自动追加 `\Foolscap`）；支持 `/S`、`/D=`、`/DEFAULT`、`/PURGE` 以及供应用内更新衔接的 `--wait-pid=<PID>`、`--relaunch` 命令行开关（静默升级时经 `WaitForAppExit` 等待主进程与单实例互斥体释放，并通过 `DetectExistingInstallPreferences` 自动保留已有快捷方式与文件关联偏好）；通过单实例互斥体拦截运行中主程序；自动检查并按需引导 WebView2；原子写入 `foolscap.exe` 与 `uninstall.exe`；通过 COM `IShellLinkW` 创建开始菜单与可选桌面快捷方式；默认注册 `HKLM\Software\Classes\Applications\foolscap.exe` 与 33 种常见文本/代码后缀的 `OpenWithList` 并调用 `SHChangeNotify`，不改动用户默认程序；若勾选“设为默认程序”（或静默安装传入 `/DEFAULT`），则额外注册 `Foolscap.Document` ProgID、Windows 默认应用 `Capabilities` 及 11 种安全文本/Markdown/配置后缀（不含 `.html`/`.bat`/`.cmd`/`.ps1`/`.sh`），备份既有默认关联并在卸载时自动恢复，若系统 `UserChoice` 保护生效则在安装完成页提供“默认应用设置…”快捷跳转；卸载程序在交互模式下自动复制到 `%TEMP%` 重拉起并在退出时延迟自删（静默卸载延迟自删），可选清理 `%AppData%\Foolscap` 草稿偏好与 `%AppData%\foolscap.exe` WebView2 缓存（默认不勾选以保留草稿），并仅删除自身文件后非递归 `os.Remove` 清理安装目录；内置纯 Go AMD64 COFF `.syso` 生成器嵌入多尺寸 `icon.ico`、`PerMonitorV2` + `requireAdministrator` 清单与 `VS_VERSIONINFO`。
   - **无边框绿格稿纸界面（`internal/setupui/`）**：基于 Win32 + DWM 圆角阴影 + 双缓冲 GDI+ 抗锯齿渲染（480×388 逻辑像素，支持 Per-Monitor DPI v2 与 `WM_DPICHANGED`，无闪烁）、严格复用 `tokens.css` 绿格稿纸色板与 `icon.svg` 矢量图标、调用现代 COM `IFileOpenDialog` 目录选择器并支持完整键盘导航。
   - **构建产物（`cmd/installer/`、`cmd/uninstaller/`、`build/windows/build_installer.ps1`）**：已通过 `pwsh -File build/windows/build_installer.ps1` 在 Windows 11 上构建生成 `build/bin/foolscap-amd64-installer.exe`（`13,600,256 B` / 约 **12.97 MiB**，内嵌 zlib 压缩的 `foolscap.exe` 与 `uninstall.exe`，并在构建结束自动清理临时 `.syso` 与暂存载荷；无 `embedpayload` 标签时使用空占位，保证全新克隆下 `go vet ./...` 与 `go test ./...` 直接通过）。
 
@@ -186,9 +189,11 @@ frontend/
     - **10 MB**（120,526 行，关闭高亮）：JS 解析 **59.0 ms**，端到端开窗落盘 **1469 ms**（净耗时约 **869 ms**），专用工作集 **263.17 MB**，关闭 **28 ms**。
     - **50 MB**（602,630 行，关闭高亮）：JS 解析 **302.3 ms**，端到端开窗落盘 **3293 ms**（净耗时约 **2693 ms**），专用工作集 **904.42 MB**，关闭 **37 ms**，未改动文档 `drafts.json` 仅 **276 B**。
   - 安装包构建：已通过 `pwsh -File build/windows/build_installer.ps1` 生成 Go 原生无边框绿格稿纸安装程序 `build/bin/foolscap-amd64-installer.exe`（`13,600,256 B` / 约 `12.97 MiB`，无需 NSIS，默认优先非系统固定磁盘纯英文 `Foolscap` 目录，默认仅注册“打开方式”并提供可选勾选或 `/DEFAULT` 静默开关设为常见文本与 Markdown 默认程序及卸载备份恢复，含无边框卸载确认与运行检测页面、默认保留草稿并支持按需清理 `%AppData%\Foolscap`、非递归清理安装目录）。
+  - 桌面交互、主题下拉与自动更新打磨：新增右上角窗口置顶按钮（`#pin`）、标题栏空白处双击最大化与三击就近贴靠左/右半屏（`internal/desktop/window_windows.go`）、GitHub Releases 应用内自动更新（`frontend/src/app/updater.js` + `internal/desktop/update.go` + 安装程序 `--wait-pid`/`--relaunch`）、主菜单自绘主题下拉框（`frontend/src/ui/select.js`，零原生 `<select>`），以及基于 `core/changelog.js` + `views/release-notes.js` 的结构化“更新内容”弹窗（升级后首次启动自动展示，亦可从主菜单随时打开）。
   - GitHub Releases 发布：已按版本顺序在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布预编译 Windows x64 安装包（发布说明均附 SmartScreen 提示与安装包 SHA-256 校验值）：
     - [`v0.1.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.1.0)：`foolscap-0.1.0-amd64-installer.exe`（13,599,232 B / 约 12.97 MiB）。
-    - [`v0.2.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.2.0)（最新）：`foolscap-0.2.0-amd64-installer.exe`（13,603,840 B / 约 12.97 MiB，新增 5 套内置纸墨主题与自定义三色调色盘）。
+    - [`v0.2.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.2.0)：`foolscap-0.2.0-amd64-installer.exe`（13,603,840 B / 约 12.97 MiB，新增 5 套内置纸墨主题与自定义三色调色盘）。
+    - [`v0.3.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.3.0)（最新）：`foolscap-0.3.0-amd64-installer.exe`（13,728,768 B / 约 13.09 MiB，新增主菜单自绘主题下拉框、「更新内容」双列卡片视图、窗口置顶与双击最大化/三击半屏贴靠、GitHub Releases 应用内自动更新，以及安装权限与跨账号卸载安全加固）。
 - **待人工验证**：
   - 交互 GUI 手测：标题栏鼠标拖动与 Aero Snap 贴边、100% / 150% / 200% 多屏 DPI 跨屏拖动、微软拼音输入法候选框位置、资源管理器直接拖放文件到窗口。
   - 实机运行 `build/bin/foolscap-amd64-installer.exe` 验证安装流程、右键“打开方式”菜单、可选设为默认程序（含系统默认应用设置跳转与卸载恢复）与卸载向导（运行中拦截提示、默认保留草稿与勾选清理 `%AppData%\Foolscap`）；未签名程序可能触发 SmartScreen 警告，发布说明与 README 已写明。
