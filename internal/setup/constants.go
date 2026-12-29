@@ -13,7 +13,7 @@ const (
 	// UninstallExeName 为卸载程序可执行文件名。
 	UninstallExeName = "uninstall.exe"
 	// Version 为当前产品版本号。
-	Version = "0.4.0"
+	Version = "0.5.0"
 	// Copyright 为版本信息中的版权声明。
 	Copyright = "Copyright © Foolscap Contributors"
 	// AppDescription 为快捷方式与文件版本信息的简短描述。
