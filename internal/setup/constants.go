@@ -13,13 +13,15 @@ const (
 	// UninstallExeName 为卸载程序可执行文件名。
 	UninstallExeName = "uninstall.exe"
 	// Version 为当前产品版本号。
-	Version = "0.3.0"
+	Version = "0.4.0"
 	// Copyright 为版本信息中的版权声明。
 	Copyright = "Copyright © Foolscap Contributors"
 	// AppDescription 为快捷方式与文件版本信息的简短描述。
 	AppDescription = "面向 Windows 的简洁文本编辑器"
 	// UninstallRegKey 为 Windows“已安装的应用”注册表子键路径。
 	UninstallRegKey = `Software\Microsoft\Windows\CurrentVersion\Uninstall\Foolscap稿纸`
+	// PreviousVersionValueName 为升级安装时记录原版本号的注册表值名，供新版本首次启动展示更新内容。
+	PreviousVersionValueName = "PreviousVersion"
 	// SingleInstanceMutex 为 Wails v2 单实例锁在 Windows 下创建的命名互斥体名称。
 	SingleInstanceMutex = "wails-app-foolscap-d8e1a9b2-7c4e-4f2a-9b5a-1c3d5e7f9a0bsim"
 	// AppDataDirName 为 %AppData% 下保存草稿与个人偏好的目录名。

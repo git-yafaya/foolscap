@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"image/png"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -304,6 +305,150 @@ func TestOpenLinkSchemeWhitelist(t *testing.T) {
 	}
 	if len(opened) != len(allowed) {
 		t.Fatalf("rejected URLs must never invoke browser opener")
+	}
+}
+
+func TestResolveLocalLinkValidAndSecurityChecks(t *testing.T) {
+	dir := t.TempDir()
+	docsDir := filepath.Join(dir, "docs")
+	if err := os.MkdirAll(docsDir, 0o755); err != nil {
+		t.Fatalf("MkdirAll failed: %v", err)
+	}
+
+	readmePath := filepath.Join(dir, "README.md")
+	readmeENPath := filepath.Join(dir, "README_en.md")
+	planPath := filepath.Join(dir, "PLAN.md")
+	licensePath := filepath.Join(dir, "LICENSE")
+	spacedPlusPath := filepath.Join(docsDir, "C++ 笔记.md")
+	svgPath := filepath.Join(docsDir, "icon.svg")
+	jpgPath := filepath.Join(docsDir, "screenshot.jpg")
+	pdfPath := filepath.Join(docsDir, "manual.pdf")
+	exePath := filepath.Join(docsDir, "installer.exe")
+	dllPath := filepath.Join(docsDir, "plugin.dll")
+	batPath := filepath.Join(docsDir, "build.bat")
+
+	for path, body := range map[string]string{
+		readmePath:     "# 稿纸\n",
+		readmeENPath:   "# Foolscap\n",
+		planPath:       "# 计划\n",
+		licensePath:    "MIT\n",
+		spacedPlusPath: "# 笔记\n",
+		svgPath:        `<svg xmlns="http://www.w3.org/2000/svg"></svg>`,
+		jpgPath:        "fake-jpg",
+		pdfPath:        "%PDF-1.7",
+		exePath:        "MZ",
+		dllPath:        "MZ",
+		batPath:        "@echo off\r\n",
+	} {
+		if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+			t.Fatalf("WriteFile(%s) failed: %v", path, err)
+		}
+	}
+
+	app := NewApp(nil)
+
+	// 1. 合法相对路径（含 #hash、?query、%20、中文、+、.. 与无后缀纯文本）
+	validCases := []struct {
+		name    string
+		docPath string
+		href    string
+		want    string
+	}{
+		{"sibling_md", readmePath, "README_en.md", readmeENPath},
+		{"with_hash_and_query", readmePath, "./PLAN.md?view=1#当前进度", planPath},
+		{"encoded_utf8_space_and_plus", readmePath, "docs/C++%20%E7%AC%94%E8%AE%B0.md#sec", spacedPlusPath},
+		{"parent_dir_extensionless", spacedPlusPath, "../LICENSE", licensePath},
+		{"svg_xml_text_allowed", readmePath, "docs/icon.svg", svgPath},
+		{"plain_text_script_allowed", readmePath, "docs/build.bat", batPath},
+	}
+	for _, tc := range validCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := app.ResolveLocalLink(tc.docPath, tc.href)
+			if err != nil {
+				t.Fatalf("ResolveLocalLink(%q, %q) failed: %v", tc.docPath, tc.href, err)
+			}
+			if got != tc.want {
+				t.Fatalf("ResolveLocalLink(%q, %q) = %q, want %q", tc.docPath, tc.href, got, tc.want)
+			}
+		})
+	}
+
+	// 2. 合法本地 file:// URI（含 file:/// 与 file://localhost/，即使当前文档未保存也可解析）
+	toFileURI := func(host, absPath string) string {
+		slashed := filepath.ToSlash(absPath)
+		if !strings.HasPrefix(slashed, "/") {
+			slashed = "/" + slashed
+		}
+		segments := strings.Split(slashed, "/")
+		for i, seg := range segments {
+			if i == 1 && len(seg) == 2 && isASCIILetter(seg[0]) && seg[1] == ':' {
+				continue
+			}
+			segments[i] = url.PathEscape(seg)
+		}
+		return "file://" + host + strings.Join(segments, "/")
+	}
+
+	for _, uri := range []string{
+		toFileURI("", spacedPlusPath) + "#top",
+		toFileURI("localhost", readmeENPath),
+	} {
+		got, err := app.ResolveLocalLink("", uri)
+		if err != nil {
+			t.Fatalf("ResolveLocalLink('', %q) failed: %v", uri, err)
+		}
+		if got != spacedPlusPath && got != readmeENPath {
+			t.Fatalf("unexpected resolved file URI: %q", got)
+		}
+	}
+
+	// 3. 安全拦截与清晰中文错误提示
+	errorCases := []struct {
+		name        string
+		docPath     string
+		href        string
+		wantContain string
+	}{
+		{"empty_href", readmePath, "   ", "为空"},
+		{"hash_only", readmePath, "#section", "本地文件"},
+		{"unsaved_doc_relative", "", "README_en.md", "先保存"},
+		{"relative_doc_path", "relative/README.md", "README_en.md", "先保存"},
+		{"http_scheme", readmePath, "https://github.com/git-yafaya/foolscap", "协议"},
+		{"mailto_scheme", readmePath, "mailto:test@example.com", "协议"},
+		{"javascript_scheme", readmePath, "javascript:alert(1)", "协议"},
+		{"data_scheme", readmePath, "data:text/plain,hello", "协议"},
+		{"ftp_scheme", readmePath, "ftp://example.com/a.txt", "协议"},
+		{"unc_backslash", readmePath, `\\evil-server\share\a.md`, "网络共享"},
+		{"unc_slash", readmePath, `//evil-server/share/a.md`, "网络共享"},
+		{"unc_encoded", readmePath, `%5c%5cevil-server%5cshare%5ca.md`, "网络共享"},
+		{"device_dot", readmePath, `\\.\PhysicalDrive0`, "网络共享"},
+		{"device_question", readmePath, `\\?\C:\Windows\win.ini`, "网络共享"},
+		{"file_unc_host", readmePath, "file://evil-server/share/a.md", "网络共享"},
+		{"file_ip_host", readmePath, "file://127.0.0.1/c$/a.md", "网络共享"},
+		{"file_four_slashes", readmePath, "file:////evil-server/share/a.md", "网络共享"},
+		{"file_encoded_unc", readmePath, "file:///%5c%5cevil-server%5cshare%5ca.md", "网络共享"},
+		{"file_opaque", readmePath, "file:README_en.md", "协议"},
+		{"reserved_device_name", readmePath, "CON", "网络共享"},
+		{"reserved_device_with_ext", readmePath, "docs/NUL.txt", "网络共享"},
+		{"drive_relative_rejected", readmePath, "C:relative.md", "协议"},
+		{"root_slash_rejected", readmePath, "/etc/passwd", "网络共享"},
+		{"missing_file", readmePath, "does-not-exist.md", "不存在"},
+		{"directory_link", readmePath, "docs", "文件夹"},
+		{"exe_blocked", readmePath, "docs/installer.exe", "可执行程序"},
+		{"dll_blocked", readmePath, "docs/plugin.dll", "可执行程序"},
+		{"jpg_blocked", readmePath, "docs/screenshot.jpg", "图片或二进制"},
+		{"pdf_blocked", readmePath, "docs/manual.pdf", "图片或二进制"},
+	}
+	for _, tc := range errorCases {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := app.ResolveLocalLink(tc.docPath, tc.href)
+			if err == nil {
+				t.Fatalf("ResolveLocalLink(%q, %q) unexpectedly succeeded with %q", tc.docPath, tc.href, got)
+			}
+			if !strings.Contains(err.Error(), tc.wantContain) {
+				t.Fatalf("ResolveLocalLink(%q, %q) error = %q, want substring %q", tc.docPath, tc.href, err.Error(), tc.wantContain)
+			}
+		})
 	}
 }
 

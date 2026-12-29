@@ -171,7 +171,7 @@ export function select({ label, options, value, onChange }) {
     document.addEventListener('pointerdown', onOutsidePointerDown, true)
     document.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', onResize)
-    hostMenu = root.closest?.('.menu') ?? null
+    hostMenu = root.closest?.('.submenu-panel') ?? root.closest?.('.menu') ?? null
     hostMenu?.addEventListener('menuclose', onHostClose)
     if (focusList) focusOption(activeOptionIndex())
   }
@@ -198,7 +198,9 @@ export function select({ label, options, value, onChange }) {
     const children = []
     const leadingNode = item.leading?.()
     if (leadingNode) children.push(leadingNode)
-    children.push(el('span', { className: 'select-option-label', textContent: item.label }), check)
+    children.push(el('span', { className: 'select-option-label', textContent: item.label }))
+    if (item.hint) children.push(el('span', { className: 'select-option-hint', textContent: item.hint }))
+    children.push(check)
     const button = el(
       'button',
       {

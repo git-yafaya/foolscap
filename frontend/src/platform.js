@@ -126,6 +126,13 @@ export async function readLocalImage(docPath, src) {
   return typeof dataUrl === 'string' && /^data:image\//i.test(dataUrl) ? dataUrl : null
 }
 
+/** 将 Markdown 中的相对或 file:// 本地链接解析为安全的本地绝对路径；浏览器预览返回 null。 */
+export async function resolveLocalLink(docPath, href) {
+  const app = goApp()
+  if (!app?.ResolveLocalLink) return null
+  return app.ResolveLocalLink(docPath ?? '', href ?? '')
+}
+
 /** 读取软件自己的数据，没有时返回 null。 */
 export async function load(key) {
   const app = goApp()
@@ -213,12 +220,18 @@ export async function snapNearestHalf() {
   return (await goApp()?.SnapNearestHalf?.()) ?? null
 }
 
-const FALLBACK_APP_VERSION = '0.3.0'
+const FALLBACK_APP_VERSION = '0.4.0'
 
 /** 获取桌面端内嵌的当前版本号；浏览器预览回退到内置版本。 */
 export async function getAppVersion() {
   const version = await goApp()?.GetAppVersion?.()
   return typeof version === 'string' && version.trim() ? version.trim().replace(/^v/i, '') : FALLBACK_APP_VERSION
+}
+
+/** 获取安装程序在升级前记录的旧版本号；全新安装或浏览器预览返回空字符串。 */
+export async function getPreviousVersion() {
+  const version = await goApp()?.GetPreviousVersion?.()
+  return typeof version === 'string' && version.trim() ? version.trim().replace(/^v/i, '') : ''
 }
 
 /** 当前是否具备桌面端自动更新能力。 */
@@ -236,6 +249,106 @@ export async function downloadAndApplyUpdate(info) {
   const app = goApp()
   if (!app?.DownloadAndApplyUpdate) return false
   return Boolean(await app.DownloadAndApplyUpdate(info))
+}
+
+const MAX_BROWSER_FONT_BYTES = 50 * 1024 * 1024
+const FONT_EXT_FORMAT = { ttf: 'truetype', otf: 'opentype', woff2: 'woff2' }
+const registeredFontFaces = new Set()
+
+/** 枚举本机已安装系统字体名称列表；浏览器预览返回空数组。 */
+export async function listSystemFonts() {
+  const app = goApp()
+  if (!app?.ListSystemFonts) return []
+  return (await app.ListSystemFonts()) ?? []
+}
+
+/** 读取本地已下载精选字体与已导入本地字体状态。 */
+export async function getFontsState() {
+  const app = goApp()
+  if (!app?.GetFontsState) return { downloadedIds: [], imported: [] }
+  const state = await app.GetFontsState()
+  return {
+    downloadedIds: Array.isArray(state?.downloadedIds) ? state.downloadedIds : [],
+    imported: Array.isArray(state?.imported) ? state.imported : [],
+  }
+}
+
+/** 按需下载受信任清单中的免费商用开源字体；浏览器预览拒绝并提示使用桌面版。 */
+export async function downloadManagedFont(fontId) {
+  const app = goApp()
+  if (!app?.DownloadManagedFont) {
+    throw new Error('浏览器预览版暂不支持在线下载字体，请在 Windows 桌面版中使用。')
+  }
+  return app.DownloadManagedFont(fontId)
+}
+
+/** 离线读取已缓存的精选或本地导入字体二进制；浏览器预览返回 null。 */
+export async function loadCachedFont(source, id) {
+  const app = goApp()
+  if (!app?.LoadCachedFont) return null
+  return (await app.LoadCachedFont(source, id)) ?? null
+}
+
+/** 导入本地字体文件（.ttf / .otf / .woff2）；取消时返回 null。 */
+export async function importLocalFont() {
+  const app = goApp()
+  if (app?.ImportLocalFont) return (await app.ImportLocalFont()) ?? null
+  return new Promise((resolve, reject) => {
+    const input = Object.assign(document.createElement('input'), { type: 'file', accept: '.ttf,.otf,.woff2' })
+    input.addEventListener('change', async () => {
+      try {
+        const [file] = input.files ?? []
+        if (!file) return resolve(null)
+        const ext = file.name.split('.').pop()?.toLowerCase() ?? ''
+        const format = FONT_EXT_FORMAT[ext]
+        if (!format) throw new Error('仅支持导入 .ttf、.otf 或 .woff2 格式的字体文件。')
+        if (file.size <= 0 || file.size > MAX_BROWSER_FONT_BYTES) {
+          throw new Error('字体文件大小异常，无法导入。')
+        }
+        const buffer = await file.arrayBuffer()
+        const stem = file.name.replace(/\.[^.]+$/, '').trim() || '自定义字体'
+        const safeId = `browser-${stem.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'font'}-${file.size}`
+        resolve({
+          id: safeId,
+          label: stem,
+          family: stem,
+          format,
+          base64Data: bytesToBase64(new Uint8Array(buffer)),
+        })
+      } catch (error) {
+        reject(error)
+      }
+    })
+    input.addEventListener('cancel', () => resolve(null))
+    input.click()
+  })
+}
+
+/** 删除已导入的本地字体文件；浏览器预览静默忽略。 */
+export async function removeImportedFont(id) {
+  const app = goApp()
+  if (!app?.RemoveImportedFont) return
+  await app.RemoveImportedFont(id)
+}
+
+/** 将 Base64 或字节数组注册到 document.fonts，确保字体立即可用。 */
+export async function registerFontFace(family, base64OrBuffer) {
+  const name = String(family ?? '').trim()
+  if (!name || !base64OrBuffer) return false
+  if (typeof FontFace !== 'function' || !document?.fonts?.add) return false
+  const key = name.toLowerCase()
+  if (registeredFontFaces.has(key)) return true
+  const bytes = typeof base64OrBuffer === 'string'
+    ? base64ToBytes(base64OrBuffer)
+    : base64OrBuffer instanceof Uint8Array
+      ? base64OrBuffer
+      : new Uint8Array(base64OrBuffer)
+  const slice = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+  const face = new FontFace(name, slice)
+  const loaded = await face.load()
+  document.fonts.add(loaded)
+  registeredFontFaces.add(key)
+  return true
 }
 
 /** 窗口按钮；浏览器里没有窗口可控，网址加 ?frame 时只显示样子。 */

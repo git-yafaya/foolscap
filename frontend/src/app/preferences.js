@@ -1,4 +1,5 @@
 // 本模块负责用户偏好：读取、修改、存储，并在变化时通知界面。
+import { DEFAULT_FONT_PREF, sanitizeFontPreference } from '../core/fonts.js'
 import { DEFAULT_CUSTOM_COLORS, isValidPaletteId, sanitizeCustomColors } from '../core/themes.js'
 
 const FONT = { min: 10, max: 32, default: 15 }
@@ -7,6 +8,7 @@ const DEFAULTS = {
   theme: 'system',
   palette: 'foolscap',
   customColors: { ...DEFAULT_CUSTOM_COLORS },
+  font: { ...DEFAULT_FONT_PREF },
   fontSize: FONT.default,
   wrap: true,
   lineNumbers: true,
@@ -17,7 +19,7 @@ const DEFAULTS = {
 
 const clampFont = (size) => Math.min(FONT.max, Math.max(FONT.min, size))
 
-const cloneValues = (values) => ({ ...values, customColors: { ...values.customColors } })
+const cloneValues = (values) => ({ ...values, customColors: { ...values.customColors }, font: { ...values.font } })
 
 /** 校验并补全持久化读取到的偏好，兼容旧版本和损坏字段。 */
 function sanitizePreferences(saved) {
@@ -26,6 +28,7 @@ function sanitizePreferences(saved) {
     theme: THEMES.has(raw.theme) ? raw.theme : DEFAULTS.theme,
     palette: isValidPaletteId(raw.palette) ? raw.palette : DEFAULTS.palette,
     customColors: sanitizeCustomColors(raw.customColors, DEFAULT_CUSTOM_COLORS),
+    font: sanitizeFontPreference(raw.font),
     fontSize: typeof raw.fontSize === 'number' && Number.isFinite(raw.fontSize) ? clampFont(raw.fontSize) : DEFAULTS.fontSize,
     wrap: typeof raw.wrap === 'boolean' ? raw.wrap : DEFAULTS.wrap,
     lineNumbers: typeof raw.lineNumbers === 'boolean' ? raw.lineNumbers : DEFAULTS.lineNumbers,
@@ -46,6 +49,8 @@ function normalizeEntry(key, value, current) {
       return value && typeof value === 'object' && !Array.isArray(value)
         ? sanitizeCustomColors(value, current.customColors)
         : undefined
+    case 'font':
+      return value && typeof value === 'object' && !Array.isArray(value) ? sanitizeFontPreference(value) : undefined
     case 'fontSize':
       return typeof value === 'number' && Number.isFinite(value) ? clampFont(value) : undefined
     case 'wrap':
@@ -67,6 +72,10 @@ export async function loadPreferences({ platform, onError }) {
   } catch (error) {
     onError?.(error)
   }
+  const hasSaved = Boolean(saved && typeof saved === 'object' && !Array.isArray(saved) && Object.keys(saved).length > 0)
+  const hadLastSeenVersion = Boolean(
+    saved && typeof saved === 'object' && !Array.isArray(saved) && typeof saved.lastSeenVersion === 'string' && saved.lastSeenVersion.trim() !== '',
+  )
   const values = sanitizePreferences(saved)
   const listeners = []
 
@@ -91,7 +100,13 @@ export async function loadPreferences({ platform, onError }) {
   }
 
   return {
-    get: (key) => (key === 'customColors' ? { ...values.customColors } : values[key]),
+    hasSaved,
+    hadLastSeenVersion,
+    get: (key) => {
+      if (key === 'customColors') return { ...values.customColors }
+      if (key === 'font') return { ...values.font }
+      return values[key]
+    },
     set,
     update,
     toggle: (key) => set(key, !values[key]),

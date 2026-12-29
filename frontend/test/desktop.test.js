@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { Text } from '@codemirror/state'
 import { createCommands } from '../src/app/commands.js'
 import { loadPreferences } from '../src/app/preferences.js'
@@ -48,7 +50,8 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   assert.equal(platform.canReadPaths(), false)
   assert.equal(platform.canControlWindow(), false)
   assert.equal(platform.canUpdate(), false)
-  assert.equal(await platform.getAppVersion(), '0.3.0')
+  assert.equal(await platform.getAppVersion(), '0.4.0')
+  assert.equal(await platform.getPreviousVersion(), '')
   assert.equal(await platform.setAlwaysOnTop(true), false)
   assert.equal(await platform.snapNearestHalf(), null)
   assert.equal(await platform.checkForUpdate(), null)
@@ -56,6 +59,11 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   assert.equal(await platform.readFileByPath('C:\\a.txt'), null)
   assert.deepEqual(await platform.readFilesByPaths(['C:\\a.txt']), [])
   assert.equal(await platform.readLocalImage('C:\\a.md', './a.png'), null)
+  assert.equal(await platform.resolveLocalLink('C:\\a.md', './b.md'), null)
+  assert.deepEqual(await platform.listSystemFonts(), [])
+  assert.deepEqual(await platform.getFontsState(), { downloadedIds: [], imported: [] })
+  assert.equal(await platform.loadCachedFont('managed', 'jetbrains-mono'), null)
+  await assert.rejects(platform.downloadManagedFont('jetbrains-mono'), /浏览器预览版暂不支持在线下载字体/)
   assert.deepEqual(await platform.consumeStartupFiles(), [])
   assert.equal(platform.onNativeFileDrop(() => {}), false)
   assert.equal(platform.onBeforeClose(() => {}), false)
@@ -91,6 +99,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     Store: async (key, raw) => { stored.set(key, raw) },
     OpenLink: async (url) => { openedLinks.push(`go:${url}`) },
     ReadLocalImage: async (_doc, src) => (src.endsWith('.png') ? 'data:image/png;base64,AAAA' : 'javascript:bad'),
+    ResolveLocalLink: async (_doc, href) => `C:\\resolved\\${href}`,
     ConsumeStartupFiles: async () => [{ name: 'cli.md', path: 'C:\\cli.md', bytes: sampleB64, modTime: 321 }],
     ConfirmClose: async () => { closeConfirmed++ },
     SetAlwaysOnTop: async (pinned) => {
@@ -99,7 +108,14 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     },
     RememberWindowSide: async () => { rememberedSides++ },
     SnapNearestHalf: async () => 'right',
-    GetAppVersion: async () => 'v0.3.0',
+    GetAppVersion: async () => 'v0.4.0',
+    GetPreviousVersion: async () => 'v0.2.0',
+    ListSystemFonts: async () => ['Cascadia Mono', 'Microsoft YaHei UI'],
+    GetFontsState: async () => ({ downloadedIds: ['jetbrains-mono'], imported: [{ id: 'imp-1', label: '楷体', family: 'KaiTi', format: 'truetype' }] }),
+    DownloadManagedFont: async (id) => ({ id, label: 'JetBrains Mono', family: 'JetBrains Mono', format: 'woff2', base64Data: sampleB64 }),
+    LoadCachedFont: async (source, id) => ({ id, family: `${source}:${id}`, format: 'woff2', base64Data: sampleB64 }),
+    ImportLocalFont: async () => ({ id: 'imp-2', label: '新字体', family: 'NewFont', format: 'truetype', base64Data: sampleB64 }),
+    RemoveImportedFont: async () => {},
     CheckForUpdate: async () => sampleUpdate,
     DownloadAndApplyUpdate: async (info) => info.latestVersion === '0.2.2',
   }
@@ -140,7 +156,8 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     await platform.rememberWindowSide()
     assert.equal(rememberedSides, 1)
     assert.equal(await platform.snapNearestHalf(), 'right')
-    assert.equal(await platform.getAppVersion(), '0.3.0')
+    assert.equal(await platform.getAppVersion(), '0.4.0')
+    assert.equal(await platform.getPreviousVersion(), '0.2.0')
 
     assert.deepEqual(await platform.checkForUpdate(), sampleUpdate)
     assert.equal(await platform.downloadAndApplyUpdate(sampleUpdate), true)
@@ -172,6 +189,13 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
 
     assert.equal(await platform.readLocalImage('C:\\a.md', './ok.png'), 'data:image/png;base64,AAAA')
     assert.equal(await platform.readLocalImage('C:\\a.md', './bad.html'), null)
+    assert.equal(await platform.resolveLocalLink('C:\\a.md', 'README_en.md'), 'C:\\resolved\\README_en.md')
+    assert.deepEqual(await platform.listSystemFonts(), ['Cascadia Mono', 'Microsoft YaHei UI'])
+    assert.deepEqual((await platform.getFontsState()).downloadedIds, ['jetbrains-mono'])
+    assert.equal((await platform.downloadManagedFont('jetbrains-mono')).family, 'JetBrains Mono')
+    assert.equal((await platform.loadCachedFont('managed', 'jetbrains-mono')).family, 'managed:jetbrains-mono')
+    assert.equal((await platform.importLocalFont()).id, 'imp-2')
+    await platform.removeImportedFont('imp-2')
 
     const startup = await platform.consumeStartupFiles()
     assert.equal(startup[0].path, 'C:\\cli.md')
@@ -487,4 +511,13 @@ test('置顶按钮、alwaysOnTop 命令与标题栏双击全屏/三击半屏手�
       assert.deepEqual(events, ['pin:true', 'pin:false', 'remember', 'maximise', 'snap'])
     })
   }
+})
+
+test('标题栏按钮顺序：菜单按钮紧跟在打开文件按钮之后、标签栏之前，模式切换常驻显示，置顶按钮位于右上角窗口控制前', () => {
+  const html = readFileSync(fileURLToPath(new URL('../index.html', import.meta.url)), 'utf8')
+  const titlebarMatch = html.match(/<header class="titlebar">([\s\S]*?)<\/header>/)
+  assert.ok(titlebarMatch, '应存在标题栏结构')
+  const ids = [...titlebarMatch[1].matchAll(/id="([^"]+)"/g)].map(([, id]) => id)
+  assert.deepEqual(ids, ['open', 'menu', 'tabs', 'new', 'mode', 'pin', 'window-controls'])
+  assert.doesNotMatch(titlebarMatch[1], /id="mode"\s+hidden/, '编辑/阅读切换按钮应始终可见')
 })

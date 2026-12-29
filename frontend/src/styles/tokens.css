@@ -11,11 +11,20 @@
   /* 状态色与代码配色全局共用，向墨色混合后自动适配深浅。 */
   --danger: color-mix(in oklab, #c0503f 82%, var(--ink));
   --syntax-keyword: color-mix(in oklab, var(--accent) 88%, var(--ink));
-  --syntax-string: color-mix(in oklab, #b0751f 78%, var(--ink));
-  --syntax-number: color-mix(in oklab, #c4502f 80%, var(--ink));
-  --syntax-function: color-mix(in oklab, #2f78b0 80%, var(--ink));
-  --syntax-type: color-mix(in oklab, #95598c 78%, var(--ink));
-  --syntax-comment: color-mix(in oklab, var(--ink) 62%, var(--paper));
+  --syntax-control: color-mix(in oklab, #7e5db3 68%, var(--ink));
+  --syntax-string: color-mix(in oklab, #b0751f 72%, var(--ink));
+  --syntax-regexp: color-mix(in oklab, #bf506b 68%, var(--ink));
+  --syntax-escape: color-mix(in oklab, #c44d63 62%, var(--ink));
+  --syntax-number: color-mix(in oklab, #c4502f 72%, var(--ink));
+  --syntax-function: color-mix(in oklab, #2f78b0 72%, var(--ink));
+  --syntax-property: color-mix(in oklab, #218580 70%, var(--ink));
+  --syntax-type: color-mix(in oklab, #9b5f92 70%, var(--ink));
+  --syntax-macro: color-mix(in oklab, #b06924 70%, var(--ink));
+  --syntax-meta: color-mix(in oklab, var(--syntax-macro) 60%, var(--muted));
+  --syntax-self: color-mix(in oklab, var(--syntax-regexp) 78%, var(--ink));
+  --syntax-operator: color-mix(in oklab, var(--accent) 56%, var(--ink));
+  --syntax-punctuation: color-mix(in oklab, var(--ink) 66%, var(--paper));
+  --syntax-comment: color-mix(in oklab, var(--ink) 65%, var(--paper));
 
   --chrome: color-mix(in oklab, var(--paper), var(--ink) 7%);
   --raised: color-mix(in oklab, var(--paper), var(--ink) 3%);
@@ -26,6 +35,64 @@
   --match: color-mix(in oklab, var(--paper), #c79a3a 34%);
   --hover: color-mix(in oklab, transparent, var(--ink) 8%);
   --pressed: color-mix(in oklab, transparent, var(--ink) 14%);
+
+  /* Markdown 编辑区语义配色：均由三色种子与语法锚色在 OKLab 中推导，自动适配全部主题。 */
+  --md-heading-1: color-mix(in oklab, var(--accent) 88%, var(--ink));
+  --md-heading-2: color-mix(in oklab, var(--syntax-function) 86%, var(--ink));
+  --md-heading-3: color-mix(in oklab, var(--syntax-string) 84%, var(--ink));
+  --md-heading-4: color-mix(in oklab, var(--syntax-type) 84%, var(--ink));
+  --md-heading-5: color-mix(in oklab, var(--syntax-number) 82%, var(--ink));
+  --md-heading-6: color-mix(in oklab, color-mix(in oklab, var(--ink) 74%, var(--paper)) 82%, var(--accent));
+  --md-table-header: color-mix(in oklab, var(--accent) 52%, var(--ink));
+  --md-strong: color-mix(in oklab, var(--syntax-number) 76%, var(--ink));
+  --md-emphasis: color-mix(in oklab, var(--syntax-type) 82%, var(--ink));
+  --md-strike: color-mix(in oklab, var(--ink) 62%, var(--paper));
+  --md-quote: color-mix(in oklab, var(--ink) 74%, var(--paper));
+  --md-code: color-mix(in oklab, var(--syntax-string) 84%, var(--ink));
+  --md-link: color-mix(in oklab, var(--syntax-function) 90%, var(--ink));
+  --md-url: color-mix(in oklab, var(--syntax-function) 62%, var(--muted));
+  --md-label: color-mix(in oklab, var(--syntax-property) 65%, var(--syntax-type));
+  --md-special: color-mix(in oklab, var(--syntax-control) 84%, var(--ink));
+  --md-image: color-mix(in oklab, var(--syntax-type) 82%, var(--ink));
+  --md-code-info: color-mix(in oklab, var(--syntax-type) 82%, var(--ink));
+  --md-list-mark: color-mix(in oklab, var(--accent) 88%, var(--ink));
+  --md-task-done: color-mix(in oklab, var(--accent) 82%, var(--ink));
+  --md-task-done-text: color-mix(in oklab, var(--ink) 64%, var(--paper));
+  --md-task-todo: color-mix(in oklab, var(--ink) 68%, var(--paper));
+  --md-hr: color-mix(in oklab, var(--ink) 64%, var(--paper));
+  --md-mark: color-mix(in oklab, var(--ink) 44%, var(--paper));
+  --md-heading-mark-1: color-mix(in oklab, var(--md-heading-1) 78%, var(--paper));
+  --md-heading-mark-2: color-mix(in oklab, var(--md-heading-2) 78%, var(--paper));
+  --md-heading-mark-3: color-mix(in oklab, var(--md-heading-3) 78%, var(--paper));
+  --md-heading-mark-4: color-mix(in oklab, var(--md-heading-4) 78%, var(--paper));
+  --md-heading-mark-5: color-mix(in oklab, var(--md-heading-5) 78%, var(--paper));
+  --md-heading-mark-6: color-mix(in oklab, var(--md-heading-6) 78%, var(--paper));
+  --md-quote-mark: color-mix(in oklab, var(--accent) 84%, var(--muted));
+  --md-table-delimiter: color-mix(in oklab, var(--ink) 50%, var(--paper));
+
+  /* Markdown 装饰底色与边线：全部半透明，避免遮挡 CodeMirror 画在文字下层的选区。 */
+  --md-heading-mark-bg-1: color-mix(in oklab, transparent, var(--md-heading-1) 9%);
+  --md-heading-mark-bg-2: color-mix(in oklab, transparent, var(--md-heading-2) 9%);
+  --md-heading-mark-bg-3: color-mix(in oklab, transparent, var(--md-heading-3) 9%);
+  --md-heading-mark-bg-4: color-mix(in oklab, transparent, var(--md-heading-4) 9%);
+  --md-heading-mark-bg-5: color-mix(in oklab, transparent, var(--md-heading-5) 9%);
+  --md-heading-mark-bg-6: color-mix(in oklab, transparent, var(--md-heading-6) 9%);
+  --md-h1-rule: color-mix(in oklab, transparent, var(--md-heading-1) 26%);
+  --md-h2-rule: color-mix(in oklab, transparent, var(--md-heading-2) 15%);
+  --md-code-bg: color-mix(in oklab, transparent, var(--ink) 7%);
+  --md-code-border: color-mix(in oklab, transparent, var(--ink) 12%);
+  --md-code-info-bg: color-mix(in oklab, transparent, var(--syntax-type) 11%);
+  --md-quote-bg: color-mix(in oklab, transparent, var(--accent) 5%);
+  --md-quote-bg-active: color-mix(in oklab, transparent, var(--accent) 9%);
+  --md-quote-bar: color-mix(in oklab, transparent, var(--accent) 50%);
+  --md-task-done-bg: color-mix(in oklab, transparent, var(--accent) 11%);
+  --md-task-todo-bg: color-mix(in oklab, transparent, var(--ink) 7%);
+  --md-image-bg: color-mix(in oklab, transparent, var(--syntax-type) 8%);
+  --md-label-bg: color-mix(in oklab, transparent, var(--md-label) 8%);
+  --md-html-bg: color-mix(in oklab, transparent, var(--syntax-type) 7%);
+  --md-table-header-bg: color-mix(in oklab, transparent, var(--accent) 6%);
+  --md-table-header-bg-active: color-mix(in oklab, transparent, var(--accent) 10%);
+  --md-hr-rule: color-mix(in oklab, transparent, var(--ink) 22%);
 
   --font-ui: 'Segoe UI Variable Text', 'Segoe UI', 'Microsoft YaHei UI', system-ui, sans-serif;
   --font-text: 'Cascadia Mono', Consolas, ui-monospace, Menlo, 'Microsoft YaHei UI', 'PingFang SC', monospace;

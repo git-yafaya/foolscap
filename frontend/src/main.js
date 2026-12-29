@@ -2,15 +2,17 @@
 import { createCommands } from './app/commands.js'
 import { createDrafts } from './app/drafts.js'
 import { createFiles } from './app/files.js'
+import { createFonts } from './app/fonts.js'
 import { loadPreferences } from './app/preferences.js'
-import { createUpdater } from './app/updater.js'
-import { CURRENT_VERSION, getBuiltInRelease, isNewerVersion, parseReleaseMarkdown } from './core/changelog.js'
+import { createUpdater, resolveUpgradeFromVersion } from './app/updater.js'
+import { CURRENT_VERSION, getBuiltInRelease, parseReleaseMarkdown } from './core/changelog.js'
 import { createWorkspace } from './core/workspace.js'
 import { createEditor } from './editor/editor.js'
 import * as platform from './platform.js'
 import { confirmDialog } from './ui/dialog.js'
 import { byId } from './ui/dom.js'
 import { guard, reportError, toast } from './ui/toast.js'
+import { openAboutDialog } from './views/about.js'
 import { createContent } from './views/content.js'
 import { createMainMenu } from './views/main-menu.js'
 import { openReleaseNotesDialog } from './views/release-notes.js'
@@ -30,6 +32,8 @@ const preferences = await loadPreferences({ platform, onError: reportError })
 const currentVersion = await platform.getAppVersion().catch(() => CURRENT_VERSION)
 const files = createFiles({ workspace, platform, confirm: confirmDialog, notify: toast })
 const drafts = createDrafts({ workspace, platform, notify: toast })
+const fonts = createFonts({ platform, preferences, confirm: confirmDialog, notify: toast })
+await guard(fonts.init)()
 const showReleaseNotes = (previousVersion = '') =>
   openReleaseNotesDialog({
     release: getBuiltInRelease(currentVersion, previousVersion),
@@ -77,13 +81,24 @@ createContent({
   copy,
   openLink: platform.openLink,
   readLocalImage: platform.readLocalImage,
+  resolveLocalLink: platform.resolveLocalLink,
+  openLocalFile: (path) => files.openPaths([path]),
   shortcut: shortcutText(commands.reading),
 })
 createMainMenu({
   commands,
   preferences,
-  onCheckUpdate: platform.canUpdate() ? guard(() => updater.checkNow({ manual: true })) : null,
-  onShowReleaseNotes: guard(() => showReleaseNotes()),
+  fonts,
+  onOpenAbout: guard(() =>
+    openAboutDialog({
+      version: currentVersion,
+      preferences,
+      canUpdate: platform.canUpdate(),
+      openLink: platform.openLink,
+      onShowReleaseNotes: () => showReleaseNotes(),
+      onCheckUpdate: platform.canUpdate() ? () => updater.checkNow({ manual: true }) : null,
+    }),
+  ),
 })
 byId('new').onclick = commands.new.run
 byId('open').onclick = commands.open.run
@@ -107,11 +122,17 @@ await guard(async () => {
   const startup = await platform.consumeStartupFiles()
   if (startup.length) files.openLoaded(startup)
 })()
-const lastSeenVersion = preferences.get('lastSeenVersion')
-if (!lastSeenVersion) {
+const previousVersion = await platform.getPreviousVersion().catch(() => '')
+const upgradeFrom = resolveUpgradeFromVersion({
+  currentVersion,
+  lastSeenVersion: preferences.get('lastSeenVersion'),
+  previousVersion,
+  hasSaved: preferences.hasSaved,
+})
+if (upgradeFrom) {
   preferences.set('lastSeenVersion', currentVersion)
-} else if (isNewerVersion(lastSeenVersion, currentVersion)) {
+  void guard(() => showReleaseNotes(upgradeFrom))()
+} else if (!preferences.get('lastSeenVersion')) {
   preferences.set('lastSeenVersion', currentVersion)
-  void guard(() => showReleaseNotes(lastSeenVersion))()
 }
 updater.scheduleStartupCheck()

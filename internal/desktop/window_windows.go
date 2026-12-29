@@ -1,6 +1,6 @@
 //go:build windows
 
-// 本文件封装 Windows 窗口半屏贴靠（含 DWM 隐形边框补偿）与提权启动安装程序。
+// 本文件封装 Windows 窗口半屏贴靠（含 DWM 隐形边框补偿）、升级来源版本读取与提权启动安装程序。
 package desktop
 
 import (
@@ -12,7 +12,9 @@ import (
 	"syscall"
 	"unsafe"
 
+	"foolscap/internal/setup"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 const (
@@ -373,4 +375,23 @@ func interpretShellExecuteResult(ret uintptr, lastErr error) (bool, error) {
 		return false, nil
 	}
 	return false, fmt.Errorf("无法启动更新安装程序（错误码 %d）。", ret)
+}
+
+// readInstalledPreviousVersion 从 64 位 HKLM 卸载注册表读取安装程序升级前记录的上一版本号。
+func readInstalledPreviousVersion() string {
+	return readPreviousVersionFromKey(registry.LOCAL_MACHINE, setup.UninstallRegKey)
+}
+
+func readPreviousVersionFromKey(root registry.Key, keyPath string) string {
+	k, err := registry.OpenKey(root, keyPath, registry.QUERY_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		return ""
+	}
+	defer k.Close()
+
+	val, _, err := k.GetStringValue(setup.PreviousVersionValueName)
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(val)
 }

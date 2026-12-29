@@ -1,15 +1,17 @@
-/* Markdown 阅读模式；盖在编辑区上，字号跟随编辑区 */
+/* 阅读模式（Markdown 排版、代码只读高亮与纯文本居中阅读）；盖在编辑区上，字号跟随编辑区 */
 #mode { flex: none; }
 #mode .segmented { --wails-draggable: no-drag; }
 #mode .segmented button { height: 26px; }
-#reader { position: absolute; inset: 0; overflow-y: auto; padding: 28px max(28px, calc(50% - 360px)) 96px; background: var(--paper); font-size: var(--font-size); line-height: 1.75; overflow-wrap: break-word; user-select: text; }
+#reader { position: absolute; inset: 0; overflow-y: auto; padding: 28px max(28px, calc(50% - 360px)) 96px; background: var(--paper); font-family: var(--font-text); font-size: var(--font-size); line-height: 1.75; overflow-wrap: break-word; user-select: text; }
 #reader ::selection { background: var(--selection); }
 #reader > :first-child { margin-top: 0; }
 #reader :is(h1, h2, h3, h4, h5, h6) { margin: 1.6em 0 0.5em; font-weight: 600; line-height: 1.35; }
-#reader h1 { font-size: 1.8em; }
-#reader h2 { font-size: 1.4em; }
-#reader h3 { font-size: 1.15em; }
-#reader :is(h4, h5, h6) { font-size: 1em; }
+#reader h1 { padding-bottom: 0.28em; border-bottom: 1px solid var(--line); color: var(--md-heading-1); font-size: 1.8em; font-weight: 700; }
+#reader h2 { color: var(--md-heading-2); font-size: 1.42em; font-weight: 700; }
+#reader h3 { color: var(--md-heading-3); font-size: 1.18em; }
+#reader h4 { color: var(--md-heading-4); font-size: 1.05em; }
+#reader h5 { color: var(--md-heading-5); font-size: 0.96em; }
+#reader h6 { color: var(--md-heading-6); font-size: 0.9em; letter-spacing: 0.02em; }
 #reader :is(p, ul, ol, pre, table, blockquote) { margin: 0 0 1em; }
 #reader :is(ul, ol) { padding-left: 1.6em; }
 #reader li > :is(ul, ol) { margin: 0; }
@@ -27,8 +29,20 @@
 #reader .code-block pre { min-height: 44px; margin: 0; }
 #reader pre { overflow-x: auto; padding: 12px 16px; border-radius: 8px; background: var(--raised); line-height: 1.6; }
 #reader pre code { padding: 0; background: none; line-height: inherit; }
+/* 代码块内嵌入 Markdown 时保持等宽字号一致，避免被外层标题字号撑开行高。 */
+#reader pre code span { font-size: inherit; }
 #reader table { display: block; max-width: 100%; overflow-x: auto; border-collapse: collapse; }
 #reader :is(th, td) { padding: 6px 12px; border: 1px solid var(--line); }
-#reader th { font-weight: 600; }
+#reader th { background: var(--raised); font-weight: 600; }
 #reader img { max-width: 100%; }
 #reader hr { margin: 2em 0; border: 0; border-top: 1px solid var(--line); }
+
+/* 代码只读阅读视图放宽列宽，减少长代码行横向滚动 */
+#reader[data-mode='code'] { padding: 24px max(28px, calc(50% - 460px)) 96px; }
+#reader .reader-code { margin: 0; }
+#reader .reader-code pre { padding: 16px 20px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); line-height: 1.65; tab-size: 4; }
+#reader .reader-code code { font-size: 0.94em; }
+
+/* 纯文本居中阅读视图 */
+#reader .reader-plain { font-family: var(--font-text); line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
+#reader .reader-empty { margin: 48px 0 0; color: var(--muted); text-align: center; }

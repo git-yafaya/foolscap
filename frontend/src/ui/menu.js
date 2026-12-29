@@ -92,15 +92,186 @@ export function openMenu(anchor, items, { filter, maxHeight = MENU_MAX_HEIGHT } 
 }
 
 const MENU_MAX_HEIGHT = 440
+const SUBMENU_GAP = 6
+const SUBMENU_MARGIN = 6
+let nextSubmenuId = 0
 
-/** 默认在按钮下方右对齐展开；下方放不下（状态栏）时改为向上。 */
+/** 按按钮所在半区水平对齐展开（左半区左对齐、右半区右对齐）；下方放不下（状态栏）时改为向上。 */
 function placeMenu(menu, anchor, maxHeight = MENU_MAX_HEIGHT) {
   const gap = 6
   const rect = anchor.getBoundingClientRect()
-  const right = Math.max(gap, Math.min(innerWidth - rect.right, innerWidth - menu.offsetWidth - gap))
+  const alignLeft = rect.left + rect.width / 2 <= innerWidth / 2
+  if (alignLeft) {
+    const left = Math.max(gap, Math.min(rect.left, innerWidth - menu.offsetWidth - gap))
+    menu.style.left = `${left}px`
+    menu.style.right = 'auto'
+  } else {
+    const right = Math.max(gap, Math.min(innerWidth - rect.right, innerWidth - menu.offsetWidth - gap))
+    menu.style.right = `${right}px`
+    menu.style.left = 'auto'
+  }
   const below = innerHeight - rect.bottom
   const upward = below < Math.min(maxHeight, menu.offsetHeight) + gap && rect.top > below
-  menu.style.right = `${right}px`
   menu.style[upward ? 'bottom' : 'top'] = `${upward ? innerHeight - rect.top + gap : rect.bottom + gap}px`
   menu.style.maxHeight = `${Math.min(maxHeight, (upward ? rect.top : below) - gap * 2)}px`
+}
+
+/** 定位二级浮层面板：优先顺着箭头在主菜单右侧展开，右侧空间不足时翻到左侧并贴合视口边界。 */
+function placeSubmenu(panel, trigger, hostMenu) {
+  const anchorRect = (hostMenu ?? trigger).getBoundingClientRect()
+  const trigRect = trigger.getBoundingClientRect()
+  const viewportWidth = window.innerWidth || document.documentElement?.clientWidth || 0
+  const viewportHeight = window.innerHeight || document.documentElement?.clientHeight || 0
+  const panelWidth = panel.offsetWidth || 260
+  const panelHeight = panel.offsetHeight || 120
+
+  const rightSpace = viewportWidth - anchorRect.right - SUBMENU_GAP - SUBMENU_MARGIN
+  const leftSpace = anchorRect.left - SUBMENU_GAP - SUBMENU_MARGIN
+  const placeRight = rightSpace >= panelWidth || rightSpace >= leftSpace
+
+  const left = placeRight
+    ? Math.min(Math.max(SUBMENU_MARGIN, viewportWidth - panelWidth - SUBMENU_MARGIN), anchorRect.right + SUBMENU_GAP)
+    : Math.max(SUBMENU_MARGIN, anchorRect.left - panelWidth - SUBMENU_GAP)
+  const maxTop = Math.max(SUBMENU_MARGIN, viewportHeight - panelHeight - SUBMENU_MARGIN)
+  const top = Math.max(SUBMENU_MARGIN, Math.min(trigRect.top - 5, maxTop))
+
+  panel.style.left = `${left}px`
+  panel.style.right = ''
+  panel.style.top = `${top}px`
+  panel.style.bottom = ''
+  panel.dataset.side = placeRight ? 'right' : 'left'
+}
+
+/** 创建挂在菜单项旁的二级浮层面板（如“显示”），与主菜单共享关闭与键盘边界。 */
+export function submenu({ label, content, onOpen }) {
+  const panelId = `submenu-panel-${++nextSubmenuId}`
+  let isOpen = false
+  let hostMenu = null
+
+  const arrow = el('span', { className: 'menu-submenu-arrow', aria: { hidden: 'true' } })
+  arrow.innerHTML = icon('chevronRight')
+  const trigger = el(
+    'button',
+    {
+      type: 'button',
+      className: 'menu-item menu-submenu-trigger',
+      role: 'menuitem',
+      aria: { haspopup: 'menu', expanded: 'false', controls: panelId },
+    },
+    el('span', { textContent: label }),
+    arrow,
+  )
+
+  const panel = el('div', { id: panelId, className: 'submenu-panel', role: 'menu', hidden: true, aria: { label } }, ...content)
+  const supportsPopover = typeof panel.showPopover === 'function'
+  if (supportsPopover) panel.setAttribute('popover', 'manual')
+
+  const root = el('div', { className: 'menu-submenu' }, trigger, panel)
+
+  const showTopLayer = () => {
+    if (!supportsPopover) return
+    try {
+      if (!panel.matches?.(':popover-open')) panel.showPopover()
+    } catch {}
+  }
+
+  const hideTopLayer = () => {
+    if (!supportsPopover) return
+    try {
+      if (panel.matches?.(':popover-open')) panel.hidePopover()
+    } catch {}
+  }
+
+  const panelButtons = () =>
+    [...panel.querySelectorAll('button:not(:disabled)')].filter((btn) => !btn.hidden && !btn.closest?.('[hidden]'))
+
+  const onOutsidePointerDown = ({ target }) => {
+    if (!root.contains(target) && !panel.contains(target)) close({ restoreFocus: false })
+  }
+
+  const onScroll = ({ target }) => {
+    if (target !== panel && !panel.contains(target)) close({ restoreFocus: false })
+  }
+
+  const onResize = () => close({ restoreFocus: false })
+  const onHostClose = () => close({ restoreFocus: false })
+  const onHostFocusIn = ({ target }) => {
+    if (!root.contains(target) && !panel.contains(target)) close({ restoreFocus: false })
+  }
+
+  function close({ restoreFocus = false } = {}) {
+    if (!isOpen) return
+    isOpen = false
+    // 通知面板内嵌套弹层（如主题下拉框）同步收起并清理监听。
+    panel.dispatchEvent?.(new Event('menuclose'))
+    hideTopLayer()
+    panel.hidden = true
+    trigger.setAttribute('aria-expanded', 'false')
+    document.removeEventListener('pointerdown', onOutsidePointerDown, true)
+    document.removeEventListener('scroll', onScroll, true)
+    window.removeEventListener('resize', onResize)
+    hostMenu?.removeEventListener('menuclose', onHostClose)
+    hostMenu?.removeEventListener('focusin', onHostFocusIn)
+    hostMenu = null
+    if (restoreFocus) trigger.focus()
+  }
+
+  function open({ focusInside = false } = {}) {
+    if (isOpen) return
+    isOpen = true
+    panel.hidden = false
+    showTopLayer()
+    hostMenu = root.closest?.('.menu') ?? null
+    placeSubmenu(panel, trigger, hostMenu)
+    trigger.setAttribute('aria-expanded', 'true')
+    onOpen?.()
+    document.addEventListener('pointerdown', onOutsidePointerDown, true)
+    document.addEventListener('scroll', onScroll, true)
+    window.addEventListener('resize', onResize)
+    hostMenu?.addEventListener('menuclose', onHostClose)
+    hostMenu?.addEventListener('focusin', onHostFocusIn)
+    if (focusInside) panelButtons()[0]?.focus()
+  }
+
+  trigger.onclick = () => {
+    if (isOpen) close({ restoreFocus: true })
+    else open({ focusInside: false })
+  }
+
+  root.onkeydown = (event) => {
+    if (!isOpen) {
+      if (event.target === trigger && (event.key === 'Enter' || event.key === ' ' || event.key === 'ArrowRight')) {
+        event.preventDefault()
+        event.stopPropagation()
+        open({ focusInside: true })
+      }
+      return
+    }
+    if (event.key === 'Escape' || event.key === 'ArrowLeft') {
+      event.preventDefault()
+      event.stopPropagation()
+      close({ restoreFocus: true })
+      return
+    }
+    if (event.key === 'ArrowRight' && event.target === trigger) {
+      event.preventDefault()
+      event.stopPropagation()
+      panelButtons()[0]?.focus()
+      return
+    }
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      const buttons = panelButtons()
+      if (!buttons.length) return
+      const index = buttons.indexOf(document.activeElement)
+      const next = event.key === 'ArrowDown'
+        ? buttons[(index + 1) % buttons.length]
+        : buttons.at(index <= 0 ? -1 : index - 1)
+      next?.focus()
+      event.preventDefault()
+      event.stopPropagation()
+    }
+  }
+
+  root.close = () => close({ restoreFocus: false })
+  return root
 }

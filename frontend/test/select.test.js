@@ -1,11 +1,13 @@
-// 测试自绘主题下拉框与主菜单的交互、键盘无障碍、视口翻转和自定义调色盘入口。
+// 测试主菜单“显示”二级面板、自绘主题下拉框、“关于…”入口及键盘无障碍协调。
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { createCommands } from '../src/app/commands.js'
 import { loadPreferences } from '../src/app/preferences.js'
 import { createWorkspace } from '../src/core/workspace.js'
-import { closeMenu } from '../src/ui/menu.js'
+import { closeMenu, openMenu } from '../src/ui/menu.js'
+import { segmented } from '../src/ui/segmented.js'
 import { select } from '../src/ui/select.js'
+import { reportError } from '../src/ui/toast.js'
 import { createMainMenu } from '../src/views/main-menu.js'
 
 /** 构造最小可用的 DOM 环境，支持事件冒泡、属性匹配与焦点追踪。 */
@@ -19,6 +21,9 @@ function createDom({ width = 1280, height = 800 } = {}) {
     if (selector === '[hidden]') return el.hidden
     if (selector === 'button:not(:disabled)') return el.tagName === 'BUTTON' && !el.disabled
     if (selector === 'dialog.palette-dialog') return el.tagName === 'DIALOG' && el.classList.contains('palette-dialog')
+    if (selector === 'dialog.font-dialog') return el.tagName === 'DIALOG' && el.classList.contains('font-dialog')
+    if (selector === 'button.font-option') return el.tagName === 'BUTTON' && el.classList.contains('font-option')
+    if (selector === 'button.font-imported-select') return el.tagName === 'BUTTON' && el.classList.contains('font-imported-select')
     if (selector === '[aria-checked=true]') return el.getAttribute('aria-checked') === 'true'
     if (selector.startsWith('.')) return el.classList.contains(selector.slice(1))
     if (selector.startsWith('#')) return el.id === selector.slice(1)
@@ -48,9 +53,9 @@ function createDom({ width = 1280, height = 800 } = {}) {
       this._innerHTML = ''
       this.value = ''
       this.returnValue = ''
-      this.offsetWidth = 160
-      this.offsetHeight = 180
-      this._rect = { left: 1080, top: 320, right: 1240, bottom: 348, width: 160, height: 28 }
+      this.offsetWidth = 220
+      this.offsetHeight = 160
+      this._rect = { left: 1020, top: 300, right: 1240, bottom: 330, width: 220, height: 30 }
       this.style = {
         _props: new Map(),
         setProperty(name, val) { this._props.set(name, String(val)) },
@@ -218,6 +223,7 @@ function createDom({ width = 1280, height = 800 } = {}) {
     body,
     get activeElement() { return activeElement },
     createElement: (tag) => new FakeElement(tag),
+    createElementNS: (_ns, tag) => new FakeElement(tag),
     getElementById: (id) => root.querySelector(`#${id}`),
     querySelector: (selector) => root.querySelector(selector),
     querySelectorAll: (selector) => root.querySelectorAll(selector),
@@ -289,10 +295,10 @@ function withDom(opts, fn) {
   }
 }
 
-async function setupMainMenu(env, { onCheckUpdate, onShowReleaseNotes } = {}) {
+async function setupMainMenu(env, { onOpenAbout, fonts } = {}) {
   const menuButton = env.doc.createElement('button')
   menuButton.id = 'menu'
-  menuButton._rect = { left: 1180, top: 6, right: 1210, bottom: 36, width: 30, height: 30 }
+  menuButton._rect = { left: 40, top: 9, right: 70, bottom: 39, width: 30, height: 30 }
   env.doc.body.append(menuButton)
 
   const workspace = createWorkspace()
@@ -302,81 +308,108 @@ async function setupMainMenu(env, { onCheckUpdate, onShowReleaseNotes } = {}) {
     onError: assert.fail,
   })
   const commands = createCommands({ workspace, files: {}, preferences, openSearch: () => {} })
-  createMainMenu({ commands, preferences, onCheckUpdate, onShowReleaseNotes })
+  createMainMenu({ commands, preferences, fonts, onOpenAbout })
   return { menuButton, preferences }
 }
 
-test('主菜单自绘主题下拉框：不渲染原生 select，点击触发器与选项不关闭父菜单并实时切换主题', async () => {
+test('主菜单收起“显示”二级面板与“关于…”入口：无原生 select，层层展开不关闭父菜单并实时切换主题', async () => {
   await withDom({ width: 1280, height: 800 }, async (env) => {
-    const releaseCalls = []
+    const aboutCalls = []
     const { menuButton, preferences } = await setupMainMenu(env, {
-      onShowReleaseNotes: () => releaseCalls.push('notes'),
+      onOpenAbout: () => aboutCalls.push('about'),
     })
 
     menuButton.click()
     const menu = env.doc.querySelector('.menu')
     assert.ok(menu, '主菜单应打开')
+    assert.equal(menu.style.left, '40px', '左上角菜单按钮应左对齐展开主菜单')
+    assert.equal(menu.style.right, 'auto')
     assert.equal(menu.querySelectorAll('select').length, 0, '绝不使用原生 <select>')
 
-    // 更新内容入口始终存在，即使浏览器预览不提供自动更新
-    const menuItems = menu.querySelectorAll('.menu-item')
-    const notesButton = menuItems.find((btn) => btn.querySelector('span')?.textContent === '更新内容…')
-    assert.ok(notesButton, '应包含更新内容入口')
+    // 顶层菜单精简：仅保留单一“关于…”入口，不含旧版底部更新三项
+    const itemLabels = menu.querySelectorAll('.menu-item').map((btn) => btn.querySelector('span')?.textContent)
+    assert.ok(itemLabels.includes('显示'), '主菜单应包含“显示”二级入口')
+    assert.ok(itemLabels.includes('关于…'), '主菜单底部应包含“关于…”入口')
+    assert.equal(itemLabels.includes('更新内容…'), false, '更新内容应已收归关于窗口')
+    assert.equal(itemLabels.includes('检查更新…'), false, '检查更新应已收归关于窗口')
+    assert.equal(itemLabels.includes('自动检查更新'), false, '自动检查更新应已收归关于窗口')
 
-    const trigger = menu.querySelector('.select-trigger')
-    const popup = menu.querySelector('.select-popup')
-    assert.ok(trigger && popup)
+    const displayTrigger = menu.querySelector('.menu-submenu-trigger')
+    const displayPanel = menu.querySelector('.submenu-panel')
+    assert.ok(displayTrigger && displayPanel)
+    assert.equal(displayTrigger.getAttribute('aria-haspopup'), 'menu')
+    assert.equal(displayTrigger.getAttribute('aria-expanded'), 'false')
+    assert.equal(displayPanel.hidden, true)
+
+    // 点击“显示”顺着箭头在主菜单右侧展开二级浮层面板，不关闭主菜单
+    menu._rect = { left: 40, top: 45, right: 260, bottom: 403, width: 220, height: 358 }
+    displayTrigger._rect = { left: 45, top: 300, right: 255, bottom: 330, width: 210, height: 30 }
+    env.doc.firePointerDown(displayTrigger)
+    displayTrigger.click()
+    assert.ok(env.doc.querySelector('.menu'), '展开显示面板不得关闭主菜单')
+    assert.equal(displayTrigger.getAttribute('aria-expanded'), 'true')
+    assert.equal(displayPanel.hidden, false)
+    assert.equal(displayPanel.dataset.side, 'right')
+    assert.equal(displayPanel.style.left, '266px')
+    assert.deepEqual(
+      displayPanel.querySelectorAll('.menu-row').map((r) => r.children[0].textContent),
+      ['字体', '字号', '外观', '主题'],
+    )
+
+    // 面板内点击主题下拉触发器（第 2 个自绘下拉）与“象牙白”选项：主菜单与显示面板均保持打开
+    const trigger = displayPanel.querySelectorAll('.select-trigger')[1]
+    const popup = displayPanel.querySelectorAll('.select-popup')[1]
+    trigger._rect = { left: 860, top: 380, right: 980, bottom: 408, width: 120, height: 28 }
     assert.equal(trigger.getAttribute('aria-haspopup'), 'listbox')
-    assert.equal(trigger.getAttribute('aria-expanded'), 'false')
     assert.equal(trigger.querySelector('.select-value').textContent, '稿纸')
-    assert.equal(popup.hidden, true)
 
-    // 点击触发器前先派发 document pointerdown（模拟真实点击），父菜单不得关闭
     env.doc.firePointerDown(trigger)
     trigger.click()
-    assert.ok(env.doc.querySelector('.menu'), '点击下拉触发器不得关闭父菜单')
-    assert.equal(trigger.getAttribute('aria-expanded'), 'true')
+    assert.ok(env.doc.querySelector('.menu'))
+    assert.equal(displayPanel.hidden, false)
     assert.equal(popup.hidden, false)
     assert.equal(popup.dataset.placement, 'bottom')
 
     const options = popup.querySelectorAll('.select-option')
-    assert.equal(options.length, 6, '应包含 5 个内置主题与 1 个自定义入口')
-    assert.equal(options[0].getAttribute('aria-selected'), 'true')
-    assert.ok(options[0].querySelector('.select-check').innerHTML.includes('<svg'))
-
-    // 点击内置主题“象牙白”：父菜单保持打开、下拉收起、焦点回到触发器、偏好更新
+    assert.equal(options.length, 6)
     const ivory = options.find((opt) => opt.dataset.value === 'ivory')
     env.doc.firePointerDown(ivory)
     ivory.click()
     assert.equal(preferences.get('palette'), 'ivory')
     assert.ok(env.doc.querySelector('.menu'), '切换内置主题后主菜单应保持打开')
+    assert.equal(displayPanel.hidden, false, '切换内置主题后显示面板应保持打开')
     assert.equal(popup.hidden, true)
-    assert.equal(trigger.getAttribute('aria-expanded'), 'false')
     assert.equal(trigger.querySelector('.select-value').textContent, '象牙白')
     assert.equal(trigger.getAttribute('aria-label'), '主题：象牙白')
     assert.equal(ivory.getAttribute('aria-selected'), 'true')
-    assert.equal(options[0].getAttribute('aria-selected'), 'false')
     assert.equal(env.doc.activeElement, trigger)
 
-    // 点击“更新内容…”关闭菜单并触发回调
-    notesButton.click()
-    assert.equal(releaseCalls.length, 1)
+    // 点击主菜单中的“关于…”会先收起显示面板并关闭主菜单，然后触发回调
+    const aboutButton = menu.querySelectorAll('.menu-item').find((btn) => btn.querySelector('span')?.textContent === '关于…')
+    env.doc.firePointerDown(aboutButton)
+    assert.equal(displayPanel.hidden, true)
+    aboutButton.click()
+    assert.equal(aboutCalls.length, 1)
     assert.equal(env.doc.querySelector('.menu'), null)
   })
 })
 
-test('点击“自定义…”关闭下拉与主菜单并打开自定义调色盘，已处于自定义时仍可再次打开', async () => {
+test('在“显示”面板内点击“自定义…”关闭所有菜单并打开自定义调色盘，已自定义时仍可再次打开', async () => {
   await withDom({ width: 1280, height: 800 }, async (env) => {
     const { menuButton, preferences } = await setupMainMenu(env)
     preferences.set('palette', 'custom')
 
     menuButton.click()
     const menu = env.doc.querySelector('.menu')
-    const trigger = menu.querySelector('.select-trigger')
+    const displayTrigger = menu.querySelector('.menu-submenu-trigger')
+    displayTrigger.click()
+
+    const displayPanel = menu.querySelector('.submenu-panel')
+    const trigger = displayPanel.querySelectorAll('.select-trigger')[1]
     assert.equal(trigger.querySelector('.select-value').textContent, '自定义')
 
     trigger.click()
-    const customOption = menu.querySelector('.select-popup').querySelectorAll('.select-option').at(-1)
+    const customOption = displayPanel.querySelectorAll('.select-popup')[1].querySelectorAll('.select-option').at(-1)
     assert.equal(customOption.dataset.value, 'custom')
     assert.equal(customOption.getAttribute('aria-selected'), 'true')
 
@@ -384,35 +417,42 @@ test('点击“自定义…”关闭下拉与主菜单并打开自定义调色�
     customOption.click()
 
     assert.equal(env.doc.querySelector('.menu'), null, '点击自定义后应关闭主菜单')
+    assert.equal(displayPanel.hidden, true, '显示面板应随主菜单关闭收起')
     const dialog = env.doc.querySelector('dialog.palette-dialog')
     assert.ok(dialog, '应打开自定义三色调色盘对话框')
     dialog.close('cancel')
   })
 })
 
-test('键盘无障碍：ArrowDown/ArrowUp/Home/End/Enter 导航，Escape 仅收起下拉框不关父菜单', async () => {
+test('分层键盘无障碍：ArrowRight 进入显示面板，三级 Escape / ArrowLeft 逐层收起且不串扰', async () => {
   await withDom({ width: 1280, height: 800 }, async (env) => {
     const { menuButton, preferences } = await setupMainMenu(env)
     menuButton.click()
 
     const menu = env.doc.querySelector('.menu')
-    const trigger = menu.querySelector('.select-trigger')
-    const popup = menu.querySelector('.select-popup')
+    const displayTrigger = menu.querySelector('.menu-submenu-trigger')
+    const displayPanel = menu.querySelector('.submenu-panel')
+    const selectTrigger = displayPanel.querySelectorAll('.select-trigger')[1]
+    const popup = displayPanel.querySelectorAll('.select-popup')[1]
     const options = popup.querySelectorAll('.select-option')
 
-    // 收起状态下，主菜单的 ArrowDown 应跳过隐藏的下拉选项
-    trigger.focus()
-    const nextKey = trigger.dispatchEvent({ type: 'keydown', key: 'ArrowDown' })
-    assert.equal(nextKey.defaultPrevented, true)
-    assert.equal(popup.contains(env.doc.activeElement), false, '收起时主菜单方向键不应进入隐藏选项')
+    // 显示面板收起时，主菜单的 ArrowDown 跳过面板内隐藏按钮
+    displayTrigger.focus()
+    displayTrigger.dispatchEvent({ type: 'keydown', key: 'ArrowDown' })
+    assert.equal(displayPanel.contains(env.doc.activeElement), false, '收起时主菜单方向键不应进入显示面板')
 
-    // 在触发器上按 Enter 打开下拉框并聚焦当前选中项
-    trigger.focus()
-    trigger.dispatchEvent({ type: 'keydown', key: 'Enter' })
+    // 在“显示”项上按 ArrowRight 展开二级面板并聚焦首个按钮
+    displayTrigger.focus()
+    displayTrigger.dispatchEvent({ type: 'keydown', key: 'ArrowRight' })
+    assert.equal(displayPanel.hidden, false)
+    assert.equal(displayPanel.contains(env.doc.activeElement), true)
+
+    // 在主题触发器上按 Enter 打开下拉框，验证 ArrowDown / End / Home / ArrowUp
+    selectTrigger.focus()
+    selectTrigger.dispatchEvent({ type: 'keydown', key: 'Enter' })
     assert.equal(popup.hidden, false)
     assert.equal(env.doc.activeElement, options[0])
 
-    // ArrowDown -> 象牙白，End -> 自定义…，Home -> 稿纸，ArrowUp -> 循环回自定义…
     env.doc.activeElement.dispatchEvent({ type: 'keydown', key: 'ArrowDown' })
     assert.equal(env.doc.activeElement, options[1])
     env.doc.activeElement.dispatchEvent({ type: 'keydown', key: 'End' })
@@ -422,42 +462,73 @@ test('键盘无障碍：ArrowDown/ArrowUp/Home/End/Enter 导航，Escape 仅收�
     env.doc.activeElement.dispatchEvent({ type: 'keydown', key: 'ArrowUp' })
     assert.equal(env.doc.activeElement, options[5])
 
-    // Escape 只关闭下拉框并恢复焦点到触发器，父主菜单保持打开
-    const escEvent = env.doc.activeElement.dispatchEvent({ type: 'keydown', key: 'Escape' })
-    assert.equal(escEvent.propagationStopped, true)
+    // 第 1 次 Escape：只关闭主题下拉框，显示面板与主菜单保持打开
+    const esc1 = env.doc.activeElement.dispatchEvent({ type: 'keydown', key: 'Escape' })
+    assert.equal(esc1.propagationStopped, true)
     assert.equal(popup.hidden, true)
-    assert.equal(trigger.getAttribute('aria-expanded'), 'false')
-    assert.equal(env.doc.activeElement, trigger)
-    assert.ok(env.doc.querySelector('.menu'), '第一次 Escape 不应关闭父菜单')
+    assert.equal(displayPanel.hidden, false)
+    assert.equal(env.doc.activeElement, selectTrigger)
+    assert.ok(env.doc.querySelector('.menu'))
 
-    // 再次按 Space 打开，ArrowDown 到宣纸并按 Enter 确认
-    trigger.dispatchEvent({ type: 'keydown', key: ' ' })
-    assert.equal(popup.hidden, false)
+    // 按 Space 重开下拉框，选择宣纸并按 Enter 确认
+    selectTrigger.dispatchEvent({ type: 'keydown', key: ' ' })
     env.doc.activeElement.dispatchEvent({ type: 'keydown', key: 'ArrowDown' })
     env.doc.activeElement.dispatchEvent({ type: 'keydown', key: 'ArrowDown' })
-    assert.equal(env.doc.activeElement, options[2])
     env.doc.activeElement.dispatchEvent({ type: 'keydown', key: 'Enter' })
     assert.equal(preferences.get('palette'), 'rice')
     assert.equal(popup.hidden, true)
-    assert.equal(env.doc.activeElement, trigger)
+    assert.equal(displayPanel.hidden, false)
+
+    // 第 2 次 Escape（或 ArrowLeft）：只关闭“显示”面板并归还焦点给“显示”按钮，主菜单保持打开
+    const esc2 = env.doc.activeElement.dispatchEvent({ type: 'keydown', key: 'Escape' })
+    assert.equal(esc2.propagationStopped, true)
+    assert.equal(displayPanel.hidden, true)
+    assert.equal(env.doc.activeElement, displayTrigger)
     assert.ok(env.doc.querySelector('.menu'))
 
-    // 下拉框收起后再次按 Escape，才关闭父主菜单
-    trigger.dispatchEvent({ type: 'keydown', key: 'Escape' })
+    // 再按 Enter 展开显示面板，验证 ArrowLeft 也能只关闭显示面板
+    displayTrigger.dispatchEvent({ type: 'keydown', key: 'Enter' })
+    assert.equal(displayPanel.hidden, false)
+    env.doc.activeElement.dispatchEvent({ type: 'keydown', key: 'ArrowLeft' })
+    assert.equal(displayPanel.hidden, true)
+    assert.equal(env.doc.activeElement, displayTrigger)
+    assert.ok(env.doc.querySelector('.menu'))
+
+    // 第 3 次 Escape：关闭主菜单
+    displayTrigger.dispatchEvent({ type: 'keydown', key: 'Escape' })
     assert.equal(env.doc.querySelector('.menu'), null)
   })
 })
 
-test('点击主菜单其他区域收起下拉框，且下方空间不足时自动向上翻转定位', async () => {
+test('视口边界自适应与关闭级联清理：状态栏右对齐、右侧不足翻向左侧、下方不足向上翻转、关闭清空所有监听', async () => {
   await withDom({ width: 1280, height: 480 }, async (env) => {
+    // 位于右半区的状态栏按钮仍应右对齐展开
+    const statusButton = env.doc.createElement('button')
+    statusButton.id = 'encoding'
+    statusButton._rect = { left: 1180, top: 452, right: 1240, bottom: 476, width: 60, height: 24 }
+    env.doc.body.append(statusButton)
+    openMenu(statusButton, [{ label: 'UTF-8', run: () => {} }])
+    const statusMenu = env.doc.querySelector('.menu')
+    assert.equal(statusMenu.style.right, '40px')
+    assert.equal(statusMenu.style.left, 'auto')
+    closeMenu()
+
     const { menuButton } = await setupMainMenu(env)
     menuButton.click()
     const menu = env.doc.querySelector('.menu')
-    const trigger = menu.querySelector('.select-trigger')
-    const popup = menu.querySelector('.select-popup')
+    const displayTrigger = menu.querySelector('.menu-submenu-trigger')
+    const displayPanel = menu.querySelector('.submenu-panel')
 
-    // 触发器贴近视口底部：下方仅剩 32px，上方有 410px -> 自动向上翻转
-    trigger._rect = { left: 1080, top: 420, right: 1240, bottom: 448, width: 160, height: 28 }
+    // 若主菜单靠近右边缘（右侧空间不足），显示面板自动翻到左侧
+    menu._rect = { left: 1020, top: 42, right: 1240, bottom: 400, width: 220, height: 358 }
+    displayTrigger._rect = { left: 1025, top: 300, right: 1235, bottom: 330, width: 210, height: 30 }
+    displayTrigger.click()
+    assert.equal(displayPanel.dataset.side, 'left')
+
+    // 主题触发器贴近视口底部时，下拉列表自动向上翻转
+    const trigger = displayPanel.querySelectorAll('.select-trigger')[1]
+    const popup = displayPanel.querySelectorAll('.select-popup')[1]
+    trigger._rect = { left: 320, top: 420, right: 480, bottom: 448, width: 160, height: 28 }
     popup.offsetHeight = 200
     trigger.click()
     assert.equal(popup.hidden, false)
@@ -465,16 +536,9 @@ test('点击主菜单其他区域收起下拉框，且下方空间不足时自�
     assert.equal(popup.style.top, '')
     assert.equal(popup.style.bottom, '64px')
 
-    // 点击主菜单内其它元素：只收起下拉框，主菜单不关
-    const firstItem = menu.querySelector('.menu-item')
-    env.doc.firePointerDown(firstItem)
-    assert.equal(popup.hidden, true)
-    assert.ok(env.doc.querySelector('.menu'))
-
-    // 打开下拉框后直接关闭父菜单，应同步解绑全部全局监听
-    trigger.click()
-    assert.equal(popup.hidden, false)
+    // 直接关闭主菜单时，级联收起显示面板与主题下拉框并清理全部全局监听
     closeMenu()
+    assert.equal(displayPanel.hidden, true)
     assert.equal(popup.hidden, true)
     assert.equal(env.docListeners.get('pointerdown')?.size ?? 0, 0)
     assert.equal(env.docListeners.get('scroll')?.size ?? 0, 0)
@@ -489,5 +553,66 @@ test('点击主菜单其他区域收起下拉框，且下方空间不足时自�
     })
     standalone.setValue('b')
     assert.equal(standalone.querySelector('.select-value').textContent, '乙')
+
+    // segmented.setValue 遇到未知 id 不抛错，reportError 对非 Error 抛值不显示 undefined
+    const seg = segmented({ label: '示例', value: 'a', options: [{ id: 'a', label: '甲' }], onChange: () => {} })
+    assert.doesNotThrow(() => seg.setValue('missing'))
+    const prevErr = console.error
+    console.error = () => {}
+    try {
+      reportError('纯字符串错误')
+      assert.equal(env.doc.querySelector('.toast')?.textContent, '纯字符串错误')
+    } finally {
+      console.error = prevErr
+    }
+  })
+})
+
+test('显示面板内“字体”自绘下拉框：未下载字体显示“需下载”并关菜单触发确认、自定义字体打开选字窗口', async () => {
+  await withDom({ width: 1280, height: 800 }, async (env) => {
+    const selectedManaged = []
+    const mockFonts = {
+      isDownloaded: (id) => id === 'jetbrains-mono',
+      selectDefault: () => {},
+      selectManagedFont: async (id) => { selectedManaged.push(id); return true },
+      getImportedFonts: () => [],
+      listSystemFonts: async () => ['Cascadia Mono', 'Microsoft YaHei UI'],
+    }
+    const { menuButton } = await setupMainMenu(env, { fonts: mockFonts })
+    menuButton.click()
+    const menu = env.doc.querySelector('.menu')
+    const displayTrigger = menu.querySelector('.menu-submenu-trigger')
+    displayTrigger.click()
+
+    const displayPanel = menu.querySelector('.submenu-panel')
+    const fontTrigger = displayPanel.querySelectorAll('.select-trigger')[0]
+    const fontPopup = displayPanel.querySelectorAll('.select-popup')[0]
+    assert.equal(fontTrigger.querySelector('.select-value').textContent, '默认字体')
+
+    fontTrigger.click()
+    const opts = fontPopup.querySelectorAll('.select-option')
+    assert.equal(opts.length, 6, '默认字体 + 4 个精选开源字体 + 自定义字体…')
+
+    const wenkai = opts.find((o) => o.dataset.value === 'lxgw-wenkai-mono')
+    const jb = opts.find((o) => o.dataset.value === 'jetbrains-mono')
+    assert.equal(wenkai.querySelector('.select-option-hint')?.textContent, '需下载')
+    assert.equal(jb.querySelector('.select-option-hint'), null)
+
+    // 点击未下载字体：先收起菜单再调用 selectManagedFont 弹出下载确认框
+    wenkai.click()
+    assert.equal(env.doc.querySelector('.menu'), null)
+    assert.deepEqual(selectedManaged, ['lxgw-wenkai-mono'])
+
+    // 重新打开后点击“自定义字体…”：关闭菜单并打开自定义字体弹窗
+    menuButton.click()
+    env.doc.querySelector('.menu-submenu-trigger').click()
+    const panel2 = env.doc.querySelector('.submenu-panel')
+    panel2.querySelectorAll('.select-trigger')[0].click()
+    const customFontOpt = panel2.querySelectorAll('.select-popup')[0].querySelectorAll('.select-option').at(-1)
+    customFontOpt.click()
+    assert.equal(env.doc.querySelector('.menu'), null)
+    const fontDialog = env.doc.querySelector('dialog.font-dialog')
+    assert.ok(fontDialog, '应打开自定义字体对话框')
+    fontDialog.close('cancel')
   })
 })

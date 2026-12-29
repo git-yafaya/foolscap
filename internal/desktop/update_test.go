@@ -64,6 +64,19 @@ func TestGetAppVersionAndFormatReleaseDate(t *testing.T) {
 		t.Fatalf("trimmed GetAppVersion() = %q, want 0.3.1", got)
 	}
 
+	app.readPreviousVersion = func() string { return " v0.2.0 " }
+	if got := app.GetPreviousVersion(); got != "0.2.0" {
+		t.Fatalf("GetPreviousVersion() = %q, want 0.2.0", got)
+	}
+
+	app.readPreviousVersion = func() string { return "   " }
+	if got := app.GetPreviousVersion(); got != "" {
+		t.Fatalf("empty GetPreviousVersion() = %q, want empty", got)
+	}
+
+	// 默认路径（未注入钩子）读取系统注册表不应 panic。
+	_ = NewApp(nil).GetPreviousVersion()
+
 	dateCases := []struct {
 		in   string
 		want string

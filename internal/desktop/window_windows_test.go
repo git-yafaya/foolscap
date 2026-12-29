@@ -1,12 +1,16 @@
 //go:build windows
 
-// 本文件测试 Windows 平台窗口半屏贴靠几何、DWM 隐形边框补偿与 ShellExecuteW 提权结果映射。
+// 本文件测试 Windows 平台窗口半屏贴靠几何、DWM 隐形边框补偿、注册表升级版本读取与 ShellExecuteW 提权结果映射。
 package desktop
 
 import (
+	"fmt"
+	"os"
 	"testing"
 
+	"foolscap/internal/setup"
 	"golang.org/x/sys/windows"
+	"golang.org/x/sys/windows/registry"
 )
 
 func TestWindowSnapGeometryAndDWMCompensation(t *testing.T) {
@@ -94,5 +98,41 @@ func TestInterpretShellExecuteResult(t *testing.T) {
 	}
 	if ok, err := interpretShellExecuteResult(2, windows.ERROR_FILE_NOT_FOUND); ok || err == nil {
 		t.Fatalf("expected other ShellExecute error to return (false, error), got (%v, %v)", ok, err)
+	}
+}
+
+func TestReadPreviousVersionFromRegistry(t *testing.T) {
+	testKey := fmt.Sprintf(`Software\FoolscapDesktopUnitTest_%d`, os.Getpid())
+	t.Cleanup(func() {
+		_ = registry.DeleteKey(registry.CURRENT_USER, testKey)
+	})
+	_ = registry.DeleteKey(registry.CURRENT_USER, testKey)
+
+	// 键不存在时返回空字符串。
+	if got := readPreviousVersionFromKey(registry.CURRENT_USER, testKey); got != "" {
+		t.Fatalf("missing key returned %q, want empty", got)
+	}
+
+	k, _, err := registry.CreateKey(registry.CURRENT_USER, testKey, registry.SET_VALUE|registry.WOW64_64KEY)
+	if err != nil {
+		t.Fatalf("CreateKey failed: %v", err)
+	}
+	// 键存在但无 PreviousVersion 值时返回空字符串。
+	if got := readPreviousVersionFromKey(registry.CURRENT_USER, testKey); got != "" {
+		_ = k.Close()
+		t.Fatalf("missing value returned %q, want empty", got)
+	}
+
+	if err := k.SetStringValue(setup.PreviousVersionValueName, " v0.2.0 "); err != nil {
+		_ = k.Close()
+		t.Fatalf("SetStringValue failed: %v", err)
+	}
+	_ = k.Close()
+
+	if got := readPreviousVersionFromKey(registry.CURRENT_USER, testKey); got != "v0.2.0" {
+		t.Fatalf("readPreviousVersionFromKey = %q, want v0.2.0", got)
+	}
+	if got := cleanVersionTag(readPreviousVersionFromKey(registry.CURRENT_USER, testKey)); got != "0.2.0" {
+		t.Fatalf("cleaned PreviousVersion = %q, want 0.2.0", got)
 	}
 }

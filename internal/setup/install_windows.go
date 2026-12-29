@@ -52,8 +52,9 @@ func performInstallWith(
 		return fmt.Errorf("安装包内嵌程序数据不完整，无法继续安装。")
 	}
 
-	// 写入任何文件或注册表前先读取旧安装位置，待新版本完整安装成功后再迁移或清理旧目录。
+	// 写入任何文件或注册表前先读取旧安装位置与版本，待新版本完整安装成功后再写入升级来源并清理旧目录。
 	oldInstallDir := readExistingInstallLocation(deps.reg)
+	existingDisplayVer, existingPrevVer := readExistingUninstallVersions(deps.reg)
 
 	emit(0.05, "正在检查运行状态…")
 	if deps.isAppRunning() {
@@ -151,7 +152,8 @@ func performInstallWith(
 	emit(0.93, "正在写入卸载信息…")
 	totalBytes := uint64(len(appPayload)) + uint64(len(uninstPayload))
 	estimatedKB := uint32((totalBytes + 1023) / 1024)
-	if err := writeUninstallRegistry(deps.reg, installDir, estimatedKB); err != nil {
+	prevVersion := resolvePreviousVersion(existingDisplayVer, existingPrevVer, Version)
+	if err := writeUninstallRegistryWithPrev(deps.reg, installDir, estimatedKB, Version, prevVersion); err != nil {
 		return err
 	}
 

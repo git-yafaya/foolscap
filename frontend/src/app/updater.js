@@ -1,9 +1,25 @@
 // 本模块负责应用自动更新流程：检查新版本、记住跳过版本、落盘草稿并拉起安装程序。
+import { getBuiltInRelease, isNewerVersion } from '../core/changelog.js'
 
-const FALLBACK_VERSION = '0.3.0'
+const FALLBACK_VERSION = '0.4.0'
 const STARTUP_CHECK_DELAY = 2500
 
 const cleanVersion = (version) => String(version ?? '').trim().replace(/^v/i, '')
+
+/**
+ * 判断本次启动是否为版本升级，并返回升级前的旧版本号。
+ * 优先级：已保存的 lastSeenVersion -> 安装程序记录的 PreviousVersion -> 已有旧版偏好文件的内置上一版。
+ */
+export function resolveUpgradeFromVersion({ currentVersion, lastSeenVersion = '', previousVersion = '', hasSaved = false }) {
+  const current = cleanVersion(currentVersion)
+  const prev = cleanVersion(lastSeenVersion)
+  const regPrev = cleanVersion(previousVersion)
+  if (!current) return ''
+  if (prev) return isNewerVersion(prev, current) ? prev : ''
+  if (regPrev && isNewerVersion(regPrev, current)) return regPrev
+  if (hasSaved) return getBuiltInRelease(current).fromVersion || '0.2.0'
+  return ''
+}
 
 /** 创建更新协调器；界面与系统能力均由外部注入，保持模块不直接依赖视图层。 */
 export function createUpdater({ platform, preferences, drafts, confirm, promptUpdate, notify, startupDelay = STARTUP_CHECK_DELAY }) {

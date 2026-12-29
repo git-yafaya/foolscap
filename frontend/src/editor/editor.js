@@ -11,6 +11,7 @@ import {
 import { highlightStyle } from '../core/highlight.js'
 import { findLanguage } from '../core/languages.js'
 import { fencedCode } from './fences.js'
+import { markdownDecorations } from './markdown-decorations.js'
 import { openSearch, searchPanel } from './search.js'
 
 const MAX_INDENT_SCAN_LINES = 200
@@ -76,6 +77,7 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
     syntaxHighlighting(highlightStyle),
     searchPanel(),
     fencedCode(copy),
+    markdownDecorations(),
     EditorView.contentAttributes.of({ 'aria-label': '正文' }),
     keymap.of([
       { key: 'Tab', run: insertIndent, shift: indentLess },

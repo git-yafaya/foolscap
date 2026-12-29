@@ -1,0 +1,379 @@
+/* “关于稿纸”模态对话框；全部色彩严格由 --paper、--ink、--accent 三色推导。 */
+
+.about-dialog {
+  width: min(460px, calc(100vw - 32px));
+  max-height: min(620px, calc(100vh - 40px));
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--paper);
+  color: var(--ink);
+}
+
+/* 仅在打开状态启用 flex，避免覆盖关闭态原生 display: none。 */
+.about-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.about-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.about-dialog::backdrop {
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+/* 品牌顶栏 */
+.about-header {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 14px;
+  padding: 20px 22px 18px;
+  border-bottom: 1px solid var(--line);
+  background: var(--raised);
+}
+
+.about-emblem {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+}
+
+.about-emblem-svg {
+  display: block;
+  width: 46px;
+  height: 46px;
+  fill: none;
+  stroke: none;
+}
+
+.about-emblem-svg .emblem-tile {
+  fill: color-mix(in oklab, var(--paper), var(--accent) 11%);
+  stroke: color-mix(in oklab, var(--paper), var(--accent) 28%);
+  stroke-width: 2;
+}
+
+.about-emblem-svg .emblem-grid {
+  fill: none;
+  stroke: color-mix(in oklab, transparent, var(--accent) 44%);
+  stroke-width: 2.5;
+  stroke-linecap: round;
+}
+
+.about-emblem-svg .emblem-text {
+  fill: none;
+  stroke: var(--ink);
+  stroke-width: 4.5;
+  stroke-linecap: round;
+}
+
+.about-emblem-svg .emblem-cursor {
+  fill: none;
+  stroke: var(--accent);
+  stroke-width: 4;
+  stroke-linecap: round;
+}
+
+.about-brand {
+  min-width: 0;
+}
+
+.about-title-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 7px;
+}
+
+.about-dialog h2 {
+  margin: 0;
+  color: var(--ink);
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.25;
+  letter-spacing: -0.01em;
+}
+
+.about-brand-en {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
+.about-version {
+  display: inline-flex;
+  align-items: center;
+  height: 21px;
+  padding: 0 8px;
+  border: 1px solid color-mix(in oklab, var(--paper), var(--accent) 28%);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--paper), var(--accent) 13%);
+  color: color-mix(in oklab, var(--accent) 78%, var(--ink));
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+}
+
+.about-desc {
+  margin: 4px 0 0;
+  color: var(--muted);
+  font-size: 12.5px;
+  line-height: 1.4;
+}
+
+/* 正文与信息卡片 */
+.about-body {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
+  padding: 16px 22px 18px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  user-select: text;
+}
+
+.about-body ::selection {
+  background: var(--selection);
+}
+
+.about-card {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+}
+
+.about-info {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+}
+
+.about-info-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 30px;
+  padding: 4px 0;
+  font-size: 12.5px;
+}
+
+.about-info-row + .about-info-row {
+  border-top: 1px solid color-mix(in oklab, var(--paper), var(--ink) 8%);
+}
+
+.about-info-row dt {
+  flex: none;
+  color: var(--muted);
+}
+
+.about-info-row dd {
+  min-width: 0;
+  margin: 0;
+  color: var(--ink);
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+
+.about-info-row code {
+  padding: 0.12em 0.4em;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--chrome);
+  color: var(--ink);
+  font: 0.88em/1.3 var(--font-text);
+}
+
+.about-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+  padding-top: 9px;
+  border-top: 1px solid color-mix(in oklab, var(--paper), var(--ink) 8%);
+}
+
+.about-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 9px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--muted);
+  font-size: 12px;
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--ease), background-color var(--ease), color var(--ease);
+}
+
+.about-link svg {
+  flex: none;
+  width: 13px;
+  height: 13px;
+  stroke-width: 1.4;
+}
+
+.about-link:hover {
+  border-color: var(--line-strong);
+  background: var(--hover);
+  color: var(--ink);
+}
+
+.about-link:active {
+  background: var(--pressed);
+}
+
+/* 版本与更新卡片 */
+.about-updates {
+  gap: 10px;
+}
+
+.about-section-title {
+  margin: 0;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.3;
+}
+
+.about-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 28px;
+}
+
+.about-toggle-label {
+  color: var(--ink);
+  font-size: 13px;
+  user-select: none;
+}
+
+.about-switch {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  width: 36px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: color-mix(in oklab, var(--paper), var(--ink) 12%);
+  cursor: pointer;
+  user-select: none;
+  transition: border-color var(--ease), background-color var(--ease);
+}
+
+.about-switch:hover {
+  background: color-mix(in oklab, var(--paper), var(--ink) 18%);
+}
+
+.about-switch[aria-checked='true'] {
+  border-color: transparent;
+  background: var(--accent);
+}
+
+.about-switch[aria-checked='true']:hover {
+  background: color-mix(in oklab, var(--accent), var(--ink) 12%);
+}
+
+.about-switch:focus-visible {
+  outline: 1.5px solid color-mix(in oklab, transparent, var(--ink) 50%);
+  outline-offset: 2px;
+}
+
+.about-switch-thumb {
+  width: 14px;
+  height: 14px;
+  border: 1px solid color-mix(in oklab, transparent, var(--ink) 16%);
+  border-radius: 50%;
+  background: var(--paper);
+  translate: 2px 0;
+  transition: translate var(--ease), border-color var(--ease);
+}
+
+.about-switch[aria-checked='true'] .about-switch-thumb {
+  border-color: transparent;
+  translate: 18px 0;
+}
+
+.about-update-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding-top: 2px;
+}
+
+.about-action-btn {
+  flex: 1 1 0;
+  min-width: 112px;
+  background: var(--paper);
+  cursor: pointer;
+  user-select: none;
+}
+
+.about-action-btn:hover {
+  background: color-mix(in oklab, var(--paper), var(--ink) 6%);
+}
+
+/* 底栏 */
+.about-footer {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 22px;
+  border-top: 1px solid var(--line);
+  background: var(--raised);
+}
+
+.about-copyright {
+  color: var(--muted);
+  font-size: 11.5px;
+  line-height: 1.3;
+}
+
+@media (max-width: 440px) {
+  .about-header {
+    padding: 16px;
+  }
+
+  .about-body {
+    padding: 14px 16px 16px;
+  }
+
+  .about-footer {
+    flex-wrap: wrap;
+    padding: 12px 16px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .about-dialog,
+  .about-dialog::backdrop,
+  .about-link,
+  .about-switch,
+  .about-switch-thumb {
+    transition: none;
+    animation: none;
+  }
+}

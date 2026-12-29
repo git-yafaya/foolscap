@@ -2,6 +2,8 @@
 @import './tokens.css';
 @import './base.css';
 @import './components.css';
+@import './about.css';
+@import './font-dialog.css';
 @import './release-notes.css';
 @import './titlebar.css';
 @import './editor.css';

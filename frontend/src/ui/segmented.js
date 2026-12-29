@@ -23,7 +23,9 @@ export function segmented({ label, options, value, onChange }) {
   /** 由程序改变选中项，不触发 onChange。 */
   group.setValue = (id) => {
     const option = options.find((item) => item.id === id)
+    if (!option) return
     const button = buttons[options.indexOf(option)]
+    if (!button) return
     // 已经就位时不重放，免得打断用户点击触发的滑动。
     if (button.ariaPressed !== 'true' || indicator.offsetWidth !== button.offsetWidth) select(option, false)
   }

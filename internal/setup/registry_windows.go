@@ -467,8 +467,52 @@ func readUserChoiceProgID(store regStore, ext string) (string, bool) {
 	return "", false
 }
 
-// writeUninstallRegistry 写入 Windows“已安装的应用”卸载条目与安装位置元数据。
+// readExistingUninstallVersions 读取 HKLM 卸载注册表项中既有的 DisplayVersion 与 PreviousVersion。
+func readExistingUninstallVersions(store regStore) (displayVersion, previousVersion string) {
+	if val, err := store.getString(regHKLM, UninstallRegKey, "DisplayVersion"); err == nil {
+		displayVersion = normalizeUninstallVersion(val)
+	}
+	if val, err := store.getString(regHKLM, UninstallRegKey, PreviousVersionValueName); err == nil {
+		previousVersion = normalizeUninstallVersion(val)
+	}
+	return displayVersion, previousVersion
+}
+
+// resolvePreviousVersion 根据既有版本与目标版本计算应保留或写入的 PreviousVersion；首次安装返回空字符串。
+func resolvePreviousVersion(existingDisplay, existingPrevious, targetVersion string) string {
+	prevDisplay := normalizeUninstallVersion(existingDisplay)
+	prevRecorded := normalizeUninstallVersion(existingPrevious)
+	target := normalizeUninstallVersion(targetVersion)
+
+	if prevDisplay != "" && !strings.EqualFold(prevDisplay, target) {
+		return prevDisplay
+	}
+	if prevDisplay != "" && prevRecorded != "" {
+		return prevRecorded
+	}
+	return ""
+}
+
+func normalizeUninstallVersion(raw string) string {
+	s := strings.TrimSpace(raw)
+	if strings.HasPrefix(s, "v") || strings.HasPrefix(s, "V") {
+		s = strings.TrimSpace(s[1:])
+	}
+	return s
+}
+
+// writeUninstallRegistry 写入 Windows“已安装的应用”卸载条目与安装位置元数据，并在升级时记录上一版本号。
 func writeUninstallRegistry(store regStore, installDir string, estimatedKB uint32) error {
+	return writeUninstallRegistryForVersion(store, installDir, estimatedKB, Version)
+}
+
+func writeUninstallRegistryForVersion(store regStore, installDir string, estimatedKB uint32, targetVersion string) error {
+	existingDisplay, existingPrevious := readExistingUninstallVersions(store)
+	prevVer := resolvePreviousVersion(existingDisplay, existingPrevious, targetVersion)
+	return writeUninstallRegistryWithPrev(store, installDir, estimatedKB, targetVersion, prevVer)
+}
+
+func writeUninstallRegistryWithPrev(store regStore, installDir string, estimatedKB uint32, targetVersion string, previousVersion string) error {
 	if estimatedKB == 0 {
 		estimatedKB = 1
 	}
@@ -478,11 +522,14 @@ func writeUninstallRegistry(store regStore, installDir string, estimatedKB uint3
 	strValues := [][2]string{
 		{"DisplayName", AppName},
 		{"Publisher", CompanyName},
-		{"DisplayVersion", Version},
+		{"DisplayVersion", targetVersion},
 		{"DisplayIcon", exePath},
 		{"InstallLocation", installDir},
 		{"UninstallString", fmt.Sprintf(`"%s"`, uninstPath)},
 		{"QuietUninstallString", fmt.Sprintf(`"%s" /S`, uninstPath)},
+	}
+	if normalizedPrev := normalizeUninstallVersion(previousVersion); normalizedPrev != "" {
+		strValues = append(strValues, [2]string{PreviousVersionValueName, normalizedPrev})
 	}
 	for _, kv := range strValues {
 		if err := store.setString(regHKLM, UninstallRegKey, kv[0], kv[1]); err != nil {

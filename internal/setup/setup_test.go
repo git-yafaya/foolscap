@@ -524,6 +524,108 @@ func TestOpenWithAndUninstallRegistry(t *testing.T) {
 	}
 }
 
+func TestUninstallRegistryPreviousVersionTracking(t *testing.T) {
+	installDir := `D:\Foolscap`
+
+	t.Run("首次安装不写入 PreviousVersion", func(t *testing.T) {
+		store := newMemRegStore()
+		if err := writeUninstallRegistryForVersion(store, installDir, 12800, "0.3.0"); err != nil {
+			t.Fatalf("writeUninstallRegistryForVersion 失败：%v", err)
+		}
+		if got, err := store.getString(regHKLM, UninstallRegKey, "DisplayVersion"); err != nil || got != "0.3.0" {
+			t.Fatalf("DisplayVersion = %q, err=%v", got, err)
+		}
+		if _, err := store.getString(regHKLM, UninstallRegKey, PreviousVersionValueName); !isRegNotExist(err) {
+			t.Fatalf("首次安装不应写入 PreviousVersion，实际 err=%v", err)
+		}
+	})
+
+	t.Run("跨版本升级记录旧版，同版本修复保留原 PreviousVersion，再次升级更新为前序版本", func(t *testing.T) {
+		store := newMemRegStore()
+		// 模拟已安装 0.2.0（不含 PreviousVersion）。
+		if err := store.setString(regHKLM, UninstallRegKey, "DisplayVersion", "0.2.0"); err != nil {
+			t.Fatal(err)
+		}
+
+		// 升级 0.2.0 -> 0.3.0：记录 PreviousVersion = 0.2.0。
+		if err := writeUninstallRegistryForVersion(store, installDir, 13000, "0.3.0"); err != nil {
+			t.Fatalf("0.2.0 -> 0.3.0 写入失败：%v", err)
+		}
+		if got, err := store.getString(regHKLM, UninstallRegKey, "DisplayVersion"); err != nil || got != "0.3.0" {
+			t.Fatalf("DisplayVersion = %q, err=%v, want 0.3.0", got, err)
+		}
+		if got, err := store.getString(regHKLM, UninstallRegKey, PreviousVersionValueName); err != nil || got != "0.2.0" {
+			t.Fatalf("PreviousVersion = %q, err=%v, want 0.2.0", got, err)
+		}
+
+		// 同版本修复安装 0.3.0 -> 0.3.0：必须保留 PreviousVersion = 0.2.0。
+		if err := writeUninstallRegistryForVersion(store, installDir, 13000, "0.3.0"); err != nil {
+			t.Fatalf("0.3.0 同版本修复写入失败：%v", err)
+		}
+		if got, err := store.getString(regHKLM, UninstallRegKey, PreviousVersionValueName); err != nil || got != "0.2.0" {
+			t.Fatalf("同版本修复后 PreviousVersion = %q, err=%v, want 0.2.0", got, err)
+		}
+
+		// 再次升级 0.3.0 -> 0.4.0：更新 PreviousVersion = 0.3.0。
+		if err := writeUninstallRegistryForVersion(store, installDir, 13200, "0.4.0"); err != nil {
+			t.Fatalf("0.3.0 -> 0.4.0 写入失败：%v", err)
+		}
+		if got, err := store.getString(regHKLM, UninstallRegKey, "DisplayVersion"); err != nil || got != "0.4.0" {
+			t.Fatalf("DisplayVersion = %q, err=%v, want 0.4.0", got, err)
+		}
+		if got, err := store.getString(regHKLM, UninstallRegKey, PreviousVersionValueName); err != nil || got != "0.3.0" {
+			t.Fatalf("再次升级后 PreviousVersion = %q, err=%v, want 0.3.0", got, err)
+		}
+
+		// 卸载删除整个 UninstallRegKey，包含 PreviousVersion。
+		if err := deleteUninstallRegistry(store); err != nil {
+			t.Fatalf("deleteUninstallRegistry 失败：%v", err)
+		}
+		if _, err := store.getString(regHKLM, UninstallRegKey, PreviousVersionValueName); !isRegNotExist(err) {
+			t.Fatalf("卸载后不应残留 PreviousVersion，实际 err=%v", err)
+		}
+	})
+
+	t.Run("PerformInstall 升级流程保留旧版 DisplayVersion 到 PreviousVersion", func(t *testing.T) {
+		tmp := t.TempDir()
+		dir := filepath.Join(tmp, "Foolscap")
+		startMenuLnk := filepath.Join(tmp, "startmenu", AppName+".lnk")
+
+		store := newMemRegStore()
+		if err := store.setString(regHKLM, UninstallRegKey, "DisplayVersion", " v0.2.0 "); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.setString(regHKLM, UninstallRegKey, "InstallLocation", dir); err != nil {
+			t.Fatal(err)
+		}
+
+		err := performInstallWith(
+			InstallOptions{InstallDir: dir, DesktopShortcut: false, RegisterOpenWith: false},
+			[]byte("app"),
+			[]byte("uninst"),
+			nil,
+			installDeps{
+				isAppRunning:   func() bool { return false },
+				ensureWebView2: func(func(string)) error { return nil },
+				reg:            store,
+				notifyShell:    func() {},
+				createShortcut: CreateShortcut,
+				startMenuPaths: func() []string { return []string{startMenuLnk} },
+				desktopPaths:   func() []string { return nil },
+			},
+		)
+		if err != nil {
+			t.Fatalf("performInstallWith 失败：%v", err)
+		}
+		if got, err := store.getString(regHKLM, UninstallRegKey, "DisplayVersion"); err != nil || got != Version {
+			t.Fatalf("DisplayVersion = %q, err=%v, want %q", got, err, Version)
+		}
+		if got, err := store.getString(regHKLM, UninstallRegKey, PreviousVersionValueName); err != nil || got != "0.2.0" {
+			t.Fatalf("PreviousVersion = %q, err=%v, want 0.2.0", got, err)
+		}
+	})
+}
+
 func TestDefaultAppExtensionsSafety(t *testing.T) {
 	if len(DefaultAppExtensions) != 11 {
 		t.Fatalf("DefaultAppExtensions 数量 = %d, want 11", len(DefaultAppExtensions))

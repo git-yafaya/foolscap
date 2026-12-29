@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Text } from '@codemirror/state'
 import {
-  applyChange, createBlank, decodeAgain, fromDraft, isDirty, isPristine, openDocument, savedChange, snapshot, toDraft,
+  applyChange, canRead, createBlank, decodeAgain, fromDraft, isDirty, isPristine, openDocument, savedChange, snapshot, toDraft,
 } from '../src/core/document.js'
 import { encode } from '../src/core/encoding.js'
 import { matchCodeLanguage, matchLanguage } from '../src/core/languages.js'
@@ -73,11 +73,23 @@ test('可以换编码重新读取', () => {
   assert.deepEqual([doc.content.toString(), doc.lossy, isDirty(doc)], ['中文', false, false])
 })
 
-test('改成非 Markdown 语言时自动退出阅读模式，并报告变化的字段', () => {
+test('所有语言与纯文本均支持阅读模式，切换语言保持阅读状态并报告变化的字段', () => {
   const doc = createBlank('未命名')
+  assert.equal(canRead(doc), true)
   assert.deepEqual(applyChange(doc, { reading: true }), { reading: true })
-  assert.deepEqual(applyChange(doc, { language: 'Python' }), { language: 'Python', reading: false })
-  assert.deepEqual(applyChange(doc, { reading: true }), {})
+  assert.deepEqual(applyChange(doc, { language: 'Python' }), { language: 'Python' })
+  assert.equal(doc.reading, true)
+  assert.equal(canRead(doc), true)
+  assert.deepEqual(applyChange(doc, { language: null }), { language: null })
+  assert.equal(doc.reading, true)
+  assert.equal(canRead(doc), true)
+
+  // 非 Markdown 文档的草稿往返同样保留阅读状态
+  const py = openDocument({ name: 'a.py', path: 'C:\\a.py', bytes: encode('print(1)\n', 'utf-8', '\n') }).doc
+  applyChange(py, { reading: true })
+  const restored = fromDraft(JSON.parse(JSON.stringify(toDraft(py))))
+  assert.equal(restored.language, 'Python')
+  assert.equal(restored.reading, true)
 })
 
 test('修改时间在打开、保存和草稿往返中完整保留', () => {

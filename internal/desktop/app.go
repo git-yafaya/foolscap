@@ -22,15 +22,24 @@ import (
 )
 
 const (
-	appDataDirName    = "Foolscap"
-	maxFileBytes      = 100 * 1024 * 1024
-	maxImageBytes     = 20 * 1024 * 1024
-	eventBeforeClose  = "foolscap:before-close"
-	eventOpenPaths    = "foolscap:open-paths"
-	errFileTooLarge   = "文件超过 100 MB，暂不支持打开。"
-	errInvalidKey     = "无效的数据键名。"
-	errInvalidLinkURL = "仅支持打开 http、https 或 mailto 链接。"
-	errInvalidImage   = "无法加载本地图片。"
+	appDataDirName           = "Foolscap"
+	maxFileBytes             = 100 * 1024 * 1024
+	maxImageBytes            = 20 * 1024 * 1024
+	eventBeforeClose         = "foolscap:before-close"
+	eventOpenPaths           = "foolscap:open-paths"
+	errFileTooLarge          = "文件超过 100 MB，暂不支持打开。"
+	errInvalidKey            = "无效的数据键名。"
+	errInvalidLinkURL        = "仅支持打开 http、https 或 mailto 链接。"
+	errInvalidImage          = "无法加载本地图片。"
+	errEmptyLocalLink        = "链接地址为空。"
+	errUnsupportedLinkScheme = "不支持打开此类链接协议。"
+	errUnsafeLocalLink       = "出于安全考虑，不支持打开网络共享或设备路径链接。"
+	errUnsavedRelativeLink   = "请先保存当前文档，再打开相对路径链接。"
+	errLocalLinkNotFound     = "链接指向的文件不存在。"
+	errLocalLinkIsDir        = "暂不支持直接打开文件夹链接。"
+	errLocalLinkNonRegular   = "暂不支持打开该类型的本地链接。"
+	errLocalLinkExecutable   = "不支持在稿纸中打开可执行程序文件。"
+	errLocalLinkBinary       = "该链接指向图片或二进制文件，无法作为文本编辑。"
 )
 
 var (
@@ -46,6 +55,112 @@ var (
 		".bmp":  true,
 		".ico":  true,
 		".avif": true,
+	}
+	blockedExecutableExts = map[string]bool{
+		".exe": true,
+		".msi": true,
+		".dll": true,
+		".sys": true,
+		".scr": true,
+		".com": true,
+		".cpl": true,
+		".ocx": true,
+		".drv": true,
+		".msp": true,
+		".msu": true,
+		".lnk": true,
+		".pif": true,
+	}
+	// 屏蔽常见光栅图片、压缩包、字体与二进制文档后缀，保留 .svg 等纯文本格式以便在编辑器中打开。
+	blockedBinaryExts = map[string]bool{
+		".png":     true,
+		".jpg":     true,
+		".jpeg":    true,
+		".gif":     true,
+		".webp":    true,
+		".bmp":     true,
+		".ico":     true,
+		".avif":    true,
+		".tif":     true,
+		".tiff":    true,
+		".heic":    true,
+		".heif":    true,
+		".psd":     true,
+		".pdf":     true,
+		".doc":     true,
+		".docx":    true,
+		".xls":     true,
+		".xlsx":    true,
+		".ppt":     true,
+		".pptx":    true,
+		".odt":     true,
+		".ods":     true,
+		".odp":     true,
+		".zip":     true,
+		".7z":      true,
+		".rar":     true,
+		".tar":     true,
+		".gz":      true,
+		".bz2":     true,
+		".xz":      true,
+		".tgz":     true,
+		".zst":     true,
+		".iso":     true,
+		".cab":     true,
+		".woff":    true,
+		".woff2":   true,
+		".ttf":     true,
+		".otf":     true,
+		".eot":     true,
+		".mp3":     true,
+		".wav":     true,
+		".flac":    true,
+		".ogg":     true,
+		".m4a":     true,
+		".aac":     true,
+		".mp4":     true,
+		".mkv":     true,
+		".avi":     true,
+		".mov":     true,
+		".webm":    true,
+		".wasm":    true,
+		".pyc":     true,
+		".class":   true,
+		".jar":     true,
+		".o":       true,
+		".obj":     true,
+		".lib":     true,
+		".a":       true,
+		".so":      true,
+		".dylib":   true,
+		".pdb":     true,
+		".db":      true,
+		".sqlite":  true,
+		".sqlite3": true,
+	}
+	reservedWindowsDeviceNames = map[string]bool{
+		"CON":  true,
+		"PRN":  true,
+		"AUX":  true,
+		"NUL":  true,
+		"COM1": true,
+		"COM2": true,
+		"COM3": true,
+		"COM4": true,
+		"COM5": true,
+		"COM6": true,
+		"COM7": true,
+		"COM8": true,
+		"COM9": true,
+		"LPT1": true,
+		"LPT2": true,
+		"LPT3": true,
+		"LPT4": true,
+		"LPT5": true,
+		"LPT6": true,
+		"LPT7": true,
+		"LPT8": true,
+		"LPT9": true,
 	}
 )
 
@@ -75,26 +190,31 @@ type SaveResult struct {
 	Conflict bool   `json:"conflict"`
 }
 
-// App 持有窗口上下文、启动参数队列、窗口状态与更新配置。
+// App 持有窗口上下文、启动参数队列、窗口状态、更新与字体配置。
 type App struct {
-	mu                sync.Mutex
-	storeMu           sync.Mutex
-	ctx               context.Context
-	startupPaths      []string
-	frontendReady     bool
-	allowClose        bool
-	alwaysOnTop       bool
-	lastNearRight     bool
-	hasRememberedSide bool
-	dataDir           string
-	updateAPIURL      string
-	currentVersion    string
-	updateDownloadDir string
-	openBrowser       func(ctx context.Context, url string)
-	setAlwaysOnTopFn  func(ctx context.Context, pinned bool)
-	updateProxyFunc   func(*http.Request) (*url.URL, error)
-	allowUpdateURL    func(*url.URL) bool
-	launchInstaller   func(installerPath, args, workDir string) (bool, error)
+	mu                  sync.Mutex
+	storeMu             sync.Mutex
+	fontMu              sync.Mutex
+	ctx                 context.Context
+	startupPaths        []string
+	frontendReady       bool
+	allowClose          bool
+	alwaysOnTop         bool
+	lastNearRight       bool
+	hasRememberedSide   bool
+	dataDir             string
+	updateAPIURL        string
+	currentVersion      string
+	updateDownloadDir   string
+	openBrowser         func(ctx context.Context, url string)
+	setAlwaysOnTopFn    func(ctx context.Context, pinned bool)
+	updateProxyFunc     func(*http.Request) (*url.URL, error)
+	allowUpdateURL      func(*url.URL) bool
+	launchInstaller     func(installerPath, args, workDir string) (bool, error)
+	readPreviousVersion func() string
+	managedFontCatalog  map[string]managedFontSpec
+	allowFontURL        func(*url.URL) bool
+	pickFontFile        func(ctx context.Context) (string, error)
 }
 
 // NewApp 创建 App 实例并登记启动时的命令行文件路径。
@@ -341,6 +461,41 @@ func (a *App) OpenLink(rawURL string) error {
 	return nil
 }
 
+// ResolveLocalLink 安全解析 Markdown 阅读模式点击的本地相对路径或 file:// 链接，返回规范化绝对路径供编辑器打开。
+func (a *App) ResolveLocalLink(markdownPath string, rawHref string) (string, error) {
+	targetPath, err := resolveLocalLinkTarget(markdownPath, rawHref)
+	if err != nil {
+		return "", err
+	}
+
+	info, err := os.Stat(targetPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", errors.New(errLocalLinkNotFound)
+		}
+		return "", errors.New("无法访问链接指向的文件，请检查权限。")
+	}
+	if info.IsDir() {
+		return "", errors.New(errLocalLinkIsDir)
+	}
+	if !info.Mode().IsRegular() {
+		return "", errors.New(errLocalLinkNonRegular)
+	}
+
+	ext := strings.ToLower(filepath.Ext(targetPath))
+	if blockedExecutableExts[ext] {
+		return "", errors.New(errLocalLinkExecutable)
+	}
+	if blockedBinaryExts[ext] {
+		return "", errors.New(errLocalLinkBinary)
+	}
+	if info.Size() > maxFileBytes {
+		return "", errors.New(errFileTooLarge)
+	}
+
+	return filepath.Clean(targetPath), nil
+}
+
 // ReadLocalImage 按 Markdown 文档所在目录解析相对图片路径，校验扩展名与文件头后返回 Data URL。
 func (a *App) ReadLocalImage(docPath string, relSrc string) (string, error) {
 	trimmedDoc := strings.TrimSpace(docPath)
@@ -548,6 +703,155 @@ func validateExternalURL(rawURL string) (string, error) {
 	}
 }
 
+// resolveLocalLinkTarget 解析相对路径、本地盘符路径与 file:// URI，并拦截网络共享、设备路径及远端协议。
+func resolveLocalLinkTarget(markdownPath string, rawHref string) (string, error) {
+	trimmedHref := strings.TrimSpace(rawHref)
+	if trimmedHref == "" {
+		return "", errors.New(errEmptyLocalLink)
+	}
+	if strings.ContainsRune(trimmedHref, 0) {
+		return "", errors.New(errUnsafeLocalLink)
+	}
+
+	// 先剥离 #fragment 与 ?query 再做百分号解码，保证文件名中的 %23 / %3F / + 均被正确保留。
+	cleanHref, _, _ := strings.Cut(trimmedHref, "#")
+	cleanHref, _, _ = strings.Cut(cleanHref, "?")
+	cleanHref = strings.TrimSpace(cleanHref)
+	if cleanHref == "" {
+		return "", errors.New("链接未指向本地文件。")
+	}
+
+	if isUnsafeLocalPath(cleanHref) {
+		return "", errors.New(errUnsafeLocalLink)
+	}
+
+	var targetPath string
+	lowerHref := strings.ToLower(cleanHref)
+	switch {
+	case strings.HasPrefix(lowerHref, "file:"):
+		resolved, err := resolveFileURI(cleanHref)
+		if err != nil {
+			return "", err
+		}
+		targetPath = resolved
+	case isWindowsDriveAbsPath(cleanHref):
+		unescaped, err := url.PathUnescape(cleanHref)
+		if err != nil {
+			return "", errors.New("无法解析链接路径。")
+		}
+		if isUnsafeLocalPath(unescaped) {
+			return "", errors.New(errUnsafeLocalLink)
+		}
+		targetPath = filepath.Clean(filepath.FromSlash(unescaped))
+	case urlSchemePrefix.MatchString(cleanHref):
+		return "", errors.New(errUnsupportedLinkScheme)
+	default:
+		if strings.HasPrefix(cleanHref, "/") || strings.HasPrefix(cleanHref, `\`) {
+			return "", errors.New(errUnsafeLocalLink)
+		}
+		unescaped, err := url.PathUnescape(cleanHref)
+		if err != nil {
+			return "", errors.New("无法解析链接路径。")
+		}
+		unescaped = strings.TrimSpace(unescaped)
+		if unescaped == "" || isUnsafeLocalPath(unescaped) || isNonRelativeReference(unescaped) {
+			return "", errors.New(errUnsafeLocalLink)
+		}
+		osRel := filepath.FromSlash(unescaped)
+		if filepath.IsAbs(osRel) || filepath.VolumeName(osRel) != "" {
+			return "", errors.New(errUnsafeLocalLink)
+		}
+
+		trimmedDoc := strings.TrimSpace(markdownPath)
+		if trimmedDoc == "" || !filepath.IsAbs(trimmedDoc) {
+			return "", errors.New(errUnsavedRelativeLink)
+		}
+		cleanDoc := filepath.Clean(trimmedDoc)
+		if isUnsafeLocalPath(cleanDoc) {
+			return "", errors.New(errUnsafeLocalLink)
+		}
+		targetPath = filepath.Join(filepath.Dir(cleanDoc), osRel)
+	}
+
+	targetPath = filepath.Clean(targetPath)
+	if isUnsafeLocalPath(targetPath) || hasWindowsReservedDeviceName(targetPath) {
+		return "", errors.New(errUnsafeLocalLink)
+	}
+	if !filepath.IsAbs(targetPath) {
+		return "", errors.New(errUnsafeLocalLink)
+	}
+	if abs, err := filepath.Abs(targetPath); err == nil {
+		targetPath = filepath.Clean(abs)
+	}
+	return targetPath, nil
+}
+
+// resolveFileURI 仅放行指向本机的 file:///... 与 file://localhost/...，禁止任意远端主机以防 SMB/NTLM 凭据泄漏。
+func resolveFileURI(rawURI string) (string, error) {
+	parsed, err := url.Parse(rawURI)
+	if err != nil || !strings.EqualFold(parsed.Scheme, "file") || parsed.Opaque != "" {
+		return "", errors.New(errUnsupportedLinkScheme)
+	}
+	if parsed.Host != "" && !strings.EqualFold(parsed.Host, "localhost") {
+		return "", errors.New(errUnsafeLocalLink)
+	}
+
+	rawPath := parsed.Path
+	if rawPath == "" || strings.ContainsRune(rawPath, 0) {
+		return "", errors.New(errUnsafeLocalLink)
+	}
+	// Windows 风格 file:///D:/foo/bar.md 的 Path 带有前导斜杠，需剥离后再转为本机路径。
+	if len(rawPath) >= 3 && rawPath[0] == '/' && isASCIILetter(rawPath[1]) && rawPath[2] == ':' {
+		rawPath = rawPath[1:]
+		if !isWindowsDriveAbsPath(rawPath) {
+			return "", errors.New(errUnsafeLocalLink)
+		}
+	}
+	if isUnsafeLocalPath(rawPath) {
+		return "", errors.New(errUnsafeLocalLink)
+	}
+
+	osPath := filepath.Clean(filepath.FromSlash(rawPath))
+	if isUnsafeLocalPath(osPath) || !filepath.IsAbs(osPath) {
+		return "", errors.New(errUnsafeLocalLink)
+	}
+	return osPath, nil
+}
+
+func isUnsafeLocalPath(p string) bool {
+	if p == "" || strings.ContainsRune(p, 0) {
+		return true
+	}
+	normalized := strings.ReplaceAll(p, `\`, `/`)
+	return strings.HasPrefix(normalized, "//") ||
+		strings.HasPrefix(normalized, "/?/") ||
+		strings.HasPrefix(normalized, "/./")
+}
+
+func hasWindowsReservedDeviceName(p string) bool {
+	normalized := strings.ReplaceAll(p, `\`, `/`)
+	for _, seg := range strings.Split(normalized, "/") {
+		trimmed := strings.TrimRight(strings.TrimSpace(seg), ". ")
+		if trimmed == "" {
+			continue
+		}
+		base, _, _ := strings.Cut(trimmed, ".")
+		base = strings.ToUpper(strings.TrimSpace(base))
+		if reservedWindowsDeviceNames[base] {
+			return true
+		}
+	}
+	return false
+}
+
+func isWindowsDriveAbsPath(p string) bool {
+	return len(p) >= 3 && isASCIILetter(p[0]) && p[1] == ':' && (p[2] == '\\' || p[2] == '/')
+}
+
+func isASCIILetter(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= 'A' && b <= 'Z')
+}
+
 // resolveRelativeImagePath 过滤协议、网络共享和绝对路径，将相对引用解析到文档所在目录。
 func resolveRelativeImagePath(docPath string, relSrc string) (string, string, error) {
 	if isNonRelativeReference(relSrc) {
@@ -678,15 +982,16 @@ func ResolveCLIPaths(args []string, workingDir string) []string {
 func appendUniquePaths(existing []string, incoming []string) []string {
 	seen := make(map[string]struct{}, len(existing)+len(incoming))
 	for _, p := range existing {
-		seen[strings.ToLower(p)] = struct{}{}
+		seen[strings.ToLower(filepath.Clean(p))] = struct{}{}
 	}
 	for _, p := range incoming {
-		key := strings.ToLower(p)
+		clean := filepath.Clean(p)
+		key := strings.ToLower(clean)
 		if _, exists := seen[key]; exists {
 			continue
 		}
 		seen[key] = struct{}{}
-		existing = append(existing, p)
+		existing = append(existing, clean)
 	}
 	return existing
 }

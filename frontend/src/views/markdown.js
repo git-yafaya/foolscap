@@ -1,11 +1,14 @@
-// 本模块负责显示 Markdown：转成网页、过滤危险内容、给代码块上色。
+// 本模块负责阅读模式渲染：Markdown 排版、代码只读高亮与纯文本居中阅读。
 import { highlightCode } from '@lezer/highlight'
 import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
 import { highlightStyle } from '../core/highlight.js'
-import { matchCodeLanguage } from '../core/languages.js'
+import { MARKDOWN, findLanguage, matchCodeLanguage } from '../core/languages.js'
 import { copyButton } from '../ui/copy-button.js'
 import { el } from '../ui/dom.js'
+
+// 与编辑区保持一致的 2 MB 语法高亮上限，避免大文件切进阅读模式卡顿。
+export const MAX_READER_HIGHLIGHT_LENGTH = 2_000_000
 
 const escapeHtml = (text) =>
   text.replace(/[&<>"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char])
@@ -22,7 +25,7 @@ const marked = new Marked({
 
 /** 转成未过滤的 HTML，只能交给 renderMarkdown 使用；开头的 YAML 信息不显示。 */
 export function toHtml(source) {
-  return marked.parse(source.replace(/^---\n[\s\S]*?\n---(\n|$)/, ''))
+  return marked.parse(source.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)/, ''))
 }
 
 /** 与 GitHub 相同的标题锚点规则，让文内目录能跳转。 */
@@ -37,9 +40,10 @@ const SANITIZE = {
 }
 
 async function highlightBlock(code) {
-  const description = matchCodeLanguage(code.dataset.language)
+  const description = findLanguage(code.dataset.language) ?? matchCodeLanguage(code.dataset.language)
   if (!description) return
-  const { parser } = (await description.load()).language
+  const parser = (await description.load())?.language?.parser
+  if (!parser || code.isConnected === false) return
   const text = code.textContent
   const output = document.createDocumentFragment()
   const append = (content, classes) => {
@@ -85,12 +89,77 @@ export function renderMarkdown(container, source, copy, { loadImage } = {}) {
   resolveMarkdownImages(container, loadImage)
   for (const code of container.querySelectorAll('pre > code[data-language]')) {
     addCopyButton(code, copy)
+    if (code.textContent.length <= MAX_READER_HIGHLIGHT_LENGTH) {
+      highlightBlock(code).catch((error) => console.error(`代码块上色失败：${code.dataset.language}`, error))
+    }
+  }
+}
+
+/** 以只读语法高亮视图渲染代码与配置文件；超过 2 MB 时跳过高亮保持瞬开。 */
+export function renderCodeDocument(container, source, language, copy) {
+  const text = String(source ?? '')
+  const code = el('code', { textContent: text })
+  code.dataset.language = language || ''
+  const pre = el('pre', {}, code)
+  const block = el('div', { className: 'code-block reader-code' }, pre)
+  if (text.trim()) block.append(copyButton(() => code.textContent, copy))
+  container.replaceChildren(block)
+  if (text.length <= MAX_READER_HIGHLIGHT_LENGTH) {
     highlightBlock(code).catch((error) => console.error(`代码块上色失败：${code.dataset.language}`, error))
   }
 }
 
+/** 以居中无干扰的纯文本视图渲染无语言文档，仅写 textContent 不拼 HTML。 */
+export function renderPlainText(container, source) {
+  const text = String(source ?? '')
+  if (!text) {
+    container.replaceChildren(el('p', { className: 'reader-empty', textContent: '空白文档' }))
+    return
+  }
+  container.replaceChildren(el('div', { className: 'reader-plain', textContent: text }))
+}
+
+/** 按文档语言分派阅读模式渲染：Markdown 排版、代码高亮或纯文本居中阅读。 */
+export function renderDocument(container, doc, copy, { loadImage } = {}) {
+  const source = doc.content.toString()
+  container.dataset.mode = doc.language === MARKDOWN ? 'markdown' : doc.language ? 'code' : 'plain'
+  if (doc.language === MARKDOWN) {
+    renderMarkdown(container, source, copy, { loadImage })
+    return
+  }
+  if (doc.language) {
+    renderCodeDocument(container, source, doc.language, copy)
+    return
+  }
+  renderPlainText(container, source)
+}
+
+const safeDecode = (value) => {
+  try {
+    return decodeURIComponent(value)
+  } catch {
+    return value
+  }
+}
+
+/** 按 GitHub 规则滚动到对应标题；支持重复标题的 -1/-2 后缀，空 # 回到顶部。 */
 export function scrollToHeading(container, hash) {
-  const target = decodeURIComponent(hash.slice(1)).toLowerCase()
-  const headings = [...container.querySelectorAll('h1, h2, h3, h4, h5, h6')]
-  headings.find((heading) => slugOf(heading.textContent) === target)?.scrollIntoView()
+  const raw = String(hash ?? '').replace(/^#/, '')
+  if (!raw) {
+    container.scrollTop = 0
+    return true
+  }
+  const target = safeDecode(raw).toLowerCase()
+  const counts = new Map()
+  for (const heading of container.querySelectorAll('h1, h2, h3, h4, h5, h6')) {
+    const base = slugOf(heading.textContent)
+    const seen = counts.get(base) ?? 0
+    counts.set(base, seen + 1)
+    const slug = seen ? `${base}-${seen}` : base
+    if (slug === target) {
+      heading.scrollIntoView()
+      return true
+    }
+  }
+  return false
 }

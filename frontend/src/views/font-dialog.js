@@ -1,0 +1,496 @@
+// 本模块提供“自定义字体”模态对话框，支持枚举搜索本机已安装字体、导入本地字体文件并实时预览。
+import {
+  DEFAULT_FONT_PREF,
+  buildFontStack,
+  fontDisplayLabel,
+  isSameFontPref,
+  quoteFontFamily,
+  sanitizeFontPreference,
+} from '../core/fonts.js'
+import { el } from '../ui/dom.js'
+import { closeMenu } from '../ui/menu.js'
+import { guard } from '../ui/toast.js'
+
+const SVG_NS = 'http://www.w3.org/2000/svg'
+const SAMPLE_TEXT = '稿纸 Foolscap 0123 Aa'
+
+/** 创建命名空间正确的 SVG 节点，避免使用 innerHTML 拼接标记。 */
+function svgEl(tag, attrs = {}, ...children) {
+  const node = document.createElementNS(SVG_NS, tag)
+  for (const [key, value] of Object.entries(attrs)) node.setAttribute(key, String(value))
+  node.append(...children)
+  return node
+}
+
+/** 创建上传/导入图标。 */
+function createImportIcon() {
+  return svgEl(
+    'svg',
+    { viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+    svgEl('path', { d: 'M8 10.5V3.5M5.25 6.25 8 3.5l2.75 2.75' }),
+    svgEl('path', { d: 'M3 10.5v1.75A1.25 1.25 0 0 0 4.25 13.5h7.5A1.25 1.25 0 0 0 13 12.25V10.5' }),
+  )
+}
+
+/** 创建搜索图标。 */
+function createSearchIcon() {
+  return svgEl(
+    'svg',
+    { viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+    svgEl('circle', { cx: '7', cy: '7', r: '4.25' }),
+    svgEl('path', { d: 'm10.2 10.2 3.05 3.05' }),
+  )
+}
+
+/** 创建勾选图标。 */
+function createCheckIcon() {
+  return svgEl(
+    'svg',
+    { viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+    svgEl('path', { d: 'm3.5 8.5 3 3 6-7' }),
+  )
+}
+
+/** 创建删除小叉图标。 */
+function createCloseIcon() {
+  return svgEl(
+    'svg',
+    { viewBox: '0 0 16 16', 'aria-hidden': 'true' },
+    svgEl('path', { d: 'm4.5 4.5 7 7M11.5 4.5l-7 7' }),
+  )
+}
+
+/** 将候选字体实时应用到根样式变量，便于直接观察下方编辑区与阅读区效果。 */
+function previewFont(fontPref) {
+  document.documentElement?.style?.setProperty?.('--font-text', buildFontStack(fontPref))
+}
+
+/** 构造单个预览行使用的安全 font-family 字符串。 */
+function sampleFontFamily(family) {
+  const quoted = quoteFontFamily(family)
+  return quoted ? `${quoted}, var(--font-ui)` : 'var(--font-ui)'
+}
+
+/** 在不支持 dialog closedby 属性的环境中启用点击背景关闭回退。 */
+function bindBackdropFallback(dialog) {
+  if (typeof HTMLDialogElement !== 'undefined' && 'closedBy' in HTMLDialogElement.prototype) return
+  const outside = (event) => {
+    const rect = dialog.getBoundingClientRect()
+    return event.clientX < rect.left || event.clientX > rect.right || event.clientY < rect.top || event.clientY > rect.bottom
+  }
+  let pressedOutside = false
+  dialog.addEventListener('pointerdown', (event) => {
+    pressedOutside = outside(event)
+  })
+  dialog.addEventListener('pointerup', (event) => {
+    if (pressedOutside && outside(event)) dialog.close('cancel')
+  })
+}
+
+/** 读取当前已导入的本地字体清单，兼容同步或异步数据源。 */
+async function readImportedFonts(fonts) {
+  if (typeof fonts?.getImportedFonts === 'function') {
+    const list = await fonts.getImportedFonts()
+    return Array.isArray(list) ? list : []
+  }
+  if (typeof fonts?.getState === 'function') {
+    const state = await fonts.getState()
+    return Array.isArray(state?.imported) ? state.imported : []
+  }
+  return []
+}
+
+/** 规范化导入字体元数据条目。 */
+function normalizeImportedItem(item) {
+  if (!item || typeof item !== 'object') return null
+  const id = String(item.id ?? '').trim()
+  const family = String(item.family ?? '').trim()
+  if (!id || !family) return null
+  const label = String(item.label ?? '').trim() || family
+  return { id, label, family }
+}
+
+/** 打开“自定义字体”模态对话框；浏览时实时预览，取消或按 Esc 时恢复原字体。 */
+export function openFontDialog({ preferences, fonts } = {}) {
+  closeMenu()
+  if (document.querySelector('dialog.font-dialog')) return Promise.resolve('cancel')
+
+  let saved = sanitizeFontPreference(preferences?.get?.('font'))
+  let draft = { ...saved }
+  let importedList = []
+  let systemFonts = []
+  let systemStatus = 'loading'
+  let disposed = false
+  let importing = false
+
+  const dialog = el('dialog', {
+    className: 'font-dialog',
+    aria: { labelledby: 'font-dialog-title' },
+  })
+  dialog.setAttribute('closedby', 'any')
+
+  // 顶栏
+  const header = el(
+    'header',
+    { className: 'font-header' },
+    el('h2', { id: 'font-dialog-title', textContent: '自定义字体' }),
+    el('p', { className: 'font-subtitle', textContent: '选择本机已安装字体，或导入本地字体文件实时预览。' }),
+  )
+
+  // 已导入本地字体区
+  const importButton = el(
+    'button',
+    {
+      type: 'button',
+      className: 'button font-import-btn',
+    },
+    createImportIcon(),
+    el('span', { textContent: '导入字体文件…' }),
+  )
+  const importedContainer = el('div', { className: 'font-imported-list' })
+  const importedSection = el(
+    'section',
+    { className: 'font-section', aria: { labelledby: 'font-imported-heading' } },
+    el(
+      'div',
+      { className: 'font-section-head' },
+      el('h3', { id: 'font-imported-heading', textContent: '本地导入字体' }),
+      importButton,
+    ),
+    importedContainer,
+  )
+
+  // 本机已安装字体搜索与列表区
+  const countBadge = el('span', { className: 'font-count', aria: { live: 'polite' } })
+  const searchInput = el('input', {
+    type: 'search',
+    className: 'font-search-input',
+    placeholder: '搜索本机已安装字体…',
+    spellcheck: false,
+    autocomplete: 'off',
+    autofocus: true,
+    aria: { label: '搜索本机已安装字体' },
+  })
+  const searchBox = el(
+    'div',
+    { className: 'font-search-box' },
+    el('span', { className: 'font-search-icon', aria: { hidden: 'true' } }, createSearchIcon()),
+    searchInput,
+  )
+  const listbox = el('div', {
+    className: 'font-listbox',
+    role: 'listbox',
+    aria: { label: '本机已安装字体' },
+  })
+  const systemSection = el(
+    'section',
+    { className: 'font-section font-system-section', aria: { labelledby: 'font-system-heading' } },
+    el(
+      'div',
+      { className: 'font-section-head' },
+      el('h3', { id: 'font-system-heading', textContent: '本机已安装字体' }),
+      countBadge,
+    ),
+    searchBox,
+    listbox,
+  )
+
+  const body = el('div', { className: 'font-body' }, importedSection, systemSection)
+
+  // 底栏：当前选择读数 + 恢复默认 + 取消/应用
+  const currentName = el('strong', { className: 'font-current-name' })
+  const resetButton = el('button', {
+    type: 'button',
+    className: 'font-reset-btn',
+    textContent: '恢复默认',
+    onclick: () => selectDraft(DEFAULT_FONT_PREF),
+  })
+  const currentReadout = el(
+    'div',
+    { className: 'font-current' },
+    el('span', { className: 'font-current-label', textContent: '当前选择：' }),
+    currentName,
+    resetButton,
+  )
+  const cancelButton = el('button', {
+    type: 'button',
+    className: 'button',
+    textContent: '取消',
+    onclick: () => dialog.close('cancel'),
+  })
+  const applyButton = el('button', {
+    type: 'button',
+    className: 'button primary',
+    textContent: '应用',
+    onclick: () => dialog.close('apply'),
+  })
+  const footer = el(
+    'footer',
+    { className: 'font-footer' },
+    currentReadout,
+    el('div', { className: 'font-actions' }, cancelButton, applyButton),
+  )
+
+  dialog.append(header, body, footer)
+  bindBackdropFallback(dialog)
+
+  const optionButtons = new Map()
+
+  function syncReadout() {
+    currentName.textContent = fontDisplayLabel(draft)
+    resetButton.hidden = draft.source === 'builtin'
+  }
+
+  function syncSelectionMarks() {
+    for (const [family, entry] of optionButtons) {
+      const selected = draft.source === 'system' && draft.family === family
+      entry.button.setAttribute('aria-selected', String(selected))
+      entry.check.replaceChildren(...(selected ? [createCheckIcon()] : []))
+    }
+    for (const chip of importedContainer.querySelectorAll('button.font-imported-select')) {
+      const selected = draft.source === 'imported' && chip.getAttribute('data-font-id') === draft.id
+      chip.setAttribute('aria-pressed', String(selected))
+    }
+  }
+
+  function selectDraft(nextPref) {
+    draft = sanitizeFontPreference(nextPref)
+    syncReadout()
+    syncSelectionMarks()
+    previewFont(draft)
+  }
+
+  function renderImported() {
+    if (!importedList.length) {
+      importedContainer.replaceChildren(
+        el('p', {
+          className: 'font-imported-empty',
+          textContent: '支持 .ttf、.otf、.woff2，导入后保存在本地数据目录，离线可用。',
+        }),
+      )
+      return
+    }
+
+    const chips = importedList.map((item) => {
+      const selected = draft.source === 'imported' && draft.id === item.id
+      const selectBtn = el(
+        'button',
+        {
+          type: 'button',
+          className: 'font-imported-select',
+          aria: { pressed: String(selected) },
+          onclick: guard(async () => {
+            if (typeof fonts?.ensureImportedFontLoaded === 'function') {
+              await fonts.ensureImportedFontLoaded(item.id)
+            }
+            if (disposed) return
+            selectDraft({ source: 'imported', id: item.id, family: item.family, label: item.label })
+          }),
+        },
+        el('span', { className: 'font-imported-label', textContent: item.label }),
+      )
+      selectBtn.setAttribute('data-font-id', item.id)
+      selectBtn.style.fontFamily = sampleFontFamily(item.family)
+
+      const removeBtn = el(
+        'button',
+        {
+          type: 'button',
+          className: 'font-imported-remove',
+          title: `移除 ${item.label}`,
+          aria: { label: `移除字体 ${item.label}` },
+          onclick: guard(async (event) => {
+            event.stopPropagation?.()
+            await fonts?.removeImportedFont?.(item.id)
+            if (disposed) return
+            importedList = importedList.filter((entry) => entry.id !== item.id)
+            if (saved.source === 'imported' && saved.id === item.id) {
+              saved = { ...DEFAULT_FONT_PREF }
+              preferences?.set?.('font', { ...DEFAULT_FONT_PREF })
+            }
+            if (draft.source === 'imported' && draft.id === item.id) {
+              draft = { ...DEFAULT_FONT_PREF }
+              previewFont(draft)
+            }
+            renderImported()
+            syncReadout()
+            syncSelectionMarks()
+          }),
+        },
+        createCloseIcon(),
+      )
+
+      return el('div', { className: 'font-imported-chip' }, selectBtn, removeBtn)
+    })
+    importedContainer.replaceChildren(...chips)
+  }
+
+  function renderSystemList() {
+    optionButtons.clear()
+    if (systemStatus === 'loading') {
+      countBadge.textContent = ''
+      listbox.replaceChildren(el('p', { className: 'font-empty', textContent: '正在读取本机字体…' }))
+      return
+    }
+    if (systemStatus === 'error') {
+      countBadge.textContent = ''
+      listbox.replaceChildren(
+        el('p', { className: 'font-empty', textContent: '无法读取本机字体列表，可先导入本地字体文件。' }),
+      )
+      return
+    }
+    if (!systemFonts.length) {
+      countBadge.textContent = '0 种'
+      listbox.replaceChildren(
+        el('p', {
+          className: 'font-empty',
+          textContent: '当前环境未检测到可用系统字体，可点击上方按钮导入本地字体文件。',
+        }),
+      )
+      return
+    }
+
+    const query = searchInput.value.trim().toLowerCase()
+    const filtered = query
+      ? systemFonts.filter((family) => family.toLowerCase().includes(query))
+      : systemFonts
+
+    countBadge.textContent = query ? `匹配 ${filtered.length} / ${systemFonts.length} 种` : `共 ${systemFonts.length} 种`
+
+    if (!filtered.length) {
+      listbox.replaceChildren(el('p', { className: 'font-empty', textContent: '未找到匹配的字体。' }))
+      return
+    }
+
+    const nodes = filtered.map((family) => {
+      const selected = draft.source === 'system' && draft.family === family
+      const sample = el('span', { className: 'font-option-sample', textContent: SAMPLE_TEXT, aria: { hidden: 'true' } })
+      sample.style.fontFamily = sampleFontFamily(family)
+      const check = el('span', { className: 'font-option-check', aria: { hidden: 'true' } })
+      if (selected) check.append(createCheckIcon())
+
+      const button = el(
+        'button',
+        {
+          type: 'button',
+          className: 'font-option',
+          role: 'option',
+          aria: { selected: String(selected) },
+          onclick: () => selectDraft({ source: 'system', id: family, family, label: family }),
+        },
+        el('span', { className: 'font-option-name', textContent: family }),
+        sample,
+        check,
+      )
+      button.setAttribute('data-family', family)
+      optionButtons.set(family, { button, check })
+      return button
+    })
+    listbox.replaceChildren(...nodes)
+  }
+
+  // 搜索即时过滤，方向键可直达列表首项
+  searchInput.oninput = () => renderSystemList()
+  searchInput.onkeydown = (event) => {
+    if (event.key !== 'ArrowDown') return
+    const first = listbox.querySelector('button.font-option')
+    if (!first) return
+    event.preventDefault()
+    first.focus()
+    first.scrollIntoView?.({ block: 'nearest' })
+  }
+
+  // 列表框内支持上下与首尾键盘导航，确保 content-visibility: auto 离屏项也可达
+  listbox.onkeydown = (event) => {
+    const items = [...listbox.querySelectorAll('button.font-option')]
+    if (!items.length) return
+    const index = items.indexOf(document.activeElement)
+    let next = -1
+    if (event.key === 'ArrowDown') next = (index + 1) % items.length
+    else if (event.key === 'ArrowUp') next = index <= 0 ? items.length - 1 : index - 1
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = items.length - 1
+    else return
+    event.preventDefault()
+    items[next].focus()
+    items[next].scrollIntoView?.({ block: 'nearest' })
+  }
+
+  importButton.onclick = guard(async () => {
+    if (importing || typeof fonts?.importLocalFont !== 'function') return
+    importing = true
+    importButton.disabled = true
+    const labelSpan = importButton.querySelector('span')
+    if (labelSpan) labelSpan.textContent = '正在导入…'
+    try {
+      const added = normalizeImportedItem(await fonts.importLocalFont())
+      if (disposed || !added) return
+      const existingIndex = importedList.findIndex((entry) => entry.id === added.id)
+      if (existingIndex >= 0) importedList[existingIndex] = added
+      else importedList = [...importedList, added]
+      renderImported()
+      selectDraft({ source: 'imported', id: added.id, family: added.family, label: added.label })
+    } finally {
+      importing = false
+      if (!disposed) {
+        importButton.disabled = false
+        if (labelSpan) labelSpan.textContent = '导入字体文件…'
+      }
+    }
+  })
+
+  if (typeof fonts?.importLocalFont !== 'function') {
+    importButton.hidden = true
+  }
+
+  syncReadout()
+  renderImported()
+  renderSystemList()
+
+  // 异步拉取已导入清单与本机系统字体
+  void Promise.resolve(readImportedFonts(fonts))
+    .then((items) => {
+      if (disposed) return
+      importedList = items.map(normalizeImportedItem).filter(Boolean)
+      renderImported()
+    })
+    .catch(() => {})
+
+  void Promise.resolve(fonts?.listSystemFonts?.())
+    .then((list) => {
+      if (disposed) return
+      systemFonts = Array.isArray(list) ? list.filter((name) => typeof name === 'string' && name.trim()) : []
+      systemStatus = 'ready'
+      renderSystemList()
+    })
+    .catch(() => {
+      if (disposed) return
+      systemStatus = 'error'
+      renderSystemList()
+    })
+
+  return new Promise((resolve) => {
+    let settled = false
+    dialog.addEventListener('close', () => {
+      if (settled) return
+      settled = true
+      disposed = true
+      const outcome = dialog.returnValue || 'cancel'
+      dialog.returnValue = ''
+      dialog.remove()
+      if (outcome === 'apply') {
+        const finalPref = sanitizeFontPreference(draft)
+        if (!isSameFontPref(finalPref, saved)) {
+          preferences?.set?.('font', finalPref)
+        }
+        previewFont(finalPref)
+        resolve('apply')
+        return
+      }
+      previewFont(saved)
+      resolve('cancel')
+    })
+    document.body.append(dialog)
+    dialog.showModal()
+  })
+}

@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.3.0'
+export const CURRENT_VERSION = '0.4.0'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,70 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.4.0',
+    previousVersion: '0.3.0',
+    date: '2026-12-29',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.4.0`,
+    summary: [
+      '稿纸 0.4.0 带来类 iA Writer 的 Markdown 静态微渲染与六级标题配色、按需下载免费商用开源字体与自定义字体、全局常驻阅读模式、本地文件链接跳转，以及精简的左上角主菜单与「关于」弹窗。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、偏好与字体缓存自动保留',
+            body: '覆盖安装或通过应用内更新升级时，未保存草稿、主题配色、编辑器设置及 `%AppData%\\Foolscap\\fonts\\` 中已下载或导入的字体均会原样保留。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'feature',
+        label: '新功能',
+        layout: 'cards',
+        items: [
+          {
+            title: 'Markdown 静态微渲染与六级标题',
+            body: '采用类 iA Writer 风格，始终保留并柔化 `#`/`**`/`*`/`~~` 等语法符号；`H1`–`H6` 拥有独立色相、阶梯字号与 `#` 标记胶囊，增强中文粗体与斜体辨识度，同时细分函数、属性、控制流、正则、装饰器与内嵌 HTML 高亮。',
+          },
+          {
+            title: '按需下载开源字体与自定义字体',
+            body: '「显示 → 字体」内置 4 款免费商用 `SIL OFL 1.1` 字体，采用国内免代理多镜像自动切源，确认后下载离线缓存且不增加安装包体积；「自定义字体…」支持本机字体实时搜索预览与导入本地 `.ttf`/`.otf`/`.woff2`。',
+          },
+          {
+            title: '全局常驻阅读模式与本地链接',
+            body: '按 `Ctrl+E` 或点击标题栏常驻切换，支持 Markdown 排版阅读、代码只读高亮与纯文本居中阅读；桌面阅读模式支持直接点击本地相对路径或 `file://` 文档链接并跳转 `#章节锚点`。',
+          },
+          {
+            title: '左上角主菜单、「显示」与「关于」',
+            body: '主菜单移至左上角“打开”按钮右侧，将字体、字号、外观、主题收拢为向右展开的「显示」浮层；新增「关于稿纸」弹窗集中管理版本与更新，跨版本升级后首次启动自动展示更新内容。',
+          },
+        ],
+      },
+      {
+        kind: 'fix',
+        label: '修复与优化',
+        layout: 'cards',
+        items: [
+          {
+            title: '阅读模式与链接交互修复',
+            body: '修复 Windows `CRLF` 文档开头 YAML Frontmatter 未隐藏、阅读模式右键点击链接误触跳转，以及重复同名标题 `#slug-1` 锚点无法准确定位的问题。',
+          },
+          {
+            title: '路径去重与升级检测完善',
+            body: '修复 Windows 混合正反斜杠路径打开同一文件产生重复标签的问题；安装程序写入 `PreviousVersion` 配合启动检测，确保从任意旧版升级后自动弹出更新内容。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.3.0',
     previousVersion: '0.2.0',

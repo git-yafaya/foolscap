@@ -84,6 +84,18 @@ func (a *App) GetAppVersion() string {
 	return cleanVersionTag(a.effectiveVersion())
 }
 
+// GetPreviousVersion 返回安装程序在升级前记录的上一版本号（不含前缀 v），首次安装或未记录时返回空字符串。
+func (a *App) GetPreviousVersion() string {
+	a.mu.Lock()
+	fn := a.readPreviousVersion
+	a.mu.Unlock()
+
+	if fn != nil {
+		return cleanVersionTag(fn())
+	}
+	return cleanVersionTag(readInstalledPreviousVersion())
+}
+
 // CheckForUpdate 查询 GitHub Releases 最新版本，比对 SemVer 并返回可用安装包的元数据。
 func (a *App) CheckForUpdate() (*UpdateInfo, error) {
 	currentVer := cleanVersionTag(a.effectiveVersion())
@@ -256,6 +268,18 @@ func (a *App) doHTTPWithProxyFallback(
 	timeout time.Duration,
 	checkRedirect func(*http.Request, []*http.Request) error,
 ) (*http.Response, func(), error) {
+	return a.doHTTPWithProxyFallbackOptions(ctx, method, rawURL, headers, timeout, maxResponseHdrTimeout, checkRedirect)
+}
+
+func (a *App) doHTTPWithProxyFallbackOptions(
+	ctx context.Context,
+	method string,
+	rawURL string,
+	headers map[string]string,
+	timeout time.Duration,
+	headerTimeout time.Duration,
+	checkRedirect func(*http.Request, []*http.Request) error,
+) (*http.Response, func(), error) {
 	proxyFunc := a.updateProxyFunc
 	if proxyFunc == nil {
 		proxyFunc = http.ProxyFromEnvironment
@@ -268,7 +292,7 @@ func (a *App) doHTTPWithProxyFallback(
 
 	proxyURL, _ := proxyFunc(probeReq)
 	if proxyURL != nil {
-		proxyTransport := newUpdateTransport(proxyFunc, timeout)
+		proxyTransport := newUpdateTransport(proxyFunc, timeout, headerTimeout)
 		proxyClient := &http.Client{
 			Transport:     proxyTransport,
 			Timeout:       timeout,
@@ -281,7 +305,9 @@ func (a *App) doHTTPWithProxyFallback(
 		proxyTransport.CloseIdleConnections()
 		if ctx.Err() != nil ||
 			errors.Is(reqErr, errUntrustedUpdateURL) ||
-			errors.Is(reqErr, errTooManyUpdateRedirs) {
+			errors.Is(reqErr, errTooManyUpdateRedirs) ||
+			errors.Is(reqErr, errUntrustedFontURL) ||
+			errors.Is(reqErr, errTooManyFontRedirs) {
 			return nil, func() {}, reqErr
 		}
 		// 代理阶段发生任意传输错误（如本机代理未启动、localhost 解析差异或 CONNECT 502/EOF）时自动回退直连重试一次。
@@ -291,7 +317,7 @@ func (a *App) doHTTPWithProxyFallback(
 	if err != nil {
 		return nil, func() {}, err
 	}
-	directTransport := newUpdateTransport(nil, timeout)
+	directTransport := newUpdateTransport(nil, timeout, headerTimeout)
 	directClient := &http.Client{
 		Transport:     directTransport,
 		Timeout:       timeout,
@@ -316,8 +342,11 @@ func buildUpdateRequest(ctx context.Context, method, rawURL string, headers map[
 	return req, nil
 }
 
-func newUpdateTransport(proxyFunc func(*http.Request) (*url.URL, error), timeout time.Duration) *http.Transport {
-	headerTimeout := min(timeout, maxResponseHdrTimeout)
+func newUpdateTransport(proxyFunc func(*http.Request) (*url.URL, error), timeout time.Duration, maxHdrTimeout time.Duration) *http.Transport {
+	if maxHdrTimeout <= 0 {
+		maxHdrTimeout = maxResponseHdrTimeout
+	}
+	headerTimeout := min(timeout, maxHdrTimeout)
 	return &http.Transport{
 		Proxy: proxyFunc,
 		DialContext: (&net.Dialer{

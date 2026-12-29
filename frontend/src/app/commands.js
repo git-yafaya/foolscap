@@ -25,7 +25,7 @@ export function createCommands({ workspace, files, preferences, openSearch, alwa
     reading: {
       label: '阅读模式',
       keys: ['e'],
-      checked: () => workspace.active.reading,
+      checked: () => Boolean(workspace.active?.reading),
       disabled: () => !canRead(workspace.active),
       run: () => workspace.update(workspace.active, { reading: !workspace.active.reading }),
     },

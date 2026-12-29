@@ -28,6 +28,70 @@ main { position: relative; flex: 1; min-height: 0; }
 /* 代码块首行的复制按钮：高度跟着行高，不撑开行；关闭自动换行时始终停在可见区右侧。 */
 .cm-editor .copy-button { position: sticky; right: 14px; float: right; height: 1lh; margin-right: -10px; }
 
+/* Markdown 编辑区静态微渲染：保留全部语法符号，退隐标点同时拉大标题与正文的字号、字重与斜体区分。 */
+/* CodeMirror 可能将语法高亮的内部 span 嵌套在装饰 span 内，因此叶子标记同时覆盖自身及内层 span，并用 calc(var(--font-size) * ...) 避免相对 em 叠乘缩水。 */
+.cm-editor .cm-md-inline-code { padding: 1px 3px; border-radius: 4px; background: var(--md-code-bg); box-shadow: inset 0 0 0 1px var(--md-code-border); }
+.cm-editor .cm-md-image { padding: 1px 2px; border-radius: 4px; background: var(--md-image-bg); }
+.cm-editor :is(.cm-md-image-alt, .cm-md-image-alt > span) { color: var(--md-image); font-weight: 500; }
+.cm-editor :is(.cm-md-image-mark, .cm-md-image-mark span) { color: var(--md-image); font-size: calc(var(--font-size) * 0.88); font-weight: 600; text-decoration: none; }
+.cm-editor .cm-md-h1-line { padding-top: 4px; padding-bottom: 7px; line-height: 1.4; background-image: linear-gradient(var(--md-h1-rule), var(--md-h1-rule)); background-repeat: no-repeat; background-position: 20px bottom; background-size: calc(100% - 44px) 1px; -webkit-text-stroke: 0.32px currentColor; }
+.cm-editor .cm-md-h2-line { padding-top: 3px; padding-bottom: 5px; line-height: 1.42; background-image: linear-gradient(var(--md-h2-rule), var(--md-h2-rule)); background-repeat: no-repeat; background-position: 20px bottom; background-size: calc(100% - 44px) 1px; -webkit-text-stroke: 0.24px currentColor; }
+.cm-editor .cm-md-h3-line { padding-top: 2px; padding-bottom: 3px; line-height: 1.48; -webkit-text-stroke: 0.16px currentColor; }
+.cm-editor .cm-md-h4-line { padding-top: 2px; }
+.cm-editor .cm-md-h5-line { padding-top: 1px; }
+.cm-editor .cm-md-h6-line { letter-spacing: 0.01em; }
+.cm-editor .cm-md-heading-mark { padding: 0 3px; border-radius: 4px; vertical-align: 0.08em; }
+.cm-editor :is(.cm-md-heading-mark, .cm-md-heading-mark span) { font-weight: 500; -webkit-text-stroke: 0; }
+.cm-editor .cm-md-heading-mark-1 { background: var(--md-heading-mark-bg-1); }
+.cm-editor .cm-md-heading-mark-2 { background: var(--md-heading-mark-bg-2); }
+.cm-editor .cm-md-heading-mark-3 { background: var(--md-heading-mark-bg-3); }
+.cm-editor .cm-md-heading-mark-4 { background: var(--md-heading-mark-bg-4); }
+.cm-editor .cm-md-heading-mark-5 { background: var(--md-heading-mark-bg-5); }
+.cm-editor .cm-md-heading-mark-6 { background: var(--md-heading-mark-bg-6); }
+.cm-editor :is(.cm-md-heading-mark-1, .cm-md-heading-mark-1 span) { color: var(--md-heading-mark-1); font-size: calc(var(--font-size) * 1.12); }
+.cm-editor :is(.cm-md-heading-mark-2, .cm-md-heading-mark-2 span) { color: var(--md-heading-mark-2); font-size: calc(var(--font-size) * 0.98); }
+.cm-editor :is(.cm-md-heading-mark-3, .cm-md-heading-mark-3 span) { color: var(--md-heading-mark-3); font-size: calc(var(--font-size) * 0.88); }
+.cm-editor :is(.cm-md-heading-mark-4, .cm-md-heading-mark-4 span) { color: var(--md-heading-mark-4); font-size: calc(var(--font-size) * 0.84); }
+.cm-editor :is(.cm-md-heading-mark-5, .cm-md-heading-mark-5 span) { color: var(--md-heading-mark-5); font-size: calc(var(--font-size) * 0.80); }
+.cm-editor :is(.cm-md-heading-mark-6, .cm-md-heading-mark-6 span) { color: var(--md-heading-mark-6); font-size: calc(var(--font-size) * 0.78); }
+.cm-editor :is(.cm-md-strong, .cm-md-strong span) { font-weight: 800; -webkit-text-stroke: 0.28px currentColor; }
+.cm-editor :is(.cm-md-emphasis, .cm-md-emphasis span) { font-style: oblique 14deg; font-synthesis: weight style; }
+.cm-editor :is(.cm-md-strike, .cm-md-strike span) { text-decoration: line-through; text-decoration-thickness: 1.5px; }
+.cm-editor :is(.cm-md-mark, .cm-md-mark span) { color: var(--md-mark); font-size: calc(var(--font-size) * 0.84); font-weight: 400; font-style: normal; -webkit-text-stroke: 0; text-decoration: none; }
+.cm-editor :is(.cm-md-code-mark, .cm-md-code-mark span) { color: var(--md-mark); font-size: calc(var(--font-size) * 0.84); font-weight: 400; -webkit-text-stroke: 0; }
+.cm-editor .cm-md-code-info { padding: 0 4px; border-radius: 3px; background: var(--md-code-info-bg); }
+.cm-editor :is(.cm-md-code-info, .cm-md-code-info span) { color: var(--md-code-info); font-weight: 600; }
+.cm-editor .cm-md-quote-line { background-color: var(--md-quote-bg); box-shadow: inset 3px 0 0 var(--md-quote-bar); }
+.cm-editor .cm-md-quote-line.cm-activeLine { background-color: var(--md-quote-bg-active); }
+.cm-editor :is(.cm-md-quote-mark, .cm-md-quote-mark span) { color: var(--md-quote-mark); font-weight: 600; }
+.cm-editor :is(.cm-md-list-mark, .cm-md-list-mark span) { color: var(--md-list-mark); font-weight: 600; }
+.cm-editor .cm-md-task-todo { padding: 0 2px; border-radius: 3px; background: var(--md-task-todo-bg); }
+.cm-editor :is(.cm-md-task-todo, .cm-md-task-todo span) { color: var(--md-task-todo); font-weight: 600; }
+.cm-editor .cm-md-task-done { padding: 0 2px; border-radius: 3px; background: var(--md-task-done-bg); }
+.cm-editor :is(.cm-md-task-done, .cm-md-task-done span) { color: var(--md-task-done); font-weight: 700; }
+.cm-editor .cm-md-task-done-text { color: var(--md-task-done-text); }
+.cm-editor :is(.cm-md-link-mark, .cm-md-link-mark span) { color: var(--md-mark); font-size: calc(var(--font-size) * 0.84); font-weight: 400; -webkit-text-stroke: 0; text-decoration: none; }
+.cm-editor .cm-md-link-label { padding: 0 2px; border-radius: 3px; background: var(--md-label-bg); }
+.cm-editor :is(.cm-md-link-label, .cm-md-link-label span) { color: var(--md-label); font-weight: 500; }
+.cm-editor .cm-md-link-title { font-style: italic; }
+.cm-editor .cm-md-html-tag { padding: 0 2px; border-radius: 3px; background: var(--md-html-bg); }
+.cm-editor .cm-md-sup, .cm-md-sub { font-size: calc(var(--font-size) * 0.9); }
+.cm-editor .cm-md-table-header { background-color: var(--md-table-header-bg); }
+.cm-editor .cm-md-table-header.cm-activeLine { background-color: var(--md-table-header-bg-active); }
+.cm-editor :is(.cm-md-table-delimiter, .cm-md-table-delimiter span) { color: var(--md-table-delimiter); font-weight: 400; }
+.cm-editor .cm-md-hr-line { background-image: linear-gradient(var(--md-hr-rule), var(--md-hr-rule)); background-repeat: no-repeat; background-position: 20px center; background-size: calc(100% - 44px) 1px; }
+.cm-editor :is(.cm-md-hr, .cm-md-hr span) { color: var(--md-hr); font-weight: 600; }
+/* 围栏代码块内若嵌入 Markdown，保持等宽字号与无描边，不被外层标题和粗体微渲染影响。 */
+.cm-editor .code-line span { font-size: var(--font-size); -webkit-text-stroke: 0; }
+
+@media (forced-colors: active) {
+  .cm-editor .cm-md-h1-line { border-bottom: 1px solid Highlight; }
+  .cm-editor .cm-md-h2-line { border-bottom: 1px solid GrayText; }
+  .cm-editor .cm-md-inline-code { outline: 1px solid CanvasText; }
+  .cm-editor .cm-md-quote-line { border-left: 3px solid Highlight; padding-left: 17px; }
+  .cm-editor .cm-md-hr-line { border-bottom: 1px solid GrayText; }
+}
+
 /* 查找替换 */
 .search { display: grid; gap: 6px; max-width: 620px; margin-left: auto; padding: 8px 12px; font: 13px/1.4 var(--font-ui); }
 .search-row { display: flex; align-items: center; gap: 4px; }

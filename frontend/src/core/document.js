@@ -34,8 +34,8 @@ export function openDocument({ name, path, bytes, modTime = null }) {
   return { doc: createDocument({ name, path, bytes, modTime, content: toText(text), encoding, eol, lossy }), mixedEol: mixed }
 }
 
-/** 只有 Markdown 能进入阅读模式。 */
-export const canRead = (doc) => doc.language === MARKDOWN
+/** 所有文档均可进入阅读模式（Markdown 排版、代码高亮或纯文本居中阅读）。 */
+export const canRead = (doc) => Boolean(doc)
 
 export function isDirty({ content, encoding, eol, saved }) {
   return !saved || encoding !== saved.encoding || eol !== saved.eol || !content.eq(saved.content)
@@ -47,7 +47,6 @@ export const isPristine = (doc) => !doc.path && !doc.bytes && !doc.content.lengt
 export function applyChange(doc, change) {
   const before = { ...doc }
   Object.assign(doc, change)
-  if (!canRead(doc)) doc.reading = false
   return Object.fromEntries(Object.entries(doc).filter(([key, value]) => value !== before[key]))
 }
 

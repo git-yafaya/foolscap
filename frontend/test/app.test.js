@@ -4,10 +4,12 @@ import { Text } from '@codemirror/state'
 import { createCommands } from '../src/app/commands.js'
 import { createDrafts } from '../src/app/drafts.js'
 import { createFiles } from '../src/app/files.js'
+import { createFonts } from '../src/app/fonts.js'
 import { loadPreferences } from '../src/app/preferences.js'
-import { createUpdater } from '../src/app/updater.js'
+import { createUpdater, resolveUpgradeFromVersion } from '../src/app/updater.js'
 import { isDirty } from '../src/core/document.js'
 import { encode } from '../src/core/encoding.js'
+import { DEFAULT_FONT_PREF } from '../src/core/fonts.js'
 import { DEFAULT_CUSTOM_COLORS } from '../src/core/themes.js'
 import { createWorkspace } from '../src/core/workspace.js'
 
@@ -109,6 +111,7 @@ test('偏好会存下，字号不超出范围', async () => {
     theme: 'system',
     palette: 'foolscap',
     customColors: { ...DEFAULT_CUSTOM_COLORS },
+    font: { ...DEFAULT_FONT_PREF },
     fontSize: 15,
     wrap: false,
     lineNumbers: true,
@@ -123,6 +126,8 @@ test('偏好兼容旧存储与损坏字段，并校验 palette 与 customColors 
   const legacy = setup()
   legacy.storage.preferences = JSON.stringify({ theme: 'dark', fontSize: 18, wrap: false, lineNumbers: false })
   const legacyPrefs = await loadPreferences({ platform: legacy.platform, onError: assert.fail })
+  assert.equal(legacyPrefs.hasSaved, true)
+  assert.equal(legacyPrefs.hadLastSeenVersion, false)
   assert.equal(legacyPrefs.get('theme'), 'dark')
   assert.equal(legacyPrefs.get('palette'), 'foolscap')
   assert.deepEqual(legacyPrefs.get('customColors'), DEFAULT_CUSTOM_COLORS)
@@ -176,6 +181,8 @@ test('偏好兼容旧存储与损坏字段，并校验 palette 与 customColors 
     return baseStore(key, value)
   }
   const prefs = await loadPreferences({ platform: fresh.platform, onError: assert.fail })
+  assert.equal(prefs.hasSaved, false)
+  assert.equal(prefs.hadLastSeenVersion, false)
   const seen = []
   prefs.subscribe((values) => seen.push(values))
   assert.equal(seen.length, 1)
@@ -209,6 +216,17 @@ test('偏好兼容旧存储与损坏字段，并校验 palette 与 customColors 
   assert.equal(prefs.get('lastSeenVersion'), '0.2.0')
   prefs.set('lastSeenVersion', 999)
   assert.equal(prefs.get('lastSeenVersion'), '0.2.0')
+
+  // font 偏好校验、克隆隔离与默认回退
+  prefs.set('font', { source: 'system', family: 'Microsoft YaHei', label: '微软雅黑' })
+  assert.deepEqual(prefs.get('font'), { source: 'system', id: 'Microsoft YaHei', family: 'Microsoft YaHei', label: '微软雅黑' })
+  const leakedFont = prefs.get('font')
+  leakedFont.family = 'Tampered'
+  assert.equal(prefs.get('font').family, 'Microsoft YaHei')
+  prefs.set('font', 'invalid')
+  assert.equal(prefs.get('font').family, 'Microsoft YaHei')
+  prefs.set('font', { source: 'managed', id: 'unknown-font' })
+  assert.deepEqual(prefs.get('font'), DEFAULT_FONT_PREF)
 })
 
 test('快捷键不重复，查找前会退出阅读模式', async () => {
@@ -329,6 +347,11 @@ test('命令行与第二实例按路径打开文件：替掉空白页并忽略 W
   await context.files.openPaths(['c:\\ first.txt'])
   assert.equal(context.workspace.docs.length, 2)
   assert.equal(context.workspace.active.path, 'C:\\ first.txt')
+
+  // Windows 正反斜杠混用时同样识别为同一路径，不重复开标签
+  await context.files.openPaths(['d:/中文 空格.md'])
+  assert.equal(context.workspace.docs.length, 2)
+  assert.equal(context.workspace.active.path, 'D:\\中文 空格.md')
 })
 
 test('恢复草稿时遇到损坏 JSON 或单文件读取抛错，提示用户并继续完成启动', async () => {
@@ -551,7 +574,7 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
     clearTimeout(timer)
   }
 
-  // 7. 自定义 promptUpdate 回调优先于 confirm，且缺省当前版本回退到 0.3.0
+  // 7. 自定义 promptUpdate 回调优先于 confirm，且缺省当前版本回退到 0.4.0
   {
     const ctx = setup()
     const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
@@ -593,6 +616,151 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
       notify: fallbackCtx.notify,
     })
     await fallbackUpdater.checkNow({ manual: true })
-    assert.deepEqual(fallbackCtx.notices, ['当前已是最新版本（v0.3.0）。'])
+    assert.deepEqual(fallbackCtx.notices, ['当前已是最新版本（v0.4.0）。'])
   }
+})
+
+test('升级后自动弹出更新内容判定：覆盖 lastSeenVersion、安装器 PreviousVersion、旧版偏好与全新安装', async () => {
+  // 1. 已有 lastSeenVersion 且低于当前版本 -> 返回旧版本
+  assert.equal(
+    resolveUpgradeFromVersion({ currentVersion: '0.4.0', lastSeenVersion: '0.3.0', previousVersion: '0.2.0', hasSaved: true }),
+    '0.3.0',
+  )
+  // 同版本或降级不重复弹出（即使注册表里仍保留 PreviousVersion）
+  assert.equal(
+    resolveUpgradeFromVersion({ currentVersion: '0.3.0', lastSeenVersion: '0.3.0', previousVersion: '0.2.0', hasSaved: true }),
+    '',
+  )
+  assert.equal(
+    resolveUpgradeFromVersion({ currentVersion: '0.3.0', lastSeenVersion: '0.4.0', previousVersion: '0.2.0', hasSaved: true }),
+    '',
+  )
+
+  // 2. 从无 lastSeenVersion 的旧版升级，安装器写入了 PreviousVersion -> 优先使用安装器记录
+  assert.equal(
+    resolveUpgradeFromVersion({ currentVersion: '0.3.0', lastSeenVersion: '', previousVersion: 'v0.2.0', hasSaved: false }),
+    '0.2.0',
+  )
+  // 安装器记录版本不低于当前版本时忽略
+  assert.equal(
+    resolveUpgradeFromVersion({ currentVersion: '0.3.0', lastSeenVersion: '', previousVersion: '0.3.0', hasSaved: false }),
+    '',
+  )
+
+  // 3. 从 <=0.2.0 升级，无 lastSeenVersion 且无安装器记录，但存在历史 preferences.json -> 回退内置上一版
+  assert.equal(
+    resolveUpgradeFromVersion({ currentVersion: '0.3.0', lastSeenVersion: '', previousVersion: '', hasSaved: true }),
+    '0.2.0',
+  )
+
+  // 4. 全新安装：无 lastSeenVersion、无 PreviousVersion、无历史偏好 -> 静默不弹窗
+  assert.equal(
+    resolveUpgradeFromVersion({ currentVersion: '0.3.0', lastSeenVersion: '', previousVersion: '', hasSaved: false }),
+    '',
+  )
+
+  // 校验 loadPreferences 在已保存 lastSeenVersion 时正确标记 hadLastSeenVersion
+  const withSeen = setup()
+  withSeen.storage.preferences = JSON.stringify({ theme: 'light', lastSeenVersion: '0.3.0' })
+  const loaded = await loadPreferences({ platform: withSeen.platform, onError: assert.fail })
+  assert.equal(loaded.hasSaved, true)
+  assert.equal(loaded.hadLastSeenVersion, true)
+})
+
+test('字体协调器：启动恢复缓存、未下载先弹确认、已缓存离线直切以及本地导入/移除回退', async () => {
+  const ctx = setup()
+  ctx.storage.preferences = JSON.stringify({
+    font: { source: 'managed', id: 'jetbrains-mono', family: 'JetBrains Mono', label: 'JetBrains Mono' },
+  })
+  const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
+
+  const registered = []
+  const confirms = []
+  let confirmChoice = 'cancel'
+  let downloadCalls = 0
+  let cacheLoadCalls = 0
+  let removedIds = []
+  const state = {
+    downloadedIds: ['jetbrains-mono'],
+    imported: [{ id: 'imp-1', label: '本地字体', family: 'LocalFont', format: 'truetype' }],
+  }
+
+  const fontPlatform = {
+    getFontsState: async () => state,
+    loadCachedFont: async (source, id) => {
+      cacheLoadCalls++
+      if (source === 'managed' && id === 'jetbrains-mono') {
+        return { id, family: 'JetBrains Mono', format: 'woff2', base64Data: 'AAAA' }
+      }
+      if (source === 'imported' && id === 'imp-1') {
+        return { id, label: '本地字体', family: 'LocalFont', format: 'truetype', base64Data: 'BBBB' }
+      }
+      return null
+    },
+    downloadManagedFont: async (id) => {
+      downloadCalls++
+      return { id, label: '霞鹜文楷等宽', family: 'LXGW WenKai Mono', format: 'truetype', base64Data: 'CCCC' }
+    },
+    importLocalFont: async () => ({ id: 'imp-2', label: '思源宋体', family: 'Source Han Serif', format: 'opentype', base64Data: 'DDDD' }),
+    removeImportedFont: async (id) => { removedIds.push(id) },
+    listSystemFonts: async () => ['Cascadia Mono', 'Microsoft YaHei UI'],
+    registerFontFace: async (family, bin) => {
+      registered.push({ family, bin })
+      return true
+    },
+  }
+
+  const fonts = createFonts({
+    platform: fontPlatform,
+    preferences,
+    confirm: async (dialog) => {
+      confirms.push(dialog)
+      return confirmChoice
+    },
+    notify: ctx.notify,
+  })
+
+  // 1. 启动自动加载已缓存的 jetbrains-mono，不弹窗不下载
+  await fonts.init()
+  assert.equal(fonts.isDownloaded('jetbrains-mono'), true)
+  assert.equal(fonts.isDownloaded('lxgw-wenkai-mono'), false)
+  assert.equal(cacheLoadCalls, 1)
+  assert.equal(registered[0].family, 'JetBrains Mono')
+
+  // 2. 选择未下载字体：用户点取消 -> 不下载、不修改偏好
+  assert.equal(await fonts.selectManagedFont('lxgw-wenkai-mono'), false)
+  assert.equal(confirms.length, 1)
+  assert.match(confirms[0].title, /霞鹜文楷等宽/)
+  assert.match(confirms[0].message, /SIL OFL 1\.1/)
+  assert.equal(downloadCalls, 0)
+  assert.equal(preferences.get('font').id, 'jetbrains-mono')
+
+  // 3. 选择未下载字体：用户确认下载 -> 下载、注册、缓存并切换偏好
+  confirmChoice = 'download'
+  assert.equal(await fonts.selectManagedFont('lxgw-wenkai-mono'), true)
+  assert.equal(downloadCalls, 1)
+  assert.equal(fonts.isDownloaded('lxgw-wenkai-mono'), true)
+  assert.equal(preferences.get('font').id, 'lxgw-wenkai-mono')
+  assert.equal(registered.at(-1).family, 'LXGW WenKai Mono')
+
+  // 4. 切回默认后再切到已下载字体：离线直接生效，不再弹窗也不重新下载
+  fonts.selectDefault()
+  assert.deepEqual(preferences.get('font'), DEFAULT_FONT_PREF)
+  assert.equal(await fonts.selectManagedFont('lxgw-wenkai-mono'), true)
+  assert.equal(confirms.length, 2)
+  assert.equal(downloadCalls, 1)
+
+  // 5. 导入本地字体并移除当前激活的导入字体 -> 自动退回默认字体
+  const added = await fonts.importLocalFont()
+  assert.deepEqual(added, { id: 'imp-2', label: '思源宋体', family: 'Source Han Serif', format: 'opentype' })
+  assert.equal(fonts.getImportedFonts().length, 2)
+  preferences.set('font', { source: 'imported', id: 'imp-2', family: 'Source Han Serif', label: '思源宋体' })
+  await fonts.removeImportedFont('imp-2')
+  assert.deepEqual(removedIds, ['imp-2'])
+  assert.deepEqual(preferences.get('font'), DEFAULT_FONT_PREF)
+
+  // 6. 若磁盘上原缓存已丢失，init() 自动静默退回默认字体
+  preferences.set('font', { source: 'managed', id: 'ibm-plex-mono', family: 'IBM Plex Mono', label: 'IBM Plex Mono' })
+  await fonts.init()
+  assert.deepEqual(preferences.get('font'), DEFAULT_FONT_PREF)
 })

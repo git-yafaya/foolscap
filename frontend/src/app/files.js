@@ -2,7 +2,10 @@
 import { decodeAgain, isDirty, isPristine, openDocument, savedChange, snapshot } from '../core/document.js'
 import { LINE_ENDINGS, labelOf } from '../core/encoding.js'
 
-const samePath = (a, b) => Boolean(a && b) && (a === b || (/^[a-z]:\\/i.test(a) && a.toLowerCase() === b.toLowerCase()))
+const isWinDrivePath = (path) => /^[a-z]:[\\/]/i.test(path)
+const normalizeWinPath = (path) => path.replaceAll('/', '\\').toLowerCase()
+const samePath = (a, b) =>
+  Boolean(a && b) && (a === b || (isWinDrivePath(a) && isWinDrivePath(b) && normalizeWinPath(a) === normalizeWinPath(b)))
 
 export function createFiles({ workspace, platform, confirm, notify }) {
   function openAll(files) {

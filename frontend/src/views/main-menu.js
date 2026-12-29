@@ -1,20 +1,22 @@
-// 本模块负责右上角的主菜单，内容取自命令表和偏好。
+// 本模块负责标题栏主菜单，内容取自命令表和偏好。
+import { DEFAULT_FONT_ID, MANAGED_FONTS, fontDisplayLabel, sanitizeFontPreference } from '../core/fonts.js'
 import { PALETTES, sanitizeCustomColors } from '../core/themes.js'
 import { byId, el } from '../ui/dom.js'
-import { closeMenu, openMenu } from '../ui/menu.js'
+import { closeMenu, openMenu, submenu } from '../ui/menu.js'
 import { segmented } from '../ui/segmented.js'
 import { select } from '../ui/select.js'
+import { guard } from '../ui/toast.js'
+import { openFontDialog } from './font-dialog.js'
 import { openPaletteDialog } from './palette.js'
 import { shortcutText } from './shortcuts.js'
 
 const LAYOUT = [
   ['new', 'open', 'save', 'saveAs'],
   ['find', 'replace'],
-  ['reading', 'wrap', 'lineNumbers'],
 ]
 
+const VIEW_COMMANDS = ['reading', 'wrap', 'lineNumbers']
 const THEMES = [{ id: 'system', label: '跟随系统' }, { id: 'light', label: '浅色' }, { id: 'dark', label: '深色' }]
-const MAIN_MENU_MAX_HEIGHT = 540
 
 const row = (label, control) => el('div', { className: 'menu-row' }, el('span', { textContent: label }), control)
 
@@ -35,7 +37,14 @@ function customSwatch(colors) {
   return swatch
 }
 
-export function createMainMenu({ commands, preferences, onCheckUpdate, onShowReleaseNotes }) {
+/** 计算字体下拉框的当前选中键。 */
+function fontSelectValue(pref) {
+  if (pref.source === 'builtin') return DEFAULT_FONT_ID
+  if (pref.source === 'managed') return pref.id
+  return 'custom'
+}
+
+export function createMainMenu({ commands, preferences, fonts, onOpenAbout }) {
   const itemOf = (id) => {
     const command = commands[id]
     return {
@@ -58,7 +67,64 @@ export function createMainMenu({ commands, preferences, onCheckUpdate, onShowRel
           value.textContent = preferences.get('fontSize')
         },
       })
-    return el('div', { className: 'stepper' }, step('−', commands.zoomOut), value, step('+', commands.zoomIn))
+    return {
+      node: el('div', { className: 'stepper' }, step('−', commands.zoomOut), value, step('+', commands.zoomIn)),
+      sync: () => { value.textContent = preferences.get('fontSize') },
+    }
+  }
+
+  function fontSelect() {
+    const pref = sanitizeFontPreference(preferences.get('font'))
+    const isCustomActive = pref.source === 'system' || pref.source === 'imported'
+    const runSelectManaged = guard(async (id) => {
+      await fonts?.selectManagedFont?.(id)
+    })
+
+    const control = select({
+      label: '字体',
+      value: fontSelectValue(pref),
+      options: [
+        {
+          id: DEFAULT_FONT_ID,
+          label: '默认字体',
+        },
+        'separator',
+        ...MANAGED_FONTS.map((font) => {
+          const downloaded = Boolean(fonts?.isDownloaded?.(font.id))
+          const option = {
+            id: font.id,
+            label: font.label,
+            hint: downloaded ? '' : '需下载',
+          }
+          // 未下载的精选字体先收起菜单再弹下载确认框，避免浮层遮挡确认框。
+          if (!downloaded) {
+            option.onSelect = () => {
+              closeMenu()
+              void runSelectManaged(font.id)
+            }
+          }
+          return option
+        }),
+        'separator',
+        {
+          id: 'custom',
+          label: '自定义字体…',
+          triggerLabel: isCustomActive ? fontDisplayLabel(pref) : '自定义字体',
+          onSelect: () => {
+            closeMenu()
+            void openFontDialog({ preferences, fonts })
+          },
+        },
+      ],
+      onChange: (id) => {
+        if (id === DEFAULT_FONT_ID) {
+          fonts?.selectDefault?.() ?? preferences.set('font', { source: 'builtin', id: DEFAULT_FONT_ID, family: '', label: '' })
+          return
+        }
+        void runSelectManaged(id)
+      },
+    })
+    return control
   }
 
   function paletteSelect() {
@@ -89,31 +155,40 @@ export function createMainMenu({ commands, preferences, onCheckUpdate, onShowRel
     })
   }
 
+  function displaySubmenu() {
+    const fontControl = fontSelect()
+    const fontSize = fontStepper()
+    const appearance = segmented({
+      label: '外观',
+      value: preferences.get('theme'),
+      options: THEMES,
+      onChange: (theme) => preferences.set('theme', theme),
+    })
+    const palette = paletteSelect()
+    return submenu({
+      label: '显示',
+      content: [
+        row('字体', fontControl),
+        row('字号', fontSize.node),
+        row('外观', appearance),
+        row('主题', palette),
+      ],
+      onOpen: () => {
+        fontControl.setValue(fontSelectValue(sanitizeFontPreference(preferences.get('font'))))
+        fontSize.sync()
+        appearance.setValue(preferences.get('theme'))
+        palette.setValue(preferences.get('palette') || 'foolscap')
+      },
+    })
+  }
+
   byId('menu').onclick = ({ currentTarget }) => {
     const items = [
       ...LAYOUT.flatMap((group) => [...group.map(itemOf), 'separator']),
-      row('字号', fontStepper()),
-      row('外观', segmented({
-        label: '外观',
-        value: preferences.get('theme'),
-        options: THEMES,
-        onChange: (theme) => preferences.set('theme', theme),
-      })),
-      row('主题', paletteSelect()),
+      ...VIEW_COMMANDS.map(itemOf),
+      displaySubmenu(),
     ]
-    const footer = []
-    if (onShowReleaseNotes) footer.push({ label: '更新内容…', run: onShowReleaseNotes })
-    if (onCheckUpdate) {
-      footer.push(
-        { label: '检查更新…', run: onCheckUpdate },
-        {
-          label: '自动检查更新',
-          checked: preferences.get('autoCheckUpdates'),
-          run: () => preferences.toggle('autoCheckUpdates'),
-        },
-      )
-    }
-    if (footer.length) items.push('separator', ...footer)
-    openMenu(currentTarget, items, { maxHeight: MAIN_MENU_MAX_HEIGHT })
+    if (onOpenAbout) items.push('separator', { label: '关于…', run: onOpenAbout })
+    openMenu(currentTarget, items)
   }
 }

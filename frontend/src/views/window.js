@@ -1,4 +1,5 @@
 // 本模块负责整个窗口的事：主题与字号、窗口按钮、拖入文件和退出前的保护。
+import { buildFontStack } from '../core/fonts.js'
 import { isDarkColor, sanitizeCustomColors } from '../core/themes.js'
 import { byId, icon } from '../ui/dom.js'
 
@@ -8,10 +9,11 @@ const TITLEBAR_INTERACTIVE = 'button, .tab, #mode, input, a'
 const isTitlebarEmpty = (event) => event.button === 0 && !event.target?.closest?.(TITLEBAR_INTERACTIVE)
 
 /** 将外观偏好应用到根元素；切回预设时清除内联种子色，避免遮挡样式表主题。 */
-export function applyAppearance({ theme, fontSize, palette = 'foolscap', customColors } = {}) {
+export function applyAppearance({ theme, fontSize, palette = 'foolscap', customColors, font } = {}) {
   const root = document.documentElement
   root.dataset.theme = theme
   root.style.setProperty('--font-size', `${fontSize}px`)
+  root.style.setProperty('--font-text', buildFontStack(font))
   root.dataset.palette = palette
   if (palette === 'custom') {
     const colors = sanitizeCustomColors(customColors)
