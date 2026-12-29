@@ -15,7 +15,7 @@ const (
 	// UninstallExeName 为卸载程序可执行文件名。
 	UninstallExeName = "uninstall.exe"
 	// Version 为当前产品版本号。
-	Version = "0.7.0"
+	Version = "0.8.0"
 	// Copyright 为版本信息中的版权声明。
 	Copyright = "Copyright © 2026 git-yafaya"
 	// AppDescription 为快捷方式与文件版本信息的简短描述。
@@ -28,6 +28,10 @@ const (
 	SingleInstanceMutex = "wails-app-foolscap-d8e1a9b2-7c4e-4f2a-9b5a-1c3d5e7f9a0bsim"
 	// RunningInstanceMutex 为所有稿纸主程序实例（含单标签与拖出副窗口）共同持有的命名互斥体名称。
 	RunningInstanceMutex = "foolscap-running-instance-d8e1a9b2-7c4e-4f2a-9b5a-1c3d5e7f9a0b"
+	// PrimaryWindowMutex 为唯一有权读写主草稿 drafts.json 的主窗口独占持有的命名互斥体名称。
+	PrimaryWindowMutex = "foolscap-primary-window-d8e1a9b2-7c4e-4f2a-9b5a-1c3d5e7f9a0b"
+	// StoreLockMutex 为多窗口并发合并 preferences.json 与 annotations.json 时使用的跨进程命名互斥体名称。
+	StoreLockMutex = "foolscap-store-lock-d8e1a9b2-7c4e-4f2a-9b5a-1c3d5e7f9a0b"
 	// AppDataDirName 为 %AppData% 下保存草稿与个人偏好的目录名。
 	AppDataDirName = "Foolscap"
 	// ProgID 为稿纸注册为默认程序时使用的文档类型标识。

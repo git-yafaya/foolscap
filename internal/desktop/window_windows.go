@@ -42,6 +42,7 @@ const (
 	maxDWMInsetPixels   = 32
 	shellExecSuccessMin = 32
 	seErrAccessDenied   = 5
+	storeLockTimeoutMs  = 10000
 
 	coInitApartmentThreaded = 0x2
 	coInitDisableOle1DDE    = 0x4
@@ -506,6 +507,65 @@ func AcquireRunningInstanceMutex() (alreadyRunning bool, release func()) {
 	return alreadyRunning, func() {
 		_ = windows.CloseHandle(handle)
 	}
+}
+
+// AcquirePrimaryWindowMutex 尝试抢占唯一主窗口互斥体；若互斥体已存在则立即关闭副本句柄并返回 false，确保退出后可重新选举主窗口。
+func AcquirePrimaryWindowMutex() (gotPrimary bool, release func()) {
+	return acquireNamedPrimaryMutex(setup.PrimaryWindowMutex)
+}
+
+func acquireNamedPrimaryMutex(name string) (gotPrimary bool, release func()) {
+	if name == "" {
+		return false, func() {}
+	}
+	namePtr, err := windows.UTF16PtrFromString(name)
+	if err != nil {
+		return false, func() {}
+	}
+	handle, createErr := windows.CreateMutex(nil, false, namePtr)
+	if handle == 0 {
+		return false, func() {}
+	}
+	if errors.Is(createErr, windows.ERROR_ALREADY_EXISTS) {
+		// 非主窗口绝不能保留副本句柄，否则主窗口退出后互斥体仍存活，导致后续窗口无法恢复主窗口角色。
+		_ = windows.CloseHandle(handle)
+		return false, func() {}
+	}
+	return true, func() {
+		_ = windows.CloseHandle(handle)
+	}
+}
+
+// withCrossProcessStoreMutexOS 在锁定的 OS 线程上获取 Windows 跨进程命名互斥体，执行 fn 后可靠释放。
+func withCrossProcessStoreMutexOS(mutexName string, fn func() error) error {
+	if mutexName == "" {
+		mutexName = setup.StoreLockMutex
+	}
+	namePtr, err := windows.UTF16PtrFromString(mutexName)
+	if err != nil {
+		return errors.New("无法初始化跨进程数据锁。")
+	}
+
+	// Win32 互斥体归属获取它的 OS 线程，必须锁定线程直至 ReleaseMutex 完成，避免 goroutine 切线程后释放失败。
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	handle, createErr := windows.CreateMutex(nil, false, namePtr)
+	if handle == 0 {
+		return fmt.Errorf("无法创建跨进程数据锁：%w", createErr)
+	}
+	defer windows.CloseHandle(handle)
+
+	waitStatus, waitErr := windows.WaitForSingleObject(handle, storeLockTimeoutMs)
+	if waitStatus != uint32(windows.WAIT_OBJECT_0) && waitStatus != uint32(windows.WAIT_ABANDONED) {
+		if waitErr != nil {
+			return fmt.Errorf("等待跨进程数据锁失败：%w", waitErr)
+		}
+		return errors.New("等待跨进程数据锁超时，请稍后重试。")
+	}
+	defer windows.ReleaseMutex(handle)
+
+	return fn()
 }
 
 // hasOtherAppInstancesOS 检测本机是否存在除当前进程外的其他稿纸主程序进程。

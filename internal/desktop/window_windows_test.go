@@ -188,3 +188,45 @@ func TestClampWindowOriginMonitorAndProcessCount(t *testing.T) {
 		}
 	}
 }
+
+func TestAcquireNamedPrimaryMutexClosesDuplicateHandleImmediately(t *testing.T) {
+	mutexName := fmt.Sprintf("foolscap-primary-unit-test-%d", os.Getpid())
+
+	got1, release1 := acquireNamedPrimaryMutex(mutexName)
+	if !got1 {
+		t.Fatalf("first acquireNamedPrimaryMutex(%q) = false, want true", mutexName)
+	}
+
+	// 第二个调用者在已存在时必须返回 false 且立即关闭副本句柄，不续命该内核互斥体。
+	got2, release2 := acquireNamedPrimaryMutex(mutexName)
+	if got2 {
+		release2()
+		release1()
+		t.Fatalf("second acquireNamedPrimaryMutex(%q) = true while held, want false", mutexName)
+	}
+	release2()
+
+	// 首个主窗口退出释放后，第三个调用者必须能立刻重新当选主窗口。
+	release1()
+	got3, release3 := acquireNamedPrimaryMutex(mutexName)
+	defer release3()
+	if !got3 {
+		t.Fatalf("third acquireNamedPrimaryMutex(%q) = false after first released, duplicate handle may have leaked", mutexName)
+	}
+}
+
+func TestWithCrossProcessStoreMutexOS(t *testing.T) {
+	mutexName := fmt.Sprintf("foolscap-store-lock-unit-test-%d", os.Getpid())
+	calls := 0
+	for i := 0; i < 3; i++ {
+		if err := withCrossProcessStoreMutexOS(mutexName, func() error {
+			calls++
+			return nil
+		}); err != nil {
+			t.Fatalf("withCrossProcessStoreMutexOS #%d failed: %v", i, err)
+		}
+	}
+	if calls != 3 {
+		t.Fatalf("calls = %d, want 3", calls)
+	}
+}

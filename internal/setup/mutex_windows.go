@@ -11,7 +11,7 @@ import (
 
 // IsAppRunning 检测稿纸主程序（含多标签主窗口、单标签窗口与拖出副窗口）当前是否正在运行。
 func IsAppRunning() bool {
-	return isAnyMutexHeld(SingleInstanceMutex, RunningInstanceMutex)
+	return isAnyMutexHeld(SingleInstanceMutex, RunningInstanceMutex, PrimaryWindowMutex)
 }
 
 func isAnyMutexHeld(names ...string) bool {

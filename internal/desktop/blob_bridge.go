@@ -17,11 +17,11 @@ import (
 )
 
 const (
-	blobTransferThreshold     = 256 * 1024
-	blobStreamBufferSize      = 64 * 1024
-	largeBlobReleaseThreshold = 4 * 1024 * 1024
-	largeBlobReleaseDelay     = 500 * time.Millisecond
-	blobTTL                   = 2 * time.Minute
+	blobTransferThreshold      = 256 * 1024
+	blobStreamBufferSize       = 64 * 1024
+	largeBlobReleaseThreshold  = 4 * 1024 * 1024
+	defaultBlobReleaseDebounce = 500 * time.Millisecond
+	blobTTL                    = 2 * time.Minute
 	blobTokenByteLen          = 16
 	blobDownloadPrefix        = "/__foolscap_blob/"
 	blobUploadPrefix          = "/__foolscap_upload/"
@@ -44,6 +44,11 @@ type uploadBlobSlot struct {
 	uploading bool
 	uploaded  bool
 	expiresAt time.Time
+}
+
+// releaseTimer 抽象可取消的防抖计时器，便于生产使用 time.AfterFunc 而测试注入确定性时钟。
+type releaseTimer interface {
+	Stop() bool
 }
 
 // BlobHTTPHandler 启用大文件二进制传输桥接，并返回挂载到 Wails AssetServer 的 HTTP 处理器。
@@ -362,11 +367,17 @@ func (a *App) scheduleLargeBlobMemoryRelease(byteLen int64) {
 	}
 	delay := a.blobReleaseDelay
 	if delay <= 0 {
-		delay = largeBlobReleaseDelay
+		delay = defaultBlobReleaseDebounce
 	}
 	releaseFn := a.blobReleaseMemoryFn
 	if releaseFn == nil {
 		releaseFn = defaultReleaseOSMemory
+	}
+	timerFactory := a.newReleaseTimer
+	if timerFactory == nil {
+		timerFactory = func(d time.Duration, fn func()) releaseTimer {
+			return time.AfterFunc(d, fn)
+		}
 	}
 
 	a.blobMu.Lock()
@@ -374,7 +385,7 @@ func (a *App) scheduleLargeBlobMemoryRelease(byteLen int64) {
 	if a.blobReleaseTimer != nil {
 		a.blobReleaseTimer.Stop()
 	}
-	a.blobReleaseTimer = time.AfterFunc(delay, releaseFn)
+	a.blobReleaseTimer = timerFactory(delay, releaseFn)
 }
 
 func defaultReleaseOSMemory() {

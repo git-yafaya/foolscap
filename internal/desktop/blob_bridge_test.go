@@ -551,6 +551,93 @@ func TestBlobBridgeConcurrentSingleUse(t *testing.T) {
 	}
 }
 
+type fakeReleaseTimer struct {
+	mu      sync.Mutex
+	delay   time.Duration
+	fn      func()
+	stopped bool
+	fired   bool
+}
+
+func (ft *fakeReleaseTimer) Stop() bool {
+	ft.mu.Lock()
+	defer ft.mu.Unlock()
+	if ft.stopped || ft.fired {
+		return false
+	}
+	ft.stopped = true
+	return true
+}
+
+func (ft *fakeReleaseTimer) fire() bool {
+	ft.mu.Lock()
+	if ft.stopped || ft.fired {
+		ft.mu.Unlock()
+		return false
+	}
+	ft.fired = true
+	fn := ft.fn
+	ft.mu.Unlock()
+	fn()
+	return true
+}
+
+type fakeTimerScheduler struct {
+	mu     sync.Mutex
+	timers []*fakeReleaseTimer
+}
+
+func (s *fakeTimerScheduler) factory(d time.Duration, fn func()) releaseTimer {
+	ft := &fakeReleaseTimer{delay: d, fn: fn}
+	s.mu.Lock()
+	s.timers = append(s.timers, ft)
+	s.mu.Unlock()
+	return ft
+}
+
+func (s *fakeTimerScheduler) totalCreated() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.timers)
+}
+
+func (s *fakeTimerScheduler) pendingCount() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	n := 0
+	for _, ft := range s.timers {
+		ft.mu.Lock()
+		if !ft.stopped && !ft.fired {
+			n++
+		}
+		ft.mu.Unlock()
+	}
+	return n
+}
+
+func (s *fakeTimerScheduler) lastDelay() time.Duration {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if len(s.timers) == 0 {
+		return 0
+	}
+	return s.timers[len(s.timers)-1].delay
+}
+
+func (s *fakeTimerScheduler) fireAllPending() int {
+	s.mu.Lock()
+	snapshot := append([]*fakeReleaseTimer(nil), s.timers...)
+	s.mu.Unlock()
+
+	fired := 0
+	for _, ft := range snapshot {
+		if ft.fire() {
+			fired++
+		}
+	}
+	return fired
+}
+
 func TestBlobBridgeFileBackedStreamingAndMissingFileAfterRead(t *testing.T) {
 	dir := t.TempDir()
 	largePath := filepath.Join(dir, "streamed-5mb.bin")
@@ -560,16 +647,12 @@ func TestBlobBridgeFileBackedStreamingAndMissingFileAfterRead(t *testing.T) {
 	}
 
 	var releaseCount atomic.Int32
-	releasedCh := make(chan struct{}, 4)
+	scheduler := &fakeTimerScheduler{}
 
 	app := NewApp(nil)
-	app.blobReleaseDelay = 15 * time.Millisecond
+	app.newReleaseTimer = scheduler.factory
 	app.blobReleaseMemoryFn = func() {
 		releaseCount.Add(1)
-		select {
-		case releasedCh <- struct{}{}:
-		default:
-		}
 	}
 	handler := app.BlobHTTPHandler()
 
@@ -585,7 +668,7 @@ func TestBlobBridgeFileBackedStreamingAndMissingFileAfterRead(t *testing.T) {
 		t.Fatalf("expected file-backed pendingBlob for %s, got ok=%v entry=%+v", largePath, ok, entry)
 	}
 
-	// 2. GET 流式下发完整 5 MiB 字节，并触发防抖 OS 内存归还。
+	// 2. GET 流式下发完整 5 MiB 字节，并按 500 ms 默认防抖登记 OS 内存归还。
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, blobDownloadPrefix+payload.BlobToken, nil))
 	if rec.Code != http.StatusOK {
@@ -594,11 +677,10 @@ func TestBlobBridgeFileBackedStreamingAndMissingFileAfterRead(t *testing.T) {
 	if !bytes.Equal(rec.Body.Bytes(), want) {
 		t.Fatalf("streamed 5 MiB mismatch: got=%d want=%d", rec.Body.Len(), len(want))
 	}
-	select {
-	case <-releasedCh:
-	case <-time.After(500 * time.Millisecond):
-		t.Fatalf("expected debounced OS memory release after 5 MiB download")
+	if scheduler.pendingCount() != 1 || scheduler.lastDelay() != defaultBlobReleaseDebounce {
+		t.Fatalf("expected 1 pending release timer with delay %v, got count=%d delay=%v", defaultBlobReleaseDebounce, scheduler.pendingCount(), scheduler.lastDelay())
 	}
+	scheduler.fireAllPending()
 	if got := releaseCount.Load(); got != 1 {
 		t.Fatalf("releaseCount = %d, want 1", got)
 	}
@@ -623,21 +705,17 @@ func TestBlobBridgeLargeUploadTriggersDebouncedMemoryRelease(t *testing.T) {
 	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
 
 	var releaseCount atomic.Int32
-	releasedCh := make(chan struct{}, 8)
+	scheduler := &fakeTimerScheduler{}
 
 	app := NewApp(nil)
 	app.blobNowFn = func() time.Time { return now }
-	app.blobReleaseDelay = 30 * time.Millisecond
+	app.newReleaseTimer = scheduler.factory
 	app.blobReleaseMemoryFn = func() {
 		releaseCount.Add(1)
-		select {
-		case releasedCh <- struct{}{}:
-		default:
-		}
 	}
 	handler := app.BlobHTTPHandler()
 
-	// 1. 连续保存两个 4 MiB 文件，防抖合并为单次 OS 内存归还。
+	// 1. 连续保存两个 4 MiB 文件，防抖取消前一个计时器并合并为单次 OS 内存归还。
 	bigBody := makeBinaryPattern(largeBlobReleaseThreshold)
 	for i := 0; i < 2; i++ {
 		tok, err := app.PrepareUploadBlob()
@@ -655,12 +733,13 @@ func TestBlobBridgeLargeUploadTriggersDebouncedMemoryRelease(t *testing.T) {
 		}
 	}
 
-	select {
-	case <-releasedCh:
-	case <-time.After(500 * time.Millisecond):
-		t.Fatalf("expected debounced OS memory release after large SaveFile")
+	if scheduler.totalCreated() != 2 || scheduler.pendingCount() != 1 {
+		t.Fatalf("expected 2 timers created with 1 pending (first stopped), got created=%d pending=%d", scheduler.totalCreated(), scheduler.pendingCount())
 	}
-	time.Sleep(50 * time.Millisecond)
+	if scheduler.lastDelay() != defaultBlobReleaseDebounce {
+		t.Fatalf("expected default debounce delay %v, got %v", defaultBlobReleaseDebounce, scheduler.lastDelay())
+	}
+	scheduler.fireAllPending()
 	if got := releaseCount.Load(); got != 1 {
 		t.Fatalf("expected two back-to-back 4 MiB saves to coalesce into 1 release, got %d", got)
 	}
@@ -680,16 +759,16 @@ func TestBlobBridgeLargeUploadTriggersDebouncedMemoryRelease(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	select {
-	case <-releasedCh:
-	case <-time.After(500 * time.Millisecond):
-		t.Fatalf("expected OS memory release when sweeping expired 4 MiB upload")
+	if scheduler.pendingCount() != 1 {
+		t.Fatalf("expected 1 pending release timer after expired 4 MiB sweep, got %d", scheduler.pendingCount())
 	}
+	scheduler.fireAllPending()
 	if got := releaseCount.Load(); got != 2 {
 		t.Fatalf("releaseCount after sweep = %d, want 2", got)
 	}
 
 	// 3. 小于 4 MiB 的上传保存不应触发额外 OS 内存归还。
+	createdBeforeSmall := scheduler.totalCreated()
 	smallTok, err := app.PrepareUploadBlob()
 	if err != nil {
 		t.Fatal(err)
@@ -702,7 +781,10 @@ func TestBlobBridgeLargeUploadTriggersDebouncedMemoryRelease(t *testing.T) {
 	if _, err := app.SaveFile(SaveRequest{Name: "small.bin", Path: filepath.Join(dir, "small.bin"), BlobToken: smallTok}); err != nil {
 		t.Fatal(err)
 	}
-	time.Sleep(60 * time.Millisecond)
+	if scheduler.totalCreated() != createdBeforeSmall || scheduler.pendingCount() != 0 {
+		t.Fatalf("small upload should not schedule OS memory release, created=%d->%d pending=%d", createdBeforeSmall, scheduler.totalCreated(), scheduler.pendingCount())
+	}
+	scheduler.fireAllPending()
 	if got := releaseCount.Load(); got != 2 {
 		t.Fatalf("small upload should not trigger OS memory release, got count=%d", got)
 	}

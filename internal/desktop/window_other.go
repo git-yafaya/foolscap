@@ -36,6 +36,16 @@ func AcquireRunningInstanceMutex() (alreadyRunning bool, release func()) {
 	return false, func() {}
 }
 
+// AcquirePrimaryWindowMutex 在非 Windows 平台上返回占位结果。
+func AcquirePrimaryWindowMutex() (gotPrimary bool, release func()) {
+	return true, func() {}
+}
+
+// withCrossProcessStoreMutexOS 在非 Windows 平台上直接执行回调。
+func withCrossProcessStoreMutexOS(_ string, fn func() error) error {
+	return fn()
+}
+
 func hasOtherAppInstancesOS() bool {
 	return false
 }

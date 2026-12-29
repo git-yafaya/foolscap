@@ -1,4 +1,4 @@
-// 本文件实现多窗口会话管理、标签拖出交接草稿、崩溃遗留草稿回收、独立新窗口拉起与偏好启动模式读取。
+// 本文件实现多窗口会话管理、主副窗口角色判定、两阶段拖出交接与遗留草稿回收、独立新窗口拉起与偏好启动模式读取。
 package desktop
 
 import (
@@ -14,32 +14,44 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
-	handoffsDirName        = "handoffs"
-	orphanDraftPrefix      = "drafts_"
-	flagNewWindow          = "--new-window"
-	flagHandoffPrefix      = "--handoff="
-	flagWinXPrefix         = "--win-x="
-	flagWinYPrefix         = "--win-y="
-	handoffTokenByteLen    = 16
-	sessionIDByteLen       = 8
-	tabModeMulti           = "multi"
-	tabModeSingle          = "single"
-	preferencesFileName    = "preferences.json"
-	errEmptyHandoffDraft   = "拖出的文档草稿为空。"
-	errSpawnWindowFailed   = "无法打开新的稿纸窗口。"
-	errWriteHandoffFailed  = "无法准备新窗口草稿数据。"
+	handoffsDirName       = "handoffs"
+	orphanDraftPrefix     = "drafts_"
+	orphanKindDraft       = "draft"
+	orphanKindHandoff     = "handoff"
+	abandonedHandoffAge   = 30 * time.Second
+	flagNewWindow         = "--new-window"
+	flagHandoffPrefix     = "--handoff="
+	flagWinXPrefix        = "--win-x="
+	flagWinYPrefix        = "--win-y="
+	handoffTokenByteLen   = 16
+	sessionIDByteLen      = 8
+	tabModeMulti          = "multi"
+	tabModeSingle         = "single"
+	preferencesFileName   = "preferences.json"
+	errEmptyHandoffDraft  = "拖出的文档草稿为空。"
+	errSpawnWindowFailed  = "无法打开新的稿纸窗口。"
+	errWriteHandoffFailed = "无法准备新窗口草稿数据。"
 )
 
 var validHandoffTokenPattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
-// WindowSessionInfo 描述当前窗口是否为副窗口、会话标识以及一次性拖出交接草稿。
+// WindowSessionInfo 描述当前窗口是否为副窗口、会话标识以及待前端确认消费的拖出交接草稿与令牌。
 type WindowSessionInfo struct {
 	IsSecondary  bool   `json:"isSecondary"`
 	SessionID    string `json:"sessionId"`
 	HandoffDraft string `json:"handoffDraft"`
+	HandoffToken string `json:"handoffToken,omitempty"`
+}
+
+// OrphanDraftItem 描述待前端恢复并在落盘确认后再清理的遗留草稿或未完成交接文件。
+type OrphanDraftItem struct {
+	Kind string `json:"kind"`
+	Key  string `json:"key"`
+	Raw  string `json:"raw"`
 }
 
 // SpawnDraftWindowRequest 表示将指定文档草稿拖出或拆分到新窗口时的请求参数。
@@ -58,6 +70,26 @@ type LaunchOptions struct {
 	HasWinPos    bool
 	WinX         int
 	WinY         int
+}
+
+// ForceNewWindow 返回启动参数是否显式要求启动独立新窗口（含 --new-window 与 --handoff）。
+func (opts LaunchOptions) ForceNewWindow() bool {
+	return opts.NewWindow || opts.HandoffToken != ""
+}
+
+// ResolveWindowRole 根据启动参数与主窗口互斥体归属判定当前进程的主副窗口角色与单实例锁开关，完全与 tabMode 解耦。
+func ResolveWindowRole(opts LaunchOptions, gotPrimaryMutex bool, _ bool) (isSecondary bool, enableSingleInstanceLock bool) {
+	forcedNew := opts.ForceNewWindow()
+	// 仅非显式独立新窗口且独占抢到 PrimaryWindowMutex 的唯一进程可作为主窗口读写 drafts.json。
+	isSecondary = forcedNew || !gotPrimaryMutex
+	// 始终对非显式新窗口启用 Wails 单实例转发，确保运行时动态切换单/多标签模式仍能稳定接管外部双击打开。
+	enableSingleInstanceLock = !forcedNew
+	return isSecondary, enableSingleInstanceLock
+}
+
+// shouldFocusOnSecondInstance 判定第二实例转发到主窗口时是否应立即弹出主窗口至前台。
+func shouldFocusOnSecondInstance(tabMode string, ready bool, pathCount int) bool {
+	return tabMode != tabModeSingle || !ready || pathCount == 0
 }
 
 // ParseLaunchOptions 解析桌面端命令行参数，提取多窗口标志、交接令牌、目标坐标与待打开文件路径。
@@ -103,7 +135,7 @@ func ParseLaunchOptions(args []string, workingDir string) LaunchOptions {
 	return opts
 }
 
-// ReadSavedTabMode 在启动早期读取 preferences.json 中的标签页模式，缺失或损坏时回退为多标签模式。
+// ReadSavedTabMode 读取 preferences.json 中的标签页模式，缺失或损坏时回退为多标签模式。
 func ReadSavedTabMode(dataDir string) string {
 	baseDir := strings.TrimSpace(dataDir)
 	if baseDir == "" {
@@ -129,6 +161,10 @@ func ReadSavedTabMode(dataDir string) string {
 	return tabModeMulti
 }
 
+func (a *App) readLiveTabMode() string {
+	return ReadSavedTabMode(a.dataDir)
+}
+
 // NewAppWithLaunch 创建携带完整启动会话信息（副窗口标识、拖出交接令牌、窗口位置与前置激活标记）的 App 实例。
 func NewAppWithLaunch(opts LaunchOptions, isSecondary bool, alreadyRunning bool) *App {
 	app := NewApp(opts.Paths)
@@ -138,7 +174,7 @@ func NewAppWithLaunch(opts LaunchOptions, isSecondary bool, alreadyRunning bool)
 	app.hasInitialWinPos = opts.HasWinPos
 	app.initialWinX = opts.WinX
 	app.initialWinY = opts.WinY
-	app.bringFrontOnStart = len(opts.Paths) > 0 || opts.NewWindow || opts.HandoffToken != ""
+	app.bringFrontOnStart = len(opts.Paths) > 0 || opts.ForceNewWindow()
 	if isSecondary {
 		app.sessionID = generateRandomHex(sessionIDByteLen)
 	}
@@ -177,7 +213,7 @@ func (a *App) BringWindowToFront() {
 	bringMainWindowToFrontOS(pinned)
 }
 
-// GetWindowSession 返回当前窗口的会话元数据，并在首次调用时一次性读取并删除拖出交接草稿文件。
+// GetWindowSession 返回当前窗口会话元数据及交接草稿内容与令牌，不立即删除交接文件，须待前端落盘后调用 AckHandoff 确认清理。
 func (a *App) GetWindowSession() WindowSessionInfo {
 	a.mu.Lock()
 	info := WindowSessionInfo{
@@ -185,18 +221,21 @@ func (a *App) GetWindowSession() WindowSessionInfo {
 		SessionID:   a.sessionID,
 	}
 	token := a.handoffToken
-	consumed := a.handoffConsumed
+	loaded := a.handoffConsumed
 	cached := a.handoffDraft
 	a.mu.Unlock()
 
-	if consumed {
+	if loaded {
 		info.HandoffDraft = cached
+		if cached != "" {
+			info.HandoffToken = token
+		}
 		return info
 	}
 
 	var draft string
 	if token != "" {
-		draft = a.consumeHandoffFile(token)
+		draft = a.readHandoffFile(token)
 	}
 
 	a.mu.Lock()
@@ -205,12 +244,148 @@ func (a *App) GetWindowSession() WindowSessionInfo {
 		a.handoffDraft = draft
 	}
 	info.HandoffDraft = a.handoffDraft
+	if info.HandoffDraft != "" {
+		info.HandoffToken = token
+	}
 	a.mu.Unlock()
 
 	return info
 }
 
-// ConsumeOrphanDrafts 仅在当前进程为唯一启动的主窗口时，读取并清理异常退出副窗口遗留的 drafts_*.json 草稿文件。
+// AckHandoff 校验 32 位十六进制交接令牌并在前端确认草稿已落盘后删除对应的 handoffs/<token>.json，不存在时静默成功。
+func (a *App) AckHandoff(token string) error {
+	if !validHandoffTokenPattern.MatchString(token) {
+		return errors.New(errInvalidKey)
+	}
+	baseDir, err := a.resolveDataBaseDir()
+	if err != nil {
+		return err
+	}
+	handoffPath := filepath.Join(baseDir, handoffsDirName, token+".json")
+
+	a.storeMu.Lock()
+	defer a.storeMu.Unlock()
+
+	if err := os.Remove(handoffPath); err != nil && !os.IsNotExist(err) {
+		return errors.New("无法清理临时交接草稿文件。")
+	}
+	return nil
+}
+
+// ReadOrphanDrafts 非破坏性地读取待恢复的遗留草稿与超时未消费交接文件，绝不提前删除，须待前端落盘后逐项调用 AckOrphanDraft 清理。
+func (a *App) ReadOrphanDrafts() ([]OrphanDraftItem, error) {
+	a.mu.Lock()
+	isSecondary := a.isSecondary
+	alreadyRunning := a.alreadyRunning
+	ownHandoff := a.handoffToken
+	a.mu.Unlock()
+
+	if isSecondary {
+		return []OrphanDraftItem{}, nil
+	}
+
+	baseDir, err := a.resolveDataBaseDir()
+	if err != nil {
+		return []OrphanDraftItem{}, err
+	}
+
+	now := a.sessionNow()
+	a.storeMu.Lock()
+	defer a.storeMu.Unlock()
+
+	items := make([]OrphanDraftItem, 0)
+
+	// 仅在当前进程为唯一启动的稿纸实例时扫描 drafts_*.json，避免误读其他仍在运行的副窗口草稿。
+	if !alreadyRunning {
+		entries, readErr := os.ReadDir(baseDir)
+		if readErr != nil && !os.IsNotExist(readErr) {
+			return []OrphanDraftItem{}, errors.New("无法扫描遗留草稿目录。")
+		}
+		var names []string
+		for _, entry := range entries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if strings.HasPrefix(name, orphanDraftPrefix) && strings.HasSuffix(name, ".json") {
+				names = append(names, name)
+			}
+		}
+		sort.Strings(names)
+
+		for _, name := range names {
+			fullPath := filepath.Join(baseDir, name)
+			raw, err := os.ReadFile(fullPath)
+			if err == nil && len(bytesTrimSpace(raw)) > 0 {
+				items = append(items, OrphanDraftItem{
+					Kind: orphanKindDraft,
+					Key:  strings.TrimSuffix(name, ".json"),
+					Raw:  string(raw),
+				})
+			}
+		}
+	}
+
+	// 扫描 handoffs/*.json：无其他实例时全部回收；有其他实例时仍回收超过 30 秒无人认领的废弃交接文件。
+	handoffDir := filepath.Join(baseDir, handoffsDirName)
+	handoffEntries, handoffErr := os.ReadDir(handoffDir)
+	if handoffErr == nil {
+		var handoffNames []string
+		for _, entry := range handoffEntries {
+			if entry.IsDir() {
+				continue
+			}
+			name := entry.Name()
+			if !strings.HasSuffix(name, ".json") {
+				continue
+			}
+			token := strings.TrimSuffix(name, ".json")
+			if token == ownHandoff || !validHandoffTokenPattern.MatchString(token) {
+				continue
+			}
+			handoffNames = append(handoffNames, name)
+		}
+		sort.Strings(handoffNames)
+
+		for _, name := range handoffNames {
+			token := strings.TrimSuffix(name, ".json")
+			fullPath := filepath.Join(handoffDir, name)
+			if alreadyRunning {
+				info, statErr := os.Stat(fullPath)
+				if statErr != nil || now.Sub(info.ModTime()) <= abandonedHandoffAge {
+					continue
+				}
+			}
+			raw, err := os.ReadFile(fullPath)
+			if err == nil && len(bytesTrimSpace(raw)) > 0 {
+				items = append(items, OrphanDraftItem{
+					Kind: orphanKindHandoff,
+					Key:  token,
+					Raw:  string(raw),
+				})
+			}
+		}
+	}
+
+	return items, nil
+}
+
+// AckOrphanDraft 在前端确认遗留草稿已安全合并并落盘后，按类型清理对应的 drafts_*.json 或 handoffs/<token>.json。
+func (a *App) AckOrphanDraft(kind string, key string) error {
+	switch kind {
+	case orphanKindHandoff:
+		return a.AckHandoff(key)
+	case orphanKindDraft:
+		if !strings.HasPrefix(key, orphanDraftPrefix) {
+			return errors.New(errInvalidKey)
+		}
+		return a.RemoveStore(key)
+	default:
+		return errors.New(errInvalidKey)
+	}
+}
+
+// ConsumeOrphanDrafts 保留旧接口兼容：仅在唯一启动的主窗口首次调用时一次性读取并清理 drafts_*.json。
 func (a *App) ConsumeOrphanDrafts() ([]string, error) {
 	a.mu.Lock()
 	canRecover := !a.isSecondary && !a.alreadyRunning && !a.orphanConsumed
@@ -221,42 +396,14 @@ func (a *App) ConsumeOrphanDrafts() ([]string, error) {
 		return []string{}, nil
 	}
 
-	baseDir, err := a.resolveDataBaseDir()
+	items, err := a.ReadOrphanDrafts()
 	if err != nil {
 		return []string{}, err
 	}
-
-	a.storeMu.Lock()
-	defer a.storeMu.Unlock()
-
-	entries, err := os.ReadDir(baseDir)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return []string{}, nil
-		}
-		return []string{}, errors.New("无法扫描遗留草稿目录。")
-	}
-
-	var names []string
-	for _, entry := range entries {
-		if entry.IsDir() {
-			continue
-		}
-		name := entry.Name()
-		if strings.HasPrefix(name, orphanDraftPrefix) && strings.HasSuffix(name, ".json") {
-			names = append(names, name)
-		}
-	}
-	sort.Strings(names)
-
-	drafts := make([]string, 0, len(names))
-	for _, name := range names {
-		fullPath := filepath.Join(baseDir, name)
-		raw, readErr := os.ReadFile(fullPath)
-		_ = os.Remove(fullPath)
-		if readErr == nil && len(bytesTrimSpace(raw)) > 0 {
-			drafts = append(drafts, string(raw))
-		}
+	drafts := make([]string, 0, len(items))
+	for _, item := range items {
+		drafts = append(drafts, item.Raw)
+		_ = a.AckOrphanDraft(item.Kind, item.Key)
 	}
 	return drafts, nil
 }
@@ -337,7 +484,8 @@ func (a *App) SpawnWindowWithDraft(req SpawnDraftWindowRequest) error {
 	return nil
 }
 
-func (a *App) consumeHandoffFile(token string) string {
+// readHandoffFile 非破坏性地读取交接草稿内容，保留文件直到前端落盘后调用 AckHandoff 清理。
+func (a *App) readHandoffFile(token string) string {
 	if !validHandoffTokenPattern.MatchString(token) {
 		return ""
 	}
@@ -351,11 +499,17 @@ func (a *App) consumeHandoffFile(token string) string {
 	defer a.storeMu.Unlock()
 
 	raw, err := os.ReadFile(handoffPath)
-	_ = os.Remove(handoffPath)
 	if err != nil {
 		return ""
 	}
 	return string(raw)
+}
+
+func (a *App) sessionNow() time.Time {
+	if a.sessionNowFn != nil {
+		return a.sessionNowFn()
+	}
+	return time.Now()
 }
 
 func (a *App) resolveSelfExecutable() (string, error) {
@@ -376,7 +530,7 @@ func (a *App) startChildProcess(exePath string, args []string) error {
 func generateRandomHex(numBytes int) string {
 	buf := make([]byte, numBytes)
 	if _, err := rand.Read(buf); err != nil {
-		// 极端情况下回退使用进程与固定长度十六进制，避免返回空令牌。
+		// 极端情况下回退使用固定长度十六进制，避免返回空令牌。
 		return strings.Repeat("0", numBytes*2)
 	}
 	return hex.EncodeToString(buf)

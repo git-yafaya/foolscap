@@ -32,17 +32,22 @@ func main() {
 
 	wd, _ := os.Getwd()
 	launch := desktop.ParseLaunchOptions(os.Args[1:], wd)
-	tabMode := desktop.ReadSavedTabMode("")
-	useSingleInstance := !launch.NewWindow && launch.HandoffToken == "" && tabMode != "single"
 
 	alreadyRunning, releaseRunningMutex := desktop.AcquireRunningInstanceMutex()
 	defer releaseRunningMutex()
 
-	isSecondary := launch.NewWindow || launch.HandoffToken != "" || (tabMode == "single" && alreadyRunning)
+	gotPrimaryMutex := false
+	releasePrimaryMutex := func() {}
+	if !launch.ForceNewWindow() {
+		gotPrimaryMutex, releasePrimaryMutex = desktop.AcquirePrimaryWindowMutex()
+	}
+	defer releasePrimaryMutex()
+
+	isSecondary, enableSingleInstanceLock := desktop.ResolveWindowRole(launch, gotPrimaryMutex, alreadyRunning)
 	app := desktop.NewAppWithLaunch(launch, isSecondary, alreadyRunning)
 
 	var singleInstanceLock *options.SingleInstanceLock
-	if useSingleInstance {
+	if enableSingleInstanceLock {
 		singleInstanceLock = &options.SingleInstanceLock{
 			UniqueId:               singleInstanceUniqueID,
 			OnSecondInstanceLaunch: app.OnSecondInstanceLaunch,

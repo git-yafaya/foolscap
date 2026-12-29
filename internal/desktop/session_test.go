@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/options"
 )
 
 func TestParseLaunchOptions(t *testing.T) {
@@ -113,27 +116,41 @@ func TestSpawnWindowWithDraftAndSessionHandoffRoundTrip(t *testing.T) {
 		t.Fatalf("expected handoff file %s to exist: %v", handoffFile, err)
 	}
 
-	// 模拟子进程启动后调用 GetWindowSession 消费并删除交接文件。
+	// 模拟子进程启动后调用 GetWindowSession：两阶段交接下文件不得提前删除，必须等 AckHandoff 后才删除。
 	child := NewAppWithLaunch(childOpts, true, true)
 	child.dataDir = dataDir
 
 	sess := child.GetWindowSession()
-	if !sess.IsSecondary || sess.SessionID == "" || sess.HandoffDraft != draftPayload {
+	if !sess.IsSecondary || sess.SessionID == "" || sess.HandoffDraft != draftPayload || sess.HandoffToken != childOpts.HandoffToken {
 		t.Fatalf("unexpected child WindowSessionInfo: %+v", sess)
 	}
-	if _, err := os.Stat(handoffFile); !os.IsNotExist(err) {
-		t.Fatalf("expected handoff file to be removed after consumption, stat err=%v", err)
+	if _, err := os.Stat(handoffFile); err != nil {
+		t.Fatalf("expected handoff file to remain on disk until AckHandoff, stat err=%v", err)
 	}
 
-	// 验证 JSON 字段名严格符合契约。
+	// 验证 JSON 字段名严格符合契约（含 handoffToken）。
 	encoded, err := json.Marshal(sess)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{`"isSecondary":true`, `"sessionId":"`, `"handoffDraft":"`} {
+	for _, key := range []string{`"isSecondary":true`, `"sessionId":"`, `"handoffDraft":"`, `"handoffToken":"`} {
 		if !strings.Contains(string(encoded), key) {
 			t.Fatalf("WindowSessionInfo JSON missing %s: %s", key, encoded)
 		}
+	}
+
+	// 前端确认落盘后调用 AckHandoff 删除文件，且支持幂等重调、拒绝非法令牌。
+	if err := child.AckHandoff(sess.HandoffToken); err != nil {
+		t.Fatalf("AckHandoff failed: %v", err)
+	}
+	if _, err := os.Stat(handoffFile); !os.IsNotExist(err) {
+		t.Fatalf("expected handoff file to be removed after AckHandoff, stat err=%v", err)
+	}
+	if err := child.AckHandoff(sess.HandoffToken); err != nil {
+		t.Fatalf("second AckHandoff should be idempotent, got: %v", err)
+	}
+	if err := child.AckHandoff("../escape"); err == nil {
+		t.Fatal("AckHandoff should reject invalid token")
 	}
 
 	// 进程启动失败时应自动清理刚写入的交接文件，不留垃圾。
@@ -247,5 +264,181 @@ func TestDomReadyAndBringWindowToFront(t *testing.T) {
 	plain.DomReady(context.Background())
 	if plainCalls != 0 {
 		t.Fatalf("plain empty startup should not trigger extra bringFront, got %d", plainCalls)
+	}
+}
+
+func TestResolveWindowRoleMatrix(t *testing.T) {
+	token := strings.Repeat("a", 32)
+	cases := []struct {
+		name           string
+		opts           LaunchOptions
+		gotPrimary     bool
+		alreadyRunning bool
+		wantSecondary  bool
+		wantSingleLock bool
+	}{
+		{"normal_first_primary", LaunchOptions{}, true, false, false, true},
+		{"normal_primary_reclaimed_while_secondary_runs", LaunchOptions{}, true, true, false, true},
+		{"normal_second_instance_forwards", LaunchOptions{Paths: []string{`D:\a.md`}}, false, true, true, true},
+		{"normal_no_primary_mutex_falls_back_secondary", LaunchOptions{}, false, false, true, true},
+		{"explicit_new_window_even_if_got_primary", LaunchOptions{NewWindow: true}, true, false, true, false},
+		{"explicit_new_window_concurrent", LaunchOptions{NewWindow: true}, false, true, true, false},
+		{"handoff_token_alone_forces_secondary", LaunchOptions{HandoffToken: token}, true, false, true, false},
+		{"handoff_with_new_window", LaunchOptions{NewWindow: true, HandoffToken: token}, false, true, true, false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			gotSec, gotLock := ResolveWindowRole(tc.opts, tc.gotPrimary, tc.alreadyRunning)
+			if gotSec != tc.wantSecondary || gotLock != tc.wantSingleLock {
+				t.Fatalf("ResolveWindowRole(%+v, gotPrimary=%v, already=%v) = (secondary=%v, lock=%v), want (%v, %v)",
+					tc.opts, tc.gotPrimary, tc.alreadyRunning, gotSec, gotLock, tc.wantSecondary, tc.wantSingleLock)
+			}
+		})
+	}
+}
+
+func TestOnSecondInstanceLaunchRespectsLiveTabMode(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "Foolscap")
+	if err := os.MkdirAll(dataDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prefPath := filepath.Join(dataDir, preferencesFileName)
+
+	app := NewAppWithLaunch(LaunchOptions{}, false, false)
+	app.dataDir = dataDir
+	app.frontendReady = true
+
+	var presented, frontCalls int
+	var emittedPaths [][]string
+	app.presentWindowFn = func(context.Context) { presented++ }
+	app.bringFrontFn = func(bool) { frontCalls++ }
+	app.emitEventFn = func(_ context.Context, eventName string, data ...interface{}) {
+		if eventName == eventOpenPaths && len(data) == 1 {
+			if list, ok := data[0].([]string); ok {
+				emittedPaths = append(emittedPaths, list)
+			}
+		}
+	}
+
+	// 1. 多标签模式下收到外部文件：立即弹出前台并广播 open-paths。
+	if err := os.WriteFile(prefPath, []byte(`{"tabMode":"multi"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app.OnSecondInstanceLaunch(options.SecondInstanceData{Args: []string{"a.md"}, WorkingDirectory: dataDir})
+	if presented != 1 || frontCalls != 1 || len(emittedPaths) != 1 {
+		t.Fatalf("multi mode should focus and emit: presented=%d front=%d emitted=%d", presented, frontCalls, len(emittedPaths))
+	}
+
+	// 2. 运行时切换为单标签模式后收到外部文件：不先抢前闪烁主窗口，仅广播 open-paths 交给前端决定复用或新开窗口。
+	if err := os.WriteFile(prefPath, []byte(`{"tabMode":"single"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app.OnSecondInstanceLaunch(options.SecondInstanceData{Args: []string{"b.md"}, WorkingDirectory: dataDir})
+	if presented != 1 || frontCalls != 1 || len(emittedPaths) != 2 {
+		t.Fatalf("single mode with paths should emit without preemptive focus: presented=%d front=%d emitted=%d", presented, frontCalls, len(emittedPaths))
+	}
+
+	// 3. 单标签模式下无路径激活（仅点击桌面图标）：仍应立即唤醒主窗口到前台。
+	app.OnSecondInstanceLaunch(options.SecondInstanceData{Args: nil, WorkingDirectory: dataDir})
+	if presented != 2 || frontCalls != 2 || len(emittedPaths) != 2 {
+		t.Fatalf("single mode with no paths should still bring primary window to front: presented=%d front=%d emitted=%d", presented, frontCalls, len(emittedPaths))
+	}
+}
+
+func TestReadOrphanDraftsAndTwoPhaseAck(t *testing.T) {
+	dataDir := filepath.Join(t.TempDir(), "Foolscap")
+	handoffDir := filepath.Join(dataDir, handoffsDirName)
+	if err := os.MkdirAll(handoffDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	now := time.Date(2026, 12, 30, 1, 0, 0, 0, time.UTC)
+	ownToken := strings.Repeat("1", 32)
+	freshToken := strings.Repeat("2", 32)
+	staleToken := strings.Repeat("3", 32)
+
+	writeWithTime := func(path, content string, mt time.Time) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, mt, mt); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	writeWithTime(filepath.Join(dataDir, "drafts.json"), `{"primary":true}`, now.Add(-time.Minute))
+	writeWithTime(filepath.Join(dataDir, "drafts_sec1.json"), `{"id":"sec1"}`, now.Add(-time.Minute))
+	writeWithTime(filepath.Join(handoffDir, ownToken+".json"), `{"id":"own"}`, now.Add(-2*time.Minute))
+	writeWithTime(filepath.Join(handoffDir, freshToken+".json"), `{"id":"fresh"}`, now.Add(-10*time.Second))
+	writeWithTime(filepath.Join(handoffDir, staleToken+".json"), `{"id":"stale"}`, now.Add(-45*time.Second))
+
+	// 1. 副窗口永远不读取遗留草稿。
+	sec := NewAppWithLaunch(LaunchOptions{NewWindow: true}, true, true)
+	sec.dataDir = dataDir
+	sec.sessionNowFn = func() time.Time { return now }
+	if items, err := sec.ReadOrphanDrafts(); err != nil || len(items) != 0 {
+		t.Fatalf("secondary window should read 0 orphans, got %+v err=%v", items, err)
+	}
+
+	// 2. 存在其他运行实例的主窗口：不读取 drafts_*.json 或未满 30s 的交接文件，但仍回收超过 30s 的废弃交接文件且跳过自身令牌。
+	concurrentPrimary := NewAppWithLaunch(LaunchOptions{HandoffToken: ownToken}, false, true)
+	concurrentPrimary.dataDir = dataDir
+	concurrentPrimary.sessionNowFn = func() time.Time { return now }
+	staleOnly, err := concurrentPrimary.ReadOrphanDrafts()
+	if err != nil || len(staleOnly) != 1 || staleOnly[0].Kind != orphanKindHandoff || staleOnly[0].Key != staleToken {
+		t.Fatalf("concurrent primary should recover only >30s stale handoff, got %+v err=%v", staleOnly, err)
+	}
+	// 非破坏性读取：文件仍在磁盘上。
+	if _, err := os.Stat(filepath.Join(handoffDir, staleToken+".json")); err != nil {
+		t.Fatalf("ReadOrphanDrafts must not delete stale handoff before ack: %v", err)
+	}
+
+	// 3. 唯一运行的主窗口：读取全部 drafts_*.json 与全部非自身 handoffs/*.json，且不提前删除。
+	solePrimary := NewAppWithLaunch(LaunchOptions{HandoffToken: ownToken}, false, false)
+	solePrimary.dataDir = dataDir
+	solePrimary.sessionNowFn = func() time.Time { return now }
+	allItems, err := solePrimary.ReadOrphanDrafts()
+	if err != nil || len(allItems) != 3 {
+		t.Fatalf("sole primary expected 3 orphan items (1 draft + 2 handoffs), got %+v err=%v", allItems, err)
+	}
+	if allItems[0].Kind != orphanKindDraft || allItems[0].Key != "drafts_sec1" ||
+		allItems[1].Kind != orphanKindHandoff || allItems[1].Key != freshToken ||
+		allItems[2].Kind != orphanKindHandoff || allItems[2].Key != staleToken {
+		t.Fatalf("unexpected orphan item order/keys: %+v", allItems)
+	}
+
+	// 再次读取仍能看到未确认的条目（模拟落盘失败后重启可重试恢复）。
+	again, err := solePrimary.ReadOrphanDrafts()
+	if err != nil || len(again) != 3 {
+		t.Fatalf("un-acked orphan items must remain readable on retry, got %d err=%v", len(again), err)
+	}
+
+	// 4. AckOrphanDraft 校验类型与前缀安全，禁止删除主 drafts.json 或未知类型。
+	if err := solePrimary.AckOrphanDraft("draft", "drafts"); err == nil {
+		t.Fatal("AckOrphanDraft must reject primary drafts key")
+	}
+	if err := solePrimary.AckOrphanDraft("draft", "preferences"); err == nil {
+		t.Fatal("AckOrphanDraft must reject non-drafts_ key")
+	}
+	if err := solePrimary.AckOrphanDraft("unknown", "drafts_sec1"); err == nil {
+		t.Fatal("AckOrphanDraft must reject unknown kind")
+	}
+
+	for _, item := range allItems {
+		if err := solePrimary.AckOrphanDraft(item.Kind, item.Key); err != nil {
+			t.Fatalf("AckOrphanDraft(%s, %s) failed: %v", item.Kind, item.Key, err)
+		}
+	}
+	remaining, err := solePrimary.ReadOrphanDrafts()
+	if err != nil || len(remaining) != 0 {
+		t.Fatalf("expected 0 orphan items after acking all, got %+v err=%v", remaining, err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "drafts.json")); err != nil {
+		t.Fatalf("primary drafts.json must remain intact: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(handoffDir, ownToken+".json")); err != nil {
+		t.Fatalf("own handoff file must remain untouched by orphan cleanup: %v", err)
 	}
 }

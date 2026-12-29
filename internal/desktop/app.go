@@ -216,9 +216,16 @@ type App struct {
 	uploadedBlobs       map[string]*uploadBlobSlot
 	blobNowFn           func() time.Time
 	maxBlobUploadBytes  int64
-	blobReleaseTimer    *time.Timer
+	blobReleaseTimer    releaseTimer
 	blobReleaseDelay    time.Duration
 	blobReleaseMemoryFn func()
+	newReleaseTimer     func(d time.Duration, fn func()) releaseTimer
+	sessionNowFn        func() time.Time
+	storeNowFn          func() time.Time
+	storeLockMutexName  string
+	createBackupFileFn  func(baseDir string, raw []byte, now time.Time) (string, error)
+	presentWindowFn     func(ctx context.Context)
+	emitEventFn         func(ctx context.Context, eventName string, optionalData ...interface{})
 	startupPaths        []string
 	frontendReady       bool
 	allowClose          bool
@@ -297,21 +304,36 @@ func (a *App) OnSecondInstanceLaunch(data options.SecondInstanceData) {
 	a.mu.Lock()
 	ctx := a.ctx
 	ready := a.frontendReady
+	presentFn := a.presentWindowFn
+	emitFn := a.emitEventFn
 	if !ready && len(paths) > 0 {
 		a.startupPaths = appendUniquePaths(a.startupPaths, paths)
 	}
 	a.mu.Unlock()
 
-	if ctx == nil {
+	if ctx == nil && presentFn == nil && emitFn == nil {
 		return
 	}
-	if runtime.WindowIsMinimised(ctx) {
-		runtime.WindowUnminimise(ctx)
+
+	// 实时读取最新标签页模式：单标签模式收到外部文件且前端已就绪时，不抢先置前主窗口，交由前端决定复用空白页置前或新开独立窗口。
+	tabMode := a.readLiveTabMode()
+	if shouldFocusOnSecondInstance(tabMode, ready, len(paths)) {
+		if presentFn != nil {
+			presentFn(ctx)
+		} else if ctx != nil {
+			if runtime.WindowIsMinimised(ctx) {
+				runtime.WindowUnminimise(ctx)
+			}
+			runtime.WindowShow(ctx)
+		}
+		a.BringWindowToFront()
 	}
-	runtime.WindowShow(ctx)
-	a.BringWindowToFront()
 	if ready && len(paths) > 0 {
-		runtime.EventsEmit(ctx, eventOpenPaths, paths)
+		if emitFn != nil {
+			emitFn(ctx, eventOpenPaths, paths)
+		} else if ctx != nil {
+			runtime.EventsEmit(ctx, eventOpenPaths, paths)
+		}
 	}
 }
 
