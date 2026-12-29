@@ -805,3 +805,312 @@ test('#13 单标签外部打开文件前台激活策略 + #9.4 草稿光标/滚�
     { name: '未命名', cursor: 5, scrollTop: 180, readerPage: 3 },
   ])
 })
+
+test('#21 关闭“恢复上次会话”时，从独立窗口更新生成的 preserveOnce 孤儿草稿仅恢复一次且不打开普通孤儿', async () => {
+  const mock = createDesktopMock()
+  const acked = []
+  const orphans = [
+    {
+      kind: 'draft',
+      key: 'drafts_sec_update',
+      raw: JSON.stringify({
+        docs: [{ name: '独立窗口草稿.md', path: null, encoding: 'utf-8', eol: '\n', text: '更新前未保存', dirty: true }],
+        active: 0,
+        preserveOnce: true,
+      }),
+    },
+    {
+      kind: 'draft',
+      key: 'drafts_sec_crash',
+      raw: JSON.stringify({
+        docs: [{ name: '普通孤儿.md', path: null, encoding: 'utf-8', eol: '\n', text: '不应打开', dirty: true }],
+        active: 0,
+      }),
+    },
+  ]
+  mock.platform.readOrphanDrafts = async () => orphans.filter((item) => !acked.includes(item.key))
+  mock.platform.ackOrphanDraft = async (kind, key) => { acked.push(key) }
+
+  const preferences = await loadPreferences({ platform: mock.platform, onError: assert.fail })
+  await preferences.set('restoreSession', false)
+
+  // 1. 更新重启：只恢复带 preserveOnce 的独立窗口草稿，并清理该源文件，不写入主 drafts.json
+  const ws1 = createWorkspace()
+  const drafts1 = createDrafts({ workspace: ws1, platform: mock.platform, preferences, notify: () => {} })
+  await drafts1.restore()
+  assert.deepEqual(ws1.docs.map((d) => d.name), ['独立窗口草稿.md'])
+  assert.equal(ws1.active.content.toString(), '更新前未保存')
+  assert.deepEqual(acked, ['drafts_sec_update'])
+  assert.equal(mock.storage.has('drafts'), false)
+
+  // 2. 再次冷启动：一次性草稿已清理，不再重复恢复，普通孤儿仍不打开
+  const ws2 = createWorkspace()
+  const drafts2 = createDrafts({ workspace: ws2, platform: mock.platform, preferences, notify: () => {} })
+  await drafts2.restore()
+  assert.deepEqual(ws2.docs.map((d) => d.name), ['未命名'])
+})
+
+test('#23 草稿读取失败防覆盖保护、重试恢复、损坏备份提示与首次启动缺失兼容', async () => {
+  // 1. 持续 I/O 读取失败：绝不覆盖或删除原 drafts.json，输入新内容后保持退出风险保护
+  {
+    const notices = []
+    const storage = new Map([['drafts', JSON.stringify({ docs: [{ name: '旧草稿.md', path: null, text: '珍贵旧内容', dirty: true }], active: 0 })]])
+    let failRead = true
+    let writeCalls = 0
+    let removeCalls = 0
+    const platform = {
+      loadDraftsStore: async (key) => {
+        if (failRead) throw new Error('EACCES: locked')
+        return { status: 'ok', backupPath: '', raw: storage.get(key) ?? '' }
+      },
+      store: async (k, v) => { writeCalls++; storage.set(k, JSON.stringify(v)) },
+      removeStore: async (k) => { removeCalls++; storage.delete(k) },
+    }
+    const ws = createWorkspace()
+    const drafts = createDrafts({ workspace: ws, platform, notify: (m) => notices.push(m), retryDelay: 0 })
+    await drafts.restore()
+    assert.equal(drafts.readBlocked, true)
+    assert.ok(notices.some((m) => m.includes('暂停覆盖写入')))
+
+    ws.update(ws.active, { content: Text.of(['新输入内容']) })
+    assert.equal(drafts.atRisk, true)
+    assert.equal(await drafts.flush(), false)
+    await drafts.cleanup()
+    assert.equal(writeCalls, 0)
+    assert.equal(removeCalls, 0)
+
+    // 下次启动锁解除后原草稿完整恢复
+    failRead = false
+    const wsNext = createWorkspace()
+    const draftsNext = createDrafts({ workspace: wsNext, platform, notify: () => {}, retryDelay: 0 })
+    await draftsNext.restore()
+    assert.equal(wsNext.active.content.toString(), '珍贵旧内容')
+  }
+
+  // 2. 瞬时失败一次后重试成功：正常恢复原草稿
+  {
+    let attempts = 0
+    const platform = {
+      loadDraftsStore: async () => {
+        attempts++
+        if (attempts === 1) throw new Error('EBUSY')
+        return { status: 'ok', backupPath: '', raw: JSON.stringify({ docs: [{ name: 'retry.md', path: null, text: '重试成功', dirty: true }], active: 0 }) }
+      },
+      store: async () => {},
+    }
+    const ws = createWorkspace()
+    const drafts = createDrafts({ workspace: ws, platform, notify: () => {}, retryDelay: 0 })
+    await drafts.restore()
+    assert.equal(attempts, 2)
+    assert.equal(drafts.readBlocked, false)
+    assert.equal(ws.active.content.toString(), '重试成功')
+  }
+
+  // 3. 草稿损坏已备份：提示备份路径且后续新草稿正常写入；首次缺失静默无提示
+  {
+    const notices = []
+    const stored = new Map()
+    const platform = {
+      loadDraftsStore: async () => ({ status: 'corrupt_backed_up', backupPath: 'C:\\AppData\\drafts.corrupt-20261230.json', raw: '' }),
+      store: async (k, v) => { stored.set(k, v) },
+    }
+    const ws = createWorkspace()
+    const drafts = createDrafts({ workspace: ws, platform, notify: (m) => notices.push(m), retryDelay: 0 })
+    await drafts.restore()
+    assert.equal(drafts.readBlocked, false)
+    assert.ok(notices.some((m) => m.includes('drafts.corrupt-20261230.json')))
+    ws.update(ws.active, { content: Text.of(['新草稿']) })
+    assert.equal(await drafts.flush(), true)
+    assert.ok(stored.has('drafts'))
+
+    const missingNotices = []
+    const wsMissing = createWorkspace()
+    await createDrafts({
+      workspace: wsMissing,
+      platform: { loadDraftsStore: async () => ({ status: 'missing', backupPath: '', raw: '' }), store: async () => {} },
+      notify: (m) => missingNotices.push(m),
+      retryDelay: 0,
+    }).restore()
+    assert.deepEqual(missingNotices, [])
+    assert.equal(wsMissing.active.name, '未命名')
+  }
+})
+
+test('#31 移动光标/滚动仅写入轻量 view_state 不重写大文档正文，重启正常合并且兼容旧版草稿位置', async () => {
+  const fileA = makeFile('big.md', '# 大文档\n正文内容')
+  const mock = createDesktopMock({ diskFiles: [fileA] })
+  const ws = createWorkspace()
+  ws.addBlank()
+  ws.update(ws.active, { content: Text.of(['初始脏正文']) })
+  const doc = ws.active
+
+  let currentView = { cursor: 2, scrollTop: 40, readerPage: 0 }
+  const drafts = createDrafts({
+    workspace: ws,
+    platform: mock.platform,
+    notify: () => {},
+    getViewState: () => currentView,
+    viewStateDelay: 5,
+  })
+  await drafts.flush()
+  assert.ok(mock.storage.has('drafts'))
+
+  // 用禁止 toString() 的代理正文验证 scheduleViewState / flushViewState 绝不序列化正文，也不重写 drafts 键
+  const prevEventsLen = mock.events.length
+  const origContent = doc.content
+  doc.content = {
+    length: origContent.length,
+    eq: (other) => origContent.eq(other),
+    toString: () => { throw new Error('移动光标/滚动不应序列化正文！') },
+  }
+  currentView = { cursor: 5, scrollTop: 260, readerPage: 2 }
+  drafts.scheduleViewState()
+  await new Promise((resolve) => setTimeout(resolve, 25))
+  const newWrites = mock.events.slice(prevEventsLen)
+  assert.deepEqual(newWrites, ['store:view_state'])
+  assert.ok(mock.storage.has('view_state'))
+  doc.content = origContent
+
+  // 重启后从 view_state 合并最新光标/滚动/页码
+  const restoredViews = []
+  const ws2 = createWorkspace()
+  const drafts2 = createDrafts({
+    workspace: ws2,
+    platform: mock.platform,
+    notify: () => {},
+    applyViewState: (d, state) => restoredViews.push({ name: d.name, ...state }),
+  })
+  await drafts2.restore()
+  assert.deepEqual(restoredViews, [{ name: '未命名', cursor: 5, scrollTop: 260, readerPage: 2 }])
+
+  // 旧版仅有 drafts.json 内嵌位置（无 view_state）仍正常读取
+  mock.storage.delete('view_state')
+  mock.storage.set('drafts', JSON.stringify({
+    docs: [{ name: 'legacy.md', path: null, encoding: 'utf-8', eol: '\n', text: '旧正文', dirty: true, cursor: 3, scrollTop: 120, readerPage: 1 }],
+    active: 0,
+  }))
+  const legacyViews = []
+  const wsLegacy = createWorkspace()
+  await createDrafts({
+    workspace: wsLegacy,
+    platform: mock.platform,
+    notify: () => {},
+    applyViewState: (d, state) => legacyViews.push({ name: d.name, ...state }),
+  }).restore()
+  assert.deepEqual(legacyViews, [{ name: 'legacy.md', cursor: 3, scrollTop: 120, readerPage: 1 }])
+})
+
+test('#32 与 #47：拖出标签、切单标签和恢复关闭标签保留实时视图位置；拖出等待期间有编辑则保留原标签', async () => {
+  const fileA = makeFile('a.md', '# A\n内容A')
+  const fileB = makeFile('b.md', '# B\n内容B')
+  const mock = createDesktopMock({ diskFiles: [fileA, fileB] })
+  const preferences = await loadPreferences({ platform: mock.platform, onError: assert.fail })
+  const workspace = createWorkspace()
+  const viewByDoc = new Map()
+  const appliedViews = []
+  const files = createFiles({
+    workspace,
+    platform: mock.platform,
+    preferences,
+    confirm: async () => 'discard',
+    notify: (m) => mock.notices.push(m),
+    getViewState: (doc) => viewByDoc.get(doc) ?? { cursor: 0, scrollTop: 0, readerPage: 0 },
+    applyViewState: (doc, state) => appliedViews.push({ name: doc.name, ...state }),
+  })
+
+  files.openLoaded([fileA, fileB])
+  const [docA, docB] = workspace.docs
+  viewByDoc.set(docA, { cursor: 6, scrollTop: 140, readerPage: 1 })
+  viewByDoc.set(docB, { cursor: 8, scrollTop: 280, readerPage: 2 })
+
+  // 1. #32 拖出标签携带实时光标/滚动/阅读页码
+  assert.equal(await files.detachTab(docB), true)
+  const detached = JSON.parse(mock.spawnedDrafts[0].draftJson)
+  assert.equal(detached.cursor, 8)
+  assert.equal(detached.scrollTop, 280)
+  assert.equal(detached.readerPage, 2)
+
+  // 2. #32 关闭标签并用 Ctrl+Shift+T 恢复 -> 保留关闭前的位置
+  files.openLoaded([fileB])
+  const docB2 = workspace.docs.find((d) => d.name === 'b.md')
+  viewByDoc.set(docB2, { cursor: 4, scrollTop: 95, readerPage: 3 })
+  assert.equal(await files.close(docB2), true)
+  assert.equal(await files.reopenClosed(), true)
+  assert.deepEqual(appliedViews.at(-1), { name: 'b.md', cursor: 4, scrollTop: 95, readerPage: 3 })
+
+  // 3. #47 拖出标签等待新窗口期间继续输入 -> 不移除原标签并提示，避免丢失输入
+  let releaseSpawn
+  mock.platform.spawnWindowWithDraft = async (req) => {
+    mock.spawnedDrafts.push(req)
+    await new Promise((resolve) => { releaseSpawn = resolve })
+    return true
+  }
+  const targetDoc = workspace.docs.find((d) => d.name === 'b.md')
+  const detachPromise = files.detachTab(targetDoc)
+  workspace.update(targetDoc, { content: Text.of(['# B\n等待期间新输入的文字']) })
+  releaseSpawn()
+  assert.equal(await detachPromise, false)
+  assert.ok(workspace.docs.includes(targetDoc), '等待期间修改过的原标签必须保留')
+  assert.equal(targetDoc.content.toString(), '# B\n等待期间新输入的文字')
+  assert.ok(mock.notices.some((m) => m.includes('b.md') && m.includes('保留原标签')))
+})
+
+test('#46 超过 1600 万字符的未保存交接文档：崩溃前保留交接文件，保存或显式关闭后确认清理避免重复打开', async () => {
+  const token = 'ffeeddccbbaa99887766554433221100'
+  const makeHugeHandoff = () => ({
+    isSecondary: true,
+    sessionId: 'huge1',
+    handoffToken: token,
+    handoffDraft: JSON.stringify({
+      name: '超大未保存.txt',
+      path: null,
+      encoding: 'utf-8',
+      eol: '\n',
+      text: 'x',
+      dirty: true,
+    }),
+  })
+
+  // 1. 超过上限时 restore 后不立即 ack（保留崩溃恢复能力），显式关闭 cleanup 后立即 ackHandoff
+  {
+    const acked = []
+    const mock = createDesktopMock()
+    mock.platform.ackHandoff = async (t) => { acked.push(t) }
+    const ws = createWorkspace()
+    const origAdd = ws.add.bind(ws)
+    ws.add = (doc, opts) => {
+      // 模拟超过 16,000,000 字符的超大文本长度
+      doc.content = { length: 16_500_000, eq: () => false, toString: () => { throw new Error('不应序列化超大脏文档') } }
+      return origAdd(doc, opts)
+    }
+    const drafts = createDrafts({ workspace: ws, platform: mock.platform, notify: () => {}, session: makeHugeHandoff() })
+    await drafts.restore()
+    assert.deepEqual(acked, [], '未保存且超限时不可立即删交接文件，确保崩溃后仍可恢复')
+    assert.equal(drafts.atRisk, true)
+
+    await drafts.cleanup()
+    assert.deepEqual(acked, [token], '显式保存或放弃关闭后必须 ackHandoff 防止下次重复打开')
+  }
+
+  // 2. 用户保存成功后 flush() 成功 -> 立即 ackHandoff
+  {
+    const acked = []
+    const mock = createDesktopMock()
+    mock.platform.ackHandoff = async (t) => { acked.push(t) }
+    const ws = createWorkspace()
+    const origAdd = ws.add.bind(ws)
+    ws.add = (doc, opts) => {
+      doc.content = { length: 16_500_000, eq: (o) => o === doc.content, toString: () => { throw new Error('不应序列化') } }
+      return origAdd(doc, opts)
+    }
+    const drafts = createDrafts({ workspace: ws, platform: mock.platform, notify: () => {}, session: makeHugeHandoff() })
+    await drafts.restore()
+    assert.deepEqual(acked, [])
+
+    // 模拟已存盘变成干净有路径文件
+    const doc = ws.active
+    ws.update(doc, { path: 'C:\\docs\\huge.txt', saved: { content: doc.content, encoding: doc.encoding, eol: doc.eol } })
+    assert.equal(await drafts.flush(), true)
+    assert.deepEqual(acked, [token], '存盘后草稿落盘成功，立即清理交接文件')
+  }
+})

@@ -309,3 +309,77 @@ test('输入法括号自动补全防撞车：2 字符成对提交、compositione
   assert.equal(typeOver.text, '()')
   assert.equal(typeOver.cursor, 2)
 })
+
+test('#45 只有数字加点/孤立符号的行按回车绝不误删，嵌套空清单逐级回退，上方新建代码块正常补全结尾，且不干扰输入法选词回车', () => {
+  // 1. 纯数字加点/括号或孤立连字符按回车不被清空（handleSmartEnter 返回 false 交由默认换行）
+  for (const sample of ['2024.', '12.', '1)', '-', '*', '+', '价格\n12.', '价格\n12. ']) {
+    const h = createHarness(sample)
+    assert.equal(h.enter(), false, `不应拦截并清空：${JSON.stringify(sample)}`)
+    assert.equal(h.text, sample)
+  }
+
+  // 2. 嵌套空无序/任务/引用/制表符清单：每按一次回车只退一级，到最外层再清空
+  const nested2 = createHarness('- a\n  - ')
+  assert.equal(nested2.enter(), true)
+  assert.equal(nested2.text, '- a\n- ')
+  assert.equal(nested2.enter(), true)
+  assert.equal(nested2.text, '- a\n')
+
+  const nested3 = createHarness('- a\n  - b\n    - ')
+  assert.equal(nested3.enter(), true)
+  assert.equal(nested3.text, '- a\n  - b\n  - ')
+  assert.equal(nested3.enter(), true)
+  assert.equal(nested3.text, '- a\n  - b\n- ')
+  assert.equal(nested3.enter(), true)
+  assert.equal(nested3.text, '- a\n  - b\n')
+
+  const nestedTask = createHarness('- [ ] a\n  - [ ] ')
+  assert.equal(nestedTask.enter(), true)
+  assert.equal(nestedTask.text, '- [ ] a\n- [ ] ')
+  assert.equal(nestedTask.enter(), true)
+  assert.equal(nestedTask.text, '- [ ] a\n')
+
+  const nestedQuote = createHarness('> - a\n>   - ')
+  assert.equal(nestedQuote.enter(), true)
+  assert.equal(nestedQuote.text, '> - a\n> - ')
+  assert.equal(nestedQuote.enter(), true)
+  assert.equal(nestedQuote.text, '> - a\n> ')
+
+  const nestedTab = createHarness('- a\n\t- ')
+  assert.equal(nestedTab.enter(), true)
+  assert.equal(nestedTab.text, '- a\n- ')
+  assert.equal(nestedTab.enter(), true)
+  assert.equal(nestedTab.text, '- a\n')
+
+  // 3. 在已有代码块上方新建 ```js 并回车时，自动补全结尾而不吞并下方正文与代码块
+  const aboveLangBlock = createHarness('```js\n\n中间正文\n\n```py\nprint(1)\n```', {
+    selection: EditorSelection.cursor(5),
+  })
+  assert.equal(aboveLangBlock.enter(), true)
+  assert.equal(aboveLangBlock.text, '```js\n\n```\n\n中间正文\n\n```py\nprint(1)\n```')
+  assert.equal(aboveLangBlock.cursor, 6)
+
+  // 下方是成对的无语言代码块时同样必须补全结尾
+  const abovePlainBlock = createHarness('```js\n\n正文\n\n```\nfoo\n```', {
+    selection: EditorSelection.cursor(5),
+  })
+  assert.equal(abovePlainBlock.enter(), true)
+  assert.equal(abovePlainBlock.text, '```js\n\n```\n\n正文\n\n```\nfoo\n```')
+
+  // 自身已闭合且下方另有代码块时，只换行落入中间行、不重复生成尾栏
+  const alreadyClosed = createHarness('```js\nconst x = 1\n```\n\n```py\nprint(1)\n```', {
+    selection: EditorSelection.cursor(5),
+  })
+  assert.equal(alreadyClosed.enter(), true)
+  assert.equal(alreadyClosed.text, '```js\n\nconst x = 1\n```\n\n```py\nprint(1)\n```')
+
+  // 4. 中文输入法组字/选词期间按回车绝不拦截
+  const imeTask = createHarness('- [ ] 选词中')
+  assert.equal(handleSmartEnter({ state: imeTask.state, dispatch: imeTask.view.dispatch, composing: true }), false)
+  assert.equal(handleSmartEnter({ state: imeTask.state, dispatch: imeTask.view.dispatch, compositionStarted: true }), false)
+  assert.equal(imeTask.text, '- [ ] 选词中')
+
+  const imeFence = createHarness('```js')
+  assert.equal(handleSmartEnter({ state: imeFence.state, dispatch: imeFence.view.dispatch, composing: true }), false)
+  assert.equal(imeFence.text, '```js')
+})

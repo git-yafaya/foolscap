@@ -1,16 +1,18 @@
-// 本模块负责编辑区的红笔校对渲染（划线 / 更改 / 备注）、行内角标、编辑实时偏移映射及右键菜单。
+// 本模块负责编辑区的红笔校对渲染（划线 / 更改 / 备注）、行内角标、编辑实时偏移映射、撤销恢复及右键菜单。
+import { invertedEffects } from '@codemirror/commands'
 import { StateEffect, StateField } from '@codemirror/state'
 import { Decoration, EditorView, WidgetType } from '@codemirror/view'
-import { detachString, findAnnotationAt, sanitizeAnnotation } from '../core/annotations.js'
+import { MAX_QUOTE_LENGTH, detachString, findAnnotationAt, sanitizeAnnotation } from '../core/annotations.js'
 import { openMenu } from '../ui/menu.js'
 
 export { findAnnotationAt }
 
-const MAX_MAPPED_QUOTE = 2000
 const CONTEXT_SLICE = 24
 const MAX_REPLACE_BADGE_CHARS = 18
 
 export const setAnnotationsEffect = StateEffect.define()
+export const removeAnnotationEffect = StateEffect.define()
+export const restoreAnnotationsEffect = StateEffect.define()
 
 const markLine = Decoration.mark({ class: 'cm-redpen cm-redpen-mark' })
 const markReplace = Decoration.mark({ class: 'cm-redpen cm-redpen-replace' })
@@ -39,30 +41,59 @@ function formatReplacementPreview(replacement) {
   return flat.length > MAX_REPLACE_BADGE_CHARS ? `${flat.slice(0, MAX_REPLACE_BADGE_CHARS - 1)}…` : flat
 }
 
-/** 追踪当前文档红笔标注的 StateField，编辑正文时自动重算偏移并丢弃已被完全删空的标注。 */
+/** 追踪当前文档红笔标注的 StateField，编辑正文时自动重算偏移，并通过 invertedEffects 接入撤销与重做栈。 */
 export const redPenState = StateField.define({
   create: () => [],
   update(value, tr) {
+    // 撤销/重做可能将多次事务的倒置效果合并到同一事务，必须应用最后一条恢复快照。
+    let restored = null
     for (const effect of tr.effects) {
-      if (effect.is(setAnnotationsEffect)) {
-        return normalizeList(tr.state.doc, effect.value)
+      if (effect.is(restoreAnnotationsEffect)) restored = effect.value
+    }
+    if (restored !== null) {
+      return normalizeList(tr.state.doc, restored)
+    }
+
+    let setList = null
+    for (const effect of tr.effects) {
+      if (effect.is(setAnnotationsEffect)) setList = effect.value
+    }
+    if (setList !== null) {
+      return normalizeList(tr.state.doc, setList)
+    }
+
+    let removedIds = null
+    for (const effect of tr.effects) {
+      if (effect.is(removeAnnotationEffect) && effect.value) {
+        if (!removedIds) removedIds = new Set()
+        removedIds.add(effect.value)
       }
     }
-    if (!tr.docChanged || !value.length) return value
+
+    let base = value
+    let changed = false
+    if (removedIds && value.length) {
+      base = value.filter((item) => !removedIds.has(item.id))
+      if (base.length !== value.length) changed = true
+    }
+
+    if (!tr.docChanged) {
+      return changed ? base : value
+    }
+    if (!base.length) return changed ? [] : value
 
     const { doc } = tr.state
     const len = doc.length
-    let changed = false
     const mapped = []
 
-    for (const item of value) {
+    for (const item of base) {
       const nextFrom = tr.changes.mapPos(item.from, 1)
       const nextTo = tr.changes.mapPos(item.to, -1)
       if (nextTo <= nextFrom || nextFrom >= len) {
         changed = true
         continue
       }
-      const clampedTo = Math.min(len, nextTo, nextFrom + MAX_MAPPED_QUOTE)
+      const clampedTo = Math.min(len, nextTo, nextFrom + MAX_QUOTE_LENGTH)
       const nextQuote = doc.sliceString(nextFrom, clampedTo)
       if (!nextQuote.trim()) {
         changed = true
@@ -87,6 +118,17 @@ export const redPenState = StateField.define({
     mapped.sort((a, b) => a.from - b.from || a.to - b.to || a.createdAt - b.createdAt)
     return mapped
   },
+  provide: () =>
+    invertedEffects.of((tr) => {
+      const prev = tr.startState.field(redPenState, false)
+      const next = tr.state.field(redPenState, false)
+      if (!prev || prev === next) return []
+      const tracked =
+        tr.docChanged ||
+        tr.effects.some((effect) => effect.is(removeAnnotationEffect) || effect.is(restoreAnnotationsEffect))
+      if (!tracked) return []
+      return [restoreAnnotationsEffect.of(prev.map((item) => ({ ...item })))]
+    }),
 })
 
 class NoteBadgeWidget extends WidgetType {

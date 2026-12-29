@@ -2,13 +2,40 @@
 import { applyChange, decodeAgain, fromDraft, isDirty, isPristine, openDocument, savedChange, snapshot, toDraft } from '../core/document.js'
 import { LINE_ENDINGS, labelOf } from '../core/encoding.js'
 import { doesFilenameMatchLanguage, preferredExtension, replaceFilenameExtension } from '../core/languages.js'
-import { RAW_BYTES_RELEASE_THRESHOLD, fileBaseName, samePath } from '../core/paths.js'
+import { RAW_BYTES_RELEASE_THRESHOLD, fileBaseName, normalizePathKey, samePath } from '../core/paths.js'
 
 const MAX_RECENT_FILES = 10
 const MAX_CLOSED_TABS = 20
 // 关闭超大脏/无路径文档时拒绝把整篇字符串留在撤回栈里，防止关掉 100 MiB 标签后内存不释放。
 const MAX_CLOSED_TAB_TEXT_LENGTH = 4_000_000
+const WIN_UNC_PATH_RE = /^[\\/]{2}(?![.?][\\/])[^\\/]+[\\/][^\\/]+/
 const hasExtension = (name) => /\.[^./\\]+$/.test(name)
+
+const nonNegativeInt = (value) => {
+  const n = Math.trunc(Number(value))
+  return Number.isFinite(n) && n > 0 ? n : 0
+}
+
+const nonNegativeScroll = (value) => {
+  const n = Number(value)
+  return Number.isFinite(n) && n > 0 ? Math.round(n) : 0
+}
+
+/** 规范化文件路径键，支持 Windows 盘符与 UNC 网络共享路径忽略大小写与斜杠差异。 */
+function normalizeFilePathKey(filePath) {
+  if (typeof filePath !== 'string') return ''
+  const trimmed = filePath.trim()
+  if (!trimmed) return ''
+  return WIN_UNC_PATH_RE.test(trimmed) ? trimmed.replaceAll('/', '\\').toLowerCase() : normalizePathKey(trimmed)
+}
+
+/** 判断两个文件路径是否指向同一文件（兼容 Windows 盘符与 UNC 网络共享路径）。 */
+function sameFilePath(a, b) {
+  if (samePath(a, b)) return true
+  const keyA = normalizeFilePathKey(a)
+  const keyB = normalizeFilePathKey(b)
+  return Boolean(keyA && keyB) && keyA === keyB
+}
 
 /** 计算保存对话框的建议文件名，使未命名文档与“另存为”自动匹配当前语言的标准后缀。 */
 function resolveSaveName(doc, { saveAs }) {
@@ -24,25 +51,54 @@ function resolveSaveName(doc, { saveAs }) {
   return doc.name
 }
 
-export function createFiles({ workspace, platform, preferences, confirm, notify }) {
+export function createFiles({ workspace, platform, preferences, confirm, notify, getViewState, applyViewState }) {
   const closedTabs = []
+  const inFlightSaves = new WeakMap()
   let syncingExternal = false
 
-  /** 将已打开或保存的本地路径置顶写入最近打开列表（去重且最多 10 条）。 */
+  /** 采样文档当前的光标、滚动位置与分页阅读页码，返回带最新位置的浅拷贝用于草稿序列化。 */
+  function withCurrentViewState(doc) {
+    const view = typeof getViewState === 'function' ? getViewState(doc) : null
+    if (!view) return doc
+    return {
+      ...doc,
+      cursor: nonNegativeInt(view.cursor ?? doc.cursor),
+      scrollTop: nonNegativeScroll(view.scrollTop ?? doc.scrollTop),
+      readerPage: nonNegativeInt(view.readerPage ?? doc.readerPage),
+    }
+  }
+
+  /** 将批量读取中失败的文件名与原因汇总提示用户（单条保持原提示，多条合并避免后者覆盖前者）。 */
+  function reportBatchErrors(errors) {
+    const list = Array.isArray(errors) ? errors.map((item) => String(item ?? '').trim()).filter(Boolean) : []
+    if (!list.length) return
+    if (list.length === 1) notify(list[0])
+    else notify(`部分文件无法打开（${list.length} 个）：${list.join('；')}`)
+  }
+
+  /** 将已打开或保存的本地路径置顶写入最近打开列表（多窗口通过原子增量合并去重且最多 10 条）。 */
   function recordRecent(filePath) {
     if (!preferences || !filePath) return
     const trimmed = String(filePath).trim()
     if (!trimmed) return
+    if (typeof preferences.addRecentFile === 'function') {
+      void preferences.addRecentFile(trimmed)
+      return
+    }
     const current = preferences.get('recentFiles') ?? []
-    const next = [trimmed, ...current.filter((item) => !samePath(item, trimmed))].slice(0, MAX_RECENT_FILES)
+    const next = [trimmed, ...current.filter((item) => !sameFilePath(item, trimmed))].slice(0, MAX_RECENT_FILES)
     preferences.set('recentFiles', next)
   }
 
-  /** 从最近打开列表中移除失效路径。 */
+  /** 从最近打开列表中移除失效路径（多窗口通过原子移除避免覆盖其他窗口记录）。 */
   function removeRecent(filePath) {
     if (!preferences || !filePath) return
+    if (typeof preferences.removeRecentFile === 'function') {
+      void preferences.removeRecentFile(filePath)
+      return
+    }
     const current = preferences.get('recentFiles') ?? []
-    const next = current.filter((item) => !samePath(item, filePath))
+    const next = current.filter((item) => !sameFilePath(item, filePath))
     if (next.length !== current.length) preferences.set('recentFiles', next)
   }
 
@@ -59,10 +115,23 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
     return null
   }
 
+  /** 按路径批量读取文件，优先使用支持部分成功与错误收集的 readFilesByPathsBatch。 */
+  async function readPathsBatch(paths) {
+    if (!paths?.length) return { files: [], errors: [] }
+    if (typeof platform.readFilesByPathsBatch === 'function') {
+      const res = await platform.readFilesByPathsBatch(paths)
+      return {
+        files: Array.isArray(res?.files) ? res.files : [],
+        errors: Array.isArray(res?.errors) ? res.errors : [],
+      }
+    }
+    return { files: (await platform.readFilesByPaths(paths)) ?? [], errors: [] }
+  }
+
   const canReadDisk = () =>
     typeof platform.canReadPaths === 'function'
       ? platform.canReadPaths()
-      : Boolean(platform.readFilesByPaths || platform.readFileByPath)
+      : Boolean(platform.readFilesByPathsBatch || platform.readFilesByPaths || platform.readFileByPath)
 
   const canSpawn = () => Boolean(platform.canSpawnWindow?.())
   const isSingleWindowMode = () => preferences?.get('tabMode') === 'single' && canSpawn()
@@ -75,15 +144,16 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
     }
   }
 
-  /** 检查单个本地路径是否仍然存在，避免在单标签模式下为空路径白白拉起新窗口。 */
-  async function diskFileExists(filePath) {
-    if (!filePath) return false
+  /** 查询单个路径在磁盘上的状态：'exists' | 'missing' | 'unknown'；无法取得状态时不误判为不存在。 */
+  async function checkDiskFileStatus(filePath) {
+    if (!filePath) return 'missing'
     if (typeof platform.statFiles === 'function') {
       const stats = (await platform.statFiles([filePath])) ?? []
-      const stat = stats.find((item) => item && samePath(item.path, filePath))
-      return Boolean(stat?.exists)
+      const stat = Array.isArray(stats) ? stats.find((item) => item && sameFilePath(item.path, filePath)) : null
+      if (stat) return stat.exists ? 'exists' : 'missing'
+      return 'unknown'
     }
-    return Boolean(await readSingleDiskFile(filePath))
+    return (await readSingleDiskFile(filePath)) ? 'exists' : 'missing'
   }
 
   /** 将已加载的文件列表打开到当前窗口；单标签模式下除首份空白替换外，其余均在新窗口打开。 */
@@ -95,7 +165,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
       let openedInCurrent = false
       for (const file of files) {
         if (file.path) recordRecent(file.path)
-        const existing = file.path && workspace.docs.find((doc) => samePath(doc.path, file.path))
+        const existing = file.path && workspace.docs.find((doc) => sameFilePath(doc.path, file.path))
         if (existing) {
           workspace.activate(existing)
           continue
@@ -130,7 +200,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
     let last
     for (const file of files) {
       if (file.path) recordRecent(file.path)
-      const existing = file.path && workspace.docs.find((doc) => samePath(doc.path, file.path))
+      const existing = file.path && workspace.docs.find((doc) => sameFilePath(doc.path, file.path))
       if (existing) {
         last = existing
         continue
@@ -146,48 +216,85 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
     if (blank && workspace.docs.length > 1) workspace.remove(blank)
   }
 
-  /** 按路径批量打开文件；单标签模式且当前已有文档时直接拉起新窗口，无需把字节读入当前窗口。 */
+  /** 按路径批量打开文件；单个文件失败不阻断其余文件，单标签模式且当前已有文档时直接拉起新窗口。 */
   async function openPaths(paths) {
     const clean = Array.isArray(paths) ? paths.map((p) => String(p ?? '').trim()).filter(Boolean) : []
     if (!clean.length) return
     if (!isSingleWindowMode()) {
-      openAll(await platform.readFilesByPaths(clean))
+      const { files: loaded, errors } = await readPathsBatch(clean)
+      if (loaded.length) await openAll(loaded)
+      reportBatchErrors(errors)
       return
     }
     const blank = solePristineBlank()
     const fresh = []
     let activatedExisting = false
     for (const filePath of clean) {
-      const existing = workspace.docs.find((doc) => samePath(doc.path, filePath))
+      const existing = workspace.docs.find((doc) => sameFilePath(doc.path, filePath))
       if (existing) {
         workspace.activate(existing)
         recordRecent(existing.path)
         activatedExisting = true
         continue
       }
-      if (!fresh.some((item) => samePath(item, filePath))) fresh.push(filePath)
+      if (!fresh.some((item) => sameFilePath(item, filePath))) fresh.push(filePath)
     }
     if (!fresh.length) {
       if (activatedExisting) await platform.bringWindowToFront?.()
       return
     }
     if (blank) {
-      const [firstPath, ...restPaths] = fresh
-      const loaded = await platform.readFilesByPaths([firstPath])
-      if (loaded?.length) {
-        await openAll(loaded)
-        await platform.bringWindowToFront?.()
+      let openedInBlank = false
+      const collectedErrors = []
+      for (const filePath of fresh) {
+        if (!openedInBlank) {
+          const { files: loaded, errors } = await readPathsBatch([filePath])
+          if (errors.length) {
+            const baseName = fileBaseName(filePath)
+            for (const errMsg of errors) {
+              collectedErrors.push(fresh.length > 1 && baseName && !errMsg.includes(baseName) ? `“${baseName}”：${errMsg}` : errMsg)
+            }
+          }
+          if (loaded.length) {
+            await openAll(loaded)
+            await platform.bringWindowToFront?.()
+            openedInBlank = true
+          }
+        } else {
+          recordRecent(filePath)
+          await platform.spawnNewWindow([filePath])
+        }
       }
-      for (const filePath of restPaths) {
-        recordRecent(filePath)
-        await platform.spawnNewWindow([filePath])
-      }
+      reportBatchErrors(collectedErrors)
       return
     }
     for (const filePath of fresh) {
       recordRecent(filePath)
       await platform.spawnNewWindow([filePath])
     }
+  }
+
+  /** 弹出文件选择框打开文件，部分失败时照常打开其余文件并提示失败原因。 */
+  async function openFromDialog() {
+    if (typeof platform.openFilesBatch === 'function') {
+      const { files: loaded, errors } = await platform.openFilesBatch()
+      if (loaded?.length) await openAll(loaded)
+      reportBatchErrors(errors)
+      return
+    }
+    return openAll(await platform.openFiles())
+  }
+
+  /** 打开启动命令行传入的文件列表，兼容批量部分失败结果。 */
+  async function openStartup() {
+    if (typeof platform.consumeStartupFilesBatch === 'function') {
+      const { files: loaded, errors } = await platform.consumeStartupFilesBatch()
+      if (loaded?.length) await openAll(loaded)
+      reportBatchErrors(errors)
+      return
+    }
+    const startup = await platform.consumeStartupFiles?.()
+    if (startup?.length) await openAll(startup)
   }
 
   /** 新建空白文档：多标签模式新增标签页，单标签模式拉起新的前景空白窗口。 */
@@ -199,12 +306,19 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
     workspace.addBlank()
   }
 
-  /** 将指定标签页完整草稿转移到新独立窗口；只有新窗口成功拉起后才移出当前窗口。 */
+  /** 将指定标签页完整草稿（含实时光标/滚动/阅读页码）转移到新独立窗口；等待期间若有新编辑则保留原标签避免丢稿。 */
   async function detachTab(doc, { screenX, screenY, hasPos = false } = {}) {
     if (!doc || workspace.docs.length < 2 || !canSpawn() || !workspace.docs.includes(doc)) return false
-    const draftJson = JSON.stringify(toDraft(doc, { omitCleanText: canReadDisk() }))
+    const snapContent = doc.content
+    const snapEncoding = doc.encoding
+    const snapEol = doc.eol
+    const draftJson = JSON.stringify(toDraft(withCurrentViewState(doc), { omitCleanText: canReadDisk() }))
     const ok = await platform.spawnWindowWithDraft({ draftJson, screenX, screenY, hasPos })
-    if (!ok) return false
+    if (!ok || !workspace.docs.includes(doc)) return false
+    if (doc.content !== snapContent || doc.encoding !== snapEncoding || doc.eol !== snapEol) {
+      notify(`“${doc.name}”在移出期间有新的修改，已保留原标签页以免丢失内容。`)
+      return false
+    }
     workspace.remove(doc)
     return true
   }
@@ -225,10 +339,11 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
     }
   }
 
-  /** 返回是否真的存好了；用户取消时返回 false，出错时抛错。 */
-  async function save(doc, { saveAs = false } = {}) {
+  /** 执行单次文件保存流程；返回是否真的存好了，用户取消时返回 false，出错时抛错。 */
+  async function saveOnce(doc, { saveAs = false } = {}) {
     if (doc.lossy) throw new Error('这个文件的编码无法识别，保存会损坏原文件。请先在右下角更换编码。')
     const pending = snapshot(doc)
+    const prevName = doc.name
     const name = resolveSaveName(doc, { saveAs })
     const expectedModTime = doc.modTime ?? 0
     let renameTo = ''
@@ -309,7 +424,8 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
       target = await runSave()
     }
     if (!target || target.conflict || target.destExists) return false
-    const change = savedChange(doc, pending, target)
+    const pathChangeKind = saveAs ? 'saveAs' : renameTo ? 'rename' : null
+    const change = savedChange(doc, pending, target, { pathChangeKind })
     if (canReadDisk() && target.path && (pending.bytes?.byteLength ?? 0) > RAW_BYTES_RELEASE_THRESHOLD) {
       change.bytes = null
       change.canReopenFromDisk = true
@@ -317,12 +433,66 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
       change.canReopenFromDisk = false
     }
     pending.bytes = null
+    const conflictingTabs = target.path
+      ? workspace.docs.filter((other) => other !== doc && sameFilePath(other.path, target.path))
+      : []
     workspace.update(doc, change)
+    // 另存为或改名覆盖其他已打开标签的路径时：干净标签直接关闭，有未保存改动的保留并标记未保存。
+    let keptDirtyConflict = false
+    for (const otherDoc of conflictingTabs) {
+      if (!workspace.docs.includes(otherDoc)) continue
+      if (isDirty(otherDoc)) {
+        workspace.update(otherDoc, { saved: null, modTime: null })
+        keptDirtyConflict = true
+      } else {
+        workspace.remove(otherDoc)
+        otherDoc.bytes = null
+      }
+    }
     if (target.path) recordRecent(target.path)
+    if (keptDirtyConflict) {
+      notify(`“${target.name}”已在另一标签页打开且有未保存的更改，原标签页已保留为未保存状态。`)
+    }
+    if (target.oldFileRemoveFailed) {
+      const oldName = target.oldFileName || prevName
+      notify(`已保存为“${target.name}”，但旧文件“${oldName}”未能删除，请手动清理。`)
+    }
     return true
   }
 
-  /** 关闭前询问未保存的改动；返回是否真的关闭。关闭非空白标签时按内存安全策略压入恢复栈。 */
+  /** 同一文档串行保存，防止连按或按住 Ctrl+S 并发触发并拿旧修改时间误报外部冲突。 */
+  async function save(doc, { saveAs = false } = {}) {
+    const existing = inFlightSaves.get(doc)
+    if (existing) {
+      existing.queued = true
+      if (saveAs) existing.queuedSaveAs = true
+      return existing.promise
+    }
+    const state = { queued: false, queuedSaveAs: false, promise: null }
+    const runner = (async () => {
+      let nextSaveAs = saveAs
+      let lastResult = false
+      for (;;) {
+        lastResult = await saveOnce(doc, { saveAs: nextSaveAs })
+        if (!lastResult || !state.queued) break
+        const runSaveAs = state.queuedSaveAs
+        state.queued = false
+        state.queuedSaveAs = false
+        if (!runSaveAs && !isDirty(doc)) break
+        nextSaveAs = runSaveAs
+      }
+      return lastResult
+    })()
+    state.promise = runner
+    inFlightSaves.set(doc, state)
+    try {
+      return await runner
+    } finally {
+      if (inFlightSaves.get(doc) === state) inFlightSaves.delete(doc)
+    }
+  }
+
+  /** 关闭前询问未保存的改动；返回是否真的关闭。关闭非空白标签时按内存安全策略压入恢复栈并保留当前位置。 */
   async function close(doc) {
     const index = workspace.docs.indexOf(doc)
     if (index < 0) return false
@@ -340,22 +510,23 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
       })
       if (choice === 'cancel') return false
       if (choice === 'save' && !(await save(doc))) return false
-      if (choice === 'discard' && doc.path) discardedDirtyDisk = true
+      if (choice === 'discard' && doc.path && !doc.externalDeleted) discardedDirtyDisk = true
     }
     if (!isPristine(doc)) {
+      const docWithView = withCurrentViewState(doc)
       const finalWasDirty = discardedDirtyDisk ? false : isDirty(doc)
-      if (!finalWasDirty && doc.path && canReadDisk()) {
+      if (!finalWasDirty && doc.path && !doc.externalDeleted && canReadDisk()) {
         // 干净有路径文件绝不把整篇正文拷贝到 closedTabs，恢复时直接重读磁盘，杜绝百兆内存泄漏。
         closedTabs.push({
           path: doc.path,
-          draft: toDraft(doc, { omitCleanText: true }),
+          draft: toDraft(docWithView, { omitCleanText: true }),
           index,
           wasDirty: false,
         })
       } else if ((doc.content?.length ?? 0) <= MAX_CLOSED_TAB_TEXT_LENGTH) {
         closedTabs.push({
           path: doc.path,
-          draft: toDraft(doc),
+          draft: toDraft(docWithView),
           index,
           wasDirty: finalWasDirty,
         })
@@ -368,11 +539,11 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
     return true
   }
 
-  /** 按原位恢复最近关闭的标签页；单标签且当前非空白时在新窗口中恢复。 */
+  /** 按原位恢复最近关闭的标签页并还原关闭前的光标/滚动位置；单标签且当前非空白时在新窗口中恢复。 */
   async function reopenClosed() {
     while (closedTabs.length) {
       const entry = closedTabs.pop()
-      const existing = entry.path && workspace.docs.find((doc) => samePath(doc.path, entry.path))
+      const existing = entry.path && workspace.docs.find((doc) => sameFilePath(doc.path, entry.path))
       if (existing) {
         workspace.activate(existing)
         return true
@@ -381,12 +552,24 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
       const blank = solePristineBlank()
       if (isSingleWindowMode() && !blank) {
         if (entry.path && !entry.wasDirty && canReadDisk()) {
-          if (!(await diskFileExists(entry.path))) {
+          const status = await checkDiskFileStatus(entry.path)
+          if (status === 'missing') {
             notify(`找不到“${entry.draft.name}”，文件可能已被移动或删除。`)
             return false
           }
           recordRecent(entry.path)
-          await platform.spawnNewWindow([entry.path])
+          const hasSavedState =
+            (entry.draft.cursor ?? 0) > 0 ||
+            (entry.draft.scrollTop ?? 0) > 0 ||
+            (entry.draft.readerPage ?? 0) > 0 ||
+            entry.draft.reading ||
+            entry.draft.languagePinned ||
+            entry.draft.encodingPinned
+          if (hasSavedState) {
+            await platform.spawnWindowWithDraft({ draftJson: JSON.stringify(entry.draft) })
+          } else {
+            await platform.spawnNewWindow([entry.path])
+          }
           return true
         }
         await platform.spawnWindowWithDraft({ draftJson: JSON.stringify(entry.draft) })
@@ -402,13 +585,18 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
           notify(`找不到“${entry.draft.name}”，文件可能已被移动或删除。`)
           return false
         }
-        const opened = openDocument(diskFile)
+        const preferredEncoding = entry.draft.encodingPinned ? entry.draft.encoding : null
+        const opened = openDocument(diskFile, { preferredEncoding })
         doc = opened.doc
         releaseLargeRawBytes(doc)
         mixedEol = opened.mixedEol
         applyChange(doc, {
           ...(entry.draft.languagePinned ? { language: entry.draft.language, languagePinned: true } : {}),
+          encodingPinned: Boolean(entry.draft.encodingPinned && doc.encoding === entry.draft.encoding && !doc.lossy),
           reading: Boolean(entry.draft.reading),
+          cursor: nonNegativeInt(entry.draft.cursor),
+          scrollTop: nonNegativeScroll(entry.draft.scrollTop),
+          readerPage: nonNegativeInt(entry.draft.readerPage),
         })
         recordRecent(doc.path)
       } else {
@@ -417,6 +605,9 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
 
       workspace.add(doc, { index: Math.min(entry.index, workspace.docs.length) })
       workspace.activate(doc)
+      if (typeof applyViewState === 'function' && (doc.cursor > 0 || doc.scrollTop > 0 || doc.readerPage > 0)) {
+        applyViewState(doc, { cursor: doc.cursor, scrollTop: doc.scrollTop, readerPage: doc.readerPage })
+      }
       if (blank && workspace.docs.length > 1) workspace.remove(blank)
       if (doc.lossy) notify(`无法识别“${doc.name}”的编码，已设为只读。可在右下角更换编码。`)
       else if (mixedEol) notify(`“${doc.name}”混用了多种换行符，保存时会统一为 ${labelOf(LINE_ENDINGS, doc.eol)}。`)
@@ -425,26 +616,50 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
     return false
   }
 
-  /** 打开最近打开列表中的指定路径；若文件已不存在则清理记录并提示。 */
+  /** 打开最近打开列表中的指定路径；仅明确确认文件不存在时才清理记录，无法取得状态时不误删。 */
   async function openRecent(filePath) {
     if (!filePath) return false
-    const existing = workspace.docs.find((doc) => samePath(doc.path, filePath))
+    const existing = workspace.docs.find((doc) => sameFilePath(doc.path, filePath))
     if (existing) {
       workspace.activate(existing)
       recordRecent(existing.path)
       return true
     }
     if (isSingleWindowMode() && !solePristineBlank()) {
-      if (!(await diskFileExists(filePath))) {
+      const status = await checkDiskFileStatus(filePath)
+      if (status === 'missing') {
         removeRecent(filePath)
         notify(`找不到“${fileBaseName(filePath)}”，已从最近打开列表中移除。`)
         return false
+      }
+      if (status === 'unknown') {
+        let diskFile = null
+        try {
+          diskFile = await readSingleDiskFile(filePath)
+        } catch (error) {
+          notify(error?.message || `无法访问“${fileBaseName(filePath)}”，请检查网络连接或文件权限。`)
+          return false
+        }
+        if (!diskFile) {
+          notify(`暂时无法确认“${fileBaseName(filePath)}”是否存在，已保留最近打开记录。`)
+          return false
+        }
       }
       recordRecent(filePath)
       await platform.spawnNewWindow([filePath])
       return true
     }
-    const diskFile = await readSingleDiskFile(filePath)
+    let diskFile = null
+    try {
+      if (typeof platform.readFileByPath === 'function' && typeof platform.statFiles === 'function') {
+        diskFile = await platform.readFileByPath(filePath)
+      } else {
+        diskFile = await readSingleDiskFile(filePath)
+      }
+    } catch (error) {
+      notify(error?.message || `无法读取“${fileBaseName(filePath)}”，请检查网络连接或文件权限。`)
+      return false
+    }
     if (!diskFile) {
       removeRecent(filePath)
       notify(`找不到“${fileBaseName(filePath)}”，已从最近打开列表中移除。`)
@@ -459,39 +674,69 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
     preferences?.set('recentFiles', [])
   }
 
-  /** 将磁盘最新文件内容覆盖回现有文档，保留阅读状态与用户手动固定的语言。 */
+  /** 将磁盘最新文件内容覆盖回现有文档，保留阅读状态、用户手动固定的语言与编码。 */
   function applyReloadedDiskFile(doc, diskFile) {
-    const { doc: reloaded, mixedEol } = openDocument(diskFile)
+    const preferredEncoding = doc.encodingPinned ? doc.encoding : null
+    const { doc: reloaded, mixedEol } = openDocument(diskFile, { preferredEncoding })
     const releaseBytes = canReadDisk() && Boolean(doc.path) && (reloaded.bytes?.byteLength ?? 0) > RAW_BYTES_RELEASE_THRESHOLD
     workspace.update(doc, {
       content: reloaded.content,
       bytes: releaseBytes ? null : reloaded.bytes,
       canReopenFromDisk: releaseBytes,
       encoding: reloaded.encoding,
+      encodingPinned: Boolean(doc.encodingPinned && reloaded.encoding === doc.encoding && !reloaded.lossy),
       eol: reloaded.eol,
       lossy: reloaded.lossy,
       saved: reloaded.saved,
       modTime: reloaded.modTime,
       promptedExternalModTime: null,
+      externalDeleted: false,
       ...(doc.languagePinned ? {} : { language: reloaded.language }),
     })
     return mixedEol
   }
 
-  /** 窗口回到前台时批量检测已打开文件的外部修改：干净文档静默同步，脏文档每个版本只询问一次。 */
+  /** 窗口回到前台时批量检测已打开文件的外部修改或外部删除：干净文档静默同步，外部删除标为未保存并提示一次。 */
   async function syncExternalChanges() {
     if (syncingExternal || typeof platform.statFiles !== 'function') return
     syncingExternal = true
     try {
-      const tracked = workspace.docs.filter((doc) => doc.path && doc.modTime != null)
+      const tracked = workspace.docs.filter((doc) => doc.path && (doc.modTime != null || doc.externalDeleted))
       if (!tracked.length) return
       const stats = (await platform.statFiles(tracked.map((doc) => doc.path))) ?? []
       if (!Array.isArray(stats) || !stats.length) return
 
       for (const doc of tracked) {
         if (!workspace.docs.includes(doc)) continue
-        const stat = stats.find((item) => item && samePath(item.path, doc.path))
-        if (!stat || !stat.exists || stat.modTime === doc.modTime) continue
+        const stat = stats.find((item) => item && sameFilePath(item.path, doc.path))
+        if (!stat) continue
+
+        if (!stat.exists) {
+          if (!doc.externalDeleted) {
+            workspace.update(doc, { saved: null, modTime: null, externalDeleted: true })
+            notify(`“${doc.name}”已在外部被移动或删除，当前内容尚未保存。`)
+          }
+          continue
+        }
+
+        if (doc.externalDeleted) {
+          const diskFile = await readSingleDiskFile(doc.path)
+          if (!diskFile || !workspace.docs.includes(doc)) continue
+          const preferredEncoding = doc.encodingPinned ? doc.encoding : null
+          const { doc: reloaded } = openDocument(diskFile, { preferredEncoding })
+          if (reloaded.content.eq(doc.content) && reloaded.encoding === doc.encoding && reloaded.eol === doc.eol) {
+            workspace.update(doc, {
+              saved: { content: doc.content, encoding: doc.encoding, eol: doc.eol },
+              modTime: reloaded.modTime ?? stat.modTime,
+              externalDeleted: false,
+              promptedExternalModTime: null,
+            })
+            continue
+          }
+          workspace.update(doc, { externalDeleted: false })
+        }
+
+        if (stat.modTime === doc.modTime) continue
 
         if (!isDirty(doc)) {
           const diskFile = await readSingleDiskFile(doc.path)
@@ -531,7 +776,8 @@ export function createFiles({ workspace, platform, preferences, confirm, notify 
     detachTab,
     setTabMode,
     openLoaded: openAll,
-    openFromDialog: async () => openAll(await platform.openFiles()),
+    openFromDialog,
+    openStartup,
     openDropped: async (files) => openAll(await platform.readFiles(files)),
     openPaths,
     openRecent,

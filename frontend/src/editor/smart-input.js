@@ -28,9 +28,10 @@ const SCHEME_URL_RE = /^(?:https?:\/\/|mailto:)/i
 const ASCII_WORD_RE = /[A-Za-z0-9_]/
 const NON_LINK_NODES = new Set(['FencedCode', 'InlineCode', 'CodeText', 'URL', 'Autolink', 'Link', 'Image'])
 
-const TASK_EMPTY_RE = /^(\s*(?:>\s*)*)(?:[-*+]|\d+[.)])\s+\[[ xX]\]\s*$/
+const TASK_EMPTY_RE = /^((?:[ \t]*>[ \t]?)+)?([ \t]*)([-*+]|\d+[.)])([ \t]+\[[ xX]\][ \t]*)$/
 const TASK_ITEM_RE = /^(\s*(?:>\s*)*)([-*+]|(\d+)([.)]))(\s+)\[[ xX]\](\s+)(.*)$/
-const LIST_EMPTY_RE = /^(\s*(?:>\s*)*)(?:[-*+]|\d+[.)])\s*$/
+const LIST_EMPTY_RE = /^((?:[ \t]*>[ \t]?)+)?([ \t]*)([-*+]|\d+[.)])([ \t]+)$/
+const LIST_PREFIX_RE = /^((?:[ \t]*>[ \t]?)+)?([ \t]*)(?:[-*+]|\d+[.)])[ \t]+/
 
 const markBacktickEffect = StateEffect.define({
   map(pos, mapping) {
@@ -146,10 +147,83 @@ function isClosingFenceLine(text, prefix, fenceChar, fenceLen) {
   )
 }
 
-/** 检查下方是否存在与当前开围栏匹配的闭合围栏行。 */
+/**
+ * 检查下方是否存在属于当前开围栏的闭合围栏行：
+ * 若先遇到另一段带语言名或其他开围栏，立即判定当前围栏未闭合；
+ * 若下方仅为已成对闭合的无语言代码块，也不误将其首栏当成当前围栏结尾。
+ */
 function hasClosingFenceBelow(doc, lineNumber, prefix, fenceChar, fenceLen) {
+  const normalizedPrefix = prefix.trimEnd()
   for (let n = lineNumber + 1; n <= doc.lines; n++) {
-    if (isClosingFenceLine(doc.line(n).text, prefix, fenceChar, fenceLen)) return true
+    const match = FENCE_LINE_RE.exec(doc.line(n).text)
+    if (!match) continue
+    const [, linePrefix, fence, rest] = match
+    if (linePrefix.trimEnd() !== normalizedPrefix) continue
+    if (fence[0] === '`' && rest.includes('`')) continue
+
+    const isBareCloser = fence[0] === fenceChar && fence.length >= fenceLen && rest.trim() === ''
+    if (!isBareCloser) return false
+
+    // 确认该裸闭合围栏之后的围栏成对平衡，才视为当前围栏的对应结尾。
+    let open = null
+    for (let k = n + 1; k <= doc.lines; k++) {
+      const next = FENCE_LINE_RE.exec(doc.line(k).text)
+      if (!next) continue
+      const [, nextPrefix, nextFence, nextRest] = next
+      if (nextPrefix.trimEnd() !== normalizedPrefix) continue
+      if (!open) {
+        if (nextFence[0] === '`' && nextRest.includes('`')) continue
+        open = { char: nextFence[0], len: nextFence.length }
+      } else if (nextFence[0] === open.char && nextFence.length >= open.len && nextRest.trim() === '') {
+        open = null
+      }
+    }
+    return open === null
+  }
+  return false
+}
+
+/** 计算缩进空白对应的视觉列宽（制表符按 4 列对齐）。 */
+function indentColumns(str) {
+  let cols = 0
+  for (let i = 0; i < str.length; i++) {
+    cols += str[i] === '\t' ? 4 - (cols % 4) : 1
+  }
+  return cols
+}
+
+/** 计算空子列表项按回车回退一级后的缩进：优先对齐上方最近的浅一层列表项，否则回退一个缩进台阶。 */
+function previousListIndent(doc, lineNumber, quotePrefix, indent) {
+  const curCols = indentColumns(indent)
+  const normQuote = quotePrefix.trimEnd()
+  for (let n = lineNumber - 1; n >= 1; n--) {
+    const text = doc.line(n).text
+    if (!text.trim()) continue
+    const m = LIST_PREFIX_RE.exec(text)
+    if (!m) {
+      const qm = /^((?:[ \t]*>[ \t]?)+)?([ \t]*)/.exec(text)
+      if (qm && (qm[1] ?? '').trimEnd() === normQuote && indentColumns(qm[2]) < curCols) break
+      continue
+    }
+    if ((m[1] ?? '').trimEnd() !== normQuote) continue
+    if (indentColumns(m[2]) < curCols) return m[2]
+  }
+  if (indent.endsWith('\t')) return indent.slice(0, -1)
+  const step = indent.length >= 4 && indent.length % 4 === 0 ? 4 : 2
+  return indent.slice(0, Math.max(0, indent.length - step))
+}
+
+/** 判断指定行在 Markdown 语法树中是否确实处于列表项内，防止普通段落误删。 */
+function isLineInList(state, line) {
+  const tree = syntaxTree(state)
+  if (tree.length < line.to) {
+    if (line.number === 1) return true
+    const prev = state.doc.line(line.number - 1).text
+    return prev.trim() === '' || LIST_PREFIX_RE.test(prev)
+  }
+  for (let node = tree.resolveInner(line.to, -1); node; node = node.parent) {
+    if (node.name === 'ListItem') return true
+    if (node.name === 'Paragraph') return false
   }
   return false
 }
@@ -283,7 +357,9 @@ export function createPairingInputHandler({ getLastCompositionAt, now = () => pe
 }
 
 /** 空光标位于一对反引号 `` `|` `` 中间时，按 Backspace 同步删除成对反引号。 */
-export function handleBacktickBackspace({ state, dispatch }) {
+export function handleBacktickBackspace(target) {
+  if (!target || target.composing || target.compositionStarted) return false
+  const { state, dispatch } = target
   if (state.readOnly) return false
   if (!state.selection.ranges.every((range) => range.empty)) return false
   const pos = state.selection.main.head
@@ -309,7 +385,9 @@ export function handleBacktickBackspace({ state, dispatch }) {
 }
 
 /** 处理 Markdown 围栏首行末尾智能回车：下方已有闭合围栏则落到中间行，尚未闭合则顺手补全闭合围栏。 */
-export function handleFenceEnter({ state, dispatch }) {
+export function handleFenceEnter(target) {
+  if (!target || target.composing || target.compositionStarted) return false
+  const { state, dispatch } = target
   if (state.readOnly || !isMarkdown(state)) return false
   if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false
 
@@ -337,8 +415,10 @@ export function handleFenceEnter({ state, dispatch }) {
   return true
 }
 
-/** 处理 Markdown 任务列表回车续行（重置勾选态与有序递增）以及空列表项回车退出。 */
-export function handleListEnter({ state, dispatch }) {
+/** 处理 Markdown 任务列表回车续行（重置勾选态与有序递增）以及空列表项逐级退格/退出。 */
+export function handleListEnter(target) {
+  if (!target || target.composing || target.compositionStarted) return false
+  const { state, dispatch } = target
   if (state.readOnly || !isMarkdown(state)) return false
   if (state.selection.ranges.length !== 1 || !state.selection.main.empty) return false
 
@@ -349,11 +429,15 @@ export function handleListEnter({ state, dispatch }) {
   if (isInsideFencedCode(state, pos)) return false
 
   const emptyTaskMatch = TASK_EMPTY_RE.exec(line.text)
-  if (emptyTaskMatch && pos === line.to) {
-    const keep = emptyTaskMatch[1].includes('>') ? emptyTaskMatch[1] : ''
+  if (emptyTaskMatch && pos === line.to && isLineInList(state, line)) {
+    const quotePrefix = emptyTaskMatch[1] ?? ''
+    const [, , indent, marker, tail] = emptyTaskMatch
+    const nextLine = indent
+      ? `${quotePrefix}${previousListIndent(state.doc, line.number, quotePrefix, indent)}${marker}${tail}`
+      : quotePrefix
     dispatch(state.update({
-      changes: { from: line.from, to: line.to, insert: keep },
-      selection: EditorSelection.cursor(line.from + keep.length),
+      changes: { from: line.from, to: line.to, insert: nextLine },
+      selection: EditorSelection.cursor(line.from + nextLine.length),
       scrollIntoView: true,
       userEvent: 'input',
     }))
@@ -378,11 +462,15 @@ export function handleListEnter({ state, dispatch }) {
   }
 
   const emptyListMatch = LIST_EMPTY_RE.exec(line.text)
-  if (emptyListMatch && pos === line.to) {
-    const keep = emptyListMatch[1].includes('>') ? emptyListMatch[1] : ''
+  if (emptyListMatch && pos === line.to && isLineInList(state, line)) {
+    const quotePrefix = emptyListMatch[1] ?? ''
+    const [, , indent, marker, space] = emptyListMatch
+    const nextLine = indent
+      ? `${quotePrefix}${previousListIndent(state.doc, line.number, quotePrefix, indent)}${marker}${space}`
+      : quotePrefix
     dispatch(state.update({
-      changes: { from: line.from, to: line.to, insert: keep },
-      selection: EditorSelection.cursor(line.from + keep.length),
+      changes: { from: line.from, to: line.to, insert: nextLine },
+      selection: EditorSelection.cursor(line.from + nextLine.length),
       scrollIntoView: true,
       userEvent: 'input',
     }))

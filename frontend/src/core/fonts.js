@@ -4,6 +4,7 @@ export const DEFAULT_FONT_ID = 'default'
 export const DEFAULT_CJK_FONT_ID = 'default-cjk'
 export const DEFAULT_LATIN_FONT_ID = 'default-latin'
 export const FOLLOW_CJK_FONT_ID = 'follow-cjk'
+export const IMPORTED_FONT_PREFIX = '__FoolscapImported_'
 
 /** 拉丁字母、数字、常用代码符号与数学箭头范围，排除中文标点、汉字与全角字符。 */
 export const LATIN_UNICODE_RANGE =
@@ -102,6 +103,19 @@ export function quoteFontFamily(family) {
   const cleaned = cleanText(family, MAX_FONT_FAMILY_LENGTH)
   if (!cleaned) return ''
   return `"${cleaned.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+}
+
+/** 为已导入本地字体生成基于唯一 ID 的 CSS 字体族名，避免同族不同字重注册冲突。 */
+export function importedFontCssFamily(id) {
+  const cleaned = cleanText(id, MAX_FONT_ID_LENGTH)
+  return cleaned ? `${IMPORTED_FONT_PREFIX}${cleaned}` : ''
+}
+
+/** 解析单个槽位在 CSS font-family 中使用的字体族名（已导入字体始终按 ID 隔离）。 */
+function slotCssFamily(slot) {
+  if (!slot || slot.source === 'builtin' || slot.source === 'follow') return ''
+  if (slot.source === 'imported' && slot.id) return importedFontCssFamily(slot.id)
+  return slot.family
 }
 
 /** 规范化单个字体槽位（cjk 或 latin）；非法字段回退为对应槽位默认值。 */
@@ -237,9 +251,9 @@ export function needsLatinIsolation(fontPref) {
 export function buildFontStack(fontPref, { isolatedLatinFamily = '' } = {}) {
   const { cjk, latin } = sanitizeFontPreference(fontPref)
   const isoLatin = quoteFontFamily(isolatedLatinFamily)
-  const cjkQuoted = cjk.source !== 'builtin' ? quoteFontFamily(cjk.family) : ''
+  const cjkQuoted = cjk.source !== 'builtin' ? quoteFontFamily(slotCssFamily(cjk)) : ''
   const latinQuoted =
-    latin.source !== 'builtin' && latin.source !== 'follow' ? quoteFontFamily(latin.family) : ''
+    latin.source !== 'builtin' && latin.source !== 'follow' ? quoteFontFamily(slotCssFamily(latin)) : ''
 
   if (cjk.source === 'builtin' && latin.source === 'builtin') {
     return DEFAULT_FONT_STACK

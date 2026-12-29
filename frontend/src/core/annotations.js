@@ -4,8 +4,8 @@ import { normalizePathKey } from './paths.js'
 export const ANNOTATION_KINDS = ['mark', 'replace', 'note']
 const ANNOTATION_KIND_SET = new Set(ANNOTATION_KINDS)
 
-const MAX_QUOTE_LENGTH = 2000
-const MAX_REPLACEMENT_LENGTH = 2000
+export const MAX_QUOTE_LENGTH = 2000
+export const MAX_REPLACEMENT_LENGTH = 2000
 const CONTEXT_SLICE_LENGTH = 24
 const MAX_CONTEXT_LENGTH = 32
 const MAX_NOTE_LENGTH = 4000
@@ -68,7 +68,7 @@ export function sanitizeAnnotation(raw) {
   return { id, kind, from, to, quote, prefix, suffix, replacement, note, createdAt }
 }
 
-/** 根据 CodeMirror Text 或普通字符串中的选区范围创建一条带上下文锚点的红笔标注。 */
+/** 根据 CodeMirror Text 或普通字符串中的选区范围创建一条带上下文锚点的红笔标注；超出上限时拒绝而非截断。 */
 export function createAnnotationFromText(
   reader,
   { from, to, kind, replacement = '', note = '', id, createdAt } = {},
@@ -76,10 +76,10 @@ export function createAnnotationFromText(
   const len = readerLength(reader)
   if (!len) return null
   const start = Math.max(0, Math.min(len, Math.trunc(Number(from))))
-  const rawEnd = Math.max(0, Math.min(len, Math.trunc(Number(to))))
-  if (!Number.isFinite(start) || !Number.isFinite(rawEnd) || rawEnd <= start) return null
+  const end = Math.max(0, Math.min(len, Math.trunc(Number(to))))
+  if (!Number.isFinite(start) || !Number.isFinite(end) || end <= start) return null
+  if (end - start > MAX_QUOTE_LENGTH) return null
 
-  const end = Math.min(rawEnd, start + MAX_QUOTE_LENGTH)
   const quote = sliceReader(reader, start, end)
   if (!quote.trim()) return null
 
@@ -137,13 +137,18 @@ function findBestMatch(haystack, baseOffset, reader, len, item) {
 }
 
 /**
- * 文档重新打开或外部修改后重新锚定全部红笔标注：
- * 1) 先验原偏移；2) 再扫 ±8 KB 局部窗口；3) 5 MB 以内再扫全文；绝不对超大 Text 调 toString()。
+ * 文档重新打开或外部修改后重新锚定全部红笔标注，并拆分为已定位（anchored）与暂未定位（dormant）两组：
+ * 1) 先验原偏移；2) 再扫 ±8 KB 局部窗口；3) 5 MB 以内再扫全文；绝不对超大 Text 调 toString()，也不永久丢弃暂时未命中的标注。
  */
-export function reanchorAnnotations(reader, list) {
-  if (!Array.isArray(list) || !list.length) return []
+export function reanchorAnnotationsPartitioned(reader, list) {
+  if (!Array.isArray(list) || !list.length) return { anchored: [], dormant: [] }
   const len = readerLength(reader)
-  if (!len) return []
+  const sortByPos = (a, b) => a.from - b.from || a.to - b.to || a.createdAt - b.createdAt
+
+  if (!len) {
+    const dormant = list.map(sanitizeAnnotation).filter(Boolean).sort(sortByPos)
+    return { anchored: [], dormant }
+  }
 
   let fullText = null
   const getFullText = () => {
@@ -153,6 +158,7 @@ export function reanchorAnnotations(reader, list) {
   }
 
   const anchored = []
+  const dormant = []
   for (const raw of list) {
     const item = sanitizeAnnotation(raw)
     if (!item) continue
@@ -191,7 +197,10 @@ export function reanchorAnnotations(reader, list) {
       if (hitFrom === -1) hitFrom = findBestMatch(full, 0, reader, len, item)
     }
 
-    if (hitFrom === -1) continue
+    if (hitFrom === -1) {
+      dormant.push(item)
+      continue
+    }
     const hitTo = hitFrom + item.quote.length
     anchored.push({
       ...item,
@@ -202,8 +211,14 @@ export function reanchorAnnotations(reader, list) {
     })
   }
 
-  anchored.sort((a, b) => a.from - b.from || a.to - b.to || a.createdAt - b.createdAt)
-  return anchored
+  anchored.sort(sortByPos)
+  dormant.sort(sortByPos)
+  return { anchored, dormant }
+}
+
+/** 兼容旧接口：仅返回成功重新锚定的红笔标注列表。 */
+export function reanchorAnnotations(reader, list) {
+  return reanchorAnnotationsPartitioned(reader, list).anchored
 }
 
 /** 计算文档内指定字符偏移对应的 1-based 行号（兼容 CodeMirror Text 与纯字符串）。 */

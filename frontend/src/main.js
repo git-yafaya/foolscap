@@ -31,23 +31,17 @@ let commands, contentView, editor, redPen
 
 // 数据与流程
 const workspace = createWorkspace()
-const preferences = await loadPreferences({ platform, onError: reportError })
+const preferences = await loadPreferences({ platform, onError: reportError, notify: toast })
 const session = await platform.getWindowSession().catch(() => ({ isSecondary: false, sessionId: '', handoffDraft: '', handoffToken: '' }))
 const currentVersion = await platform.getAppVersion().catch(() => CURRENT_VERSION)
-const files = createFiles({ workspace, platform, preferences, confirm: confirmDialog, notify: toast })
-const drafts = createDrafts({
-  workspace,
-  platform,
-  preferences,
-  notify: toast,
-  session,
-  getViewState: (doc) => {
-    const ed = editor?.getViewState?.(doc) ?? { cursor: 0, scrollTop: 0 }
-    const rd = contentView?.getViewState?.(doc) ?? { scrollTop: 0, readerPage: 0 }
-    return { cursor: ed.cursor, scrollTop: doc.reading ? rd.scrollTop : ed.scrollTop, readerPage: rd.readerPage }
-  },
-  applyViewState: (doc, state) => { editor?.restoreViewState?.(doc, state); contentView?.restoreViewState?.(doc, state) },
-})
+const getViewState = (doc) => {
+  const ed = editor?.getViewState?.(doc) ?? { cursor: 0, scrollTop: 0 }
+  const rd = contentView?.getViewState?.(doc) ?? { scrollTop: 0, readerPage: 0 }
+  return { cursor: ed.cursor, scrollTop: doc.reading ? rd.scrollTop : ed.scrollTop, readerPage: rd.readerPage }
+}
+const applyViewState = (doc, state) => { editor?.restoreViewState?.(doc, state); contentView?.restoreViewState?.(doc, state) }
+const files = createFiles({ workspace, platform, preferences, confirm: confirmDialog, notify: toast, getViewState, applyViewState })
+const drafts = createDrafts({ workspace, platform, preferences, notify: toast, session, getViewState, applyViewState })
 const annotations = createAnnotations({ workspace, platform, notify: toast })
 const fonts = createFonts({ platform, preferences, confirm: confirmDialog, notify: toast })
 await guard(fonts.init)()
@@ -63,7 +57,7 @@ const promptUpdate = (info) =>
     openLink: platform.openLink,
     actions: [{ id: 'skip', label: '跳过此版' }, { id: 'cancel', label: '稍后' }, { id: 'update', label: '立即更新', kind: 'primary' }],
   })
-const updater = createUpdater({ platform, preferences, drafts, confirm: confirmDialog, promptUpdate, notify: toast })
+const updater = createUpdater({ platform, preferences, drafts, annotations, confirm: confirmDialog, promptUpdate, notify: toast })
 const getShortcutHint = (id) => shortcutText(commands?.[id], id, preferences.get('keybindings'))
 
 // 界面
@@ -160,8 +154,8 @@ byId('editor').addEventListener('scroll', drafts.scheduleViewState, true)
 renderIcons()
 bindShortcuts(commands, preferences)
 bindFileDrop({ platform, onDropFiles: guard(files.openDropped), onDropPaths: guard(files.openPaths) })
-bindWindowFocus(guard(files.syncExternalChanges))
-protectOnExit({ drafts, annotations, platform, confirm: confirmDialog, workspace, files, preferences, isSecondary: session.isSecondary })
+bindWindowFocus(guard(async () => { await files.syncExternalChanges(); await annotations.syncFromDisk?.() }))
+protectOnExit({ drafts, annotations, platform, confirm: confirmDialog, workspace, files, preferences, isSecondary: session.isSecondary, onError: reportError })
 preferences.subscribe(applyAppearance)
 preferences.subscribe(editor.setPreferences)
 preferences.subscribe(({ tabMode, keybindings }) => {
@@ -175,7 +169,7 @@ preferences.subscribe(({ tabMode, keybindings }) => {
 
 await drafts.restore()
 platform.onOpenPaths(guard(async (paths) => { await files.openPaths(paths); if (!workspace.active?.reading) editor.focus() }))
-await guard(async () => { const startup = await platform.consumeStartupFiles(); if (startup.length) await files.openLoaded(startup) })()
+await guard(files.openStartup)()
 if (preferences.get('tabMode') === 'single' && workspace.docs.length > 1 && platform.canSpawnWindow()) await guard(() => files.setTabMode('single'))()
 if (!session.isSecondary) {
   const previousVersion = await platform.getPreviousVersion().catch(() => '')

@@ -1,6 +1,6 @@
 // 本模块负责整个窗口的事：主题与字号、窗口按钮、拖入文件和退出前的保护。
 import { isDirty } from '../core/document.js'
-import { LATIN_UNICODE_RANGE, buildFontStack, needsLatinIsolation, sanitizeFontPreference } from '../core/fonts.js'
+import { LATIN_UNICODE_RANGE, buildFontStack, importedFontCssFamily, needsLatinIsolation, sanitizeFontPreference } from '../core/fonts.js'
 import { isDarkColor, sanitizeCustomColors } from '../core/themes.js'
 import { byId, icon } from '../ui/dom.js'
 
@@ -60,8 +60,14 @@ export function applyFontPreference(fontPref) {
 
   if (pref.latin.source === 'managed' || pref.latin.source === 'imported') {
     syncSystemLatinRule('')
-    const alias = `${LATIN_BINARY_PREFIX}${pref.latin.family}`
-    const isolatedLatinFamily = hasLoadedFontFace(alias) ? alias : ''
+    const cssFamily = pref.latin.source === 'imported' ? importedFontCssFamily(pref.latin.id) || pref.latin.family : pref.latin.family
+    const alias = `${LATIN_BINARY_PREFIX}${cssFamily}`
+    const legacyAlias = pref.latin.source === 'imported' ? `${LATIN_BINARY_PREFIX}${pref.latin.family}` : ''
+    const isolatedLatinFamily = hasLoadedFontFace(alias)
+      ? alias
+      : legacyAlias && hasLoadedFontFace(legacyAlias)
+        ? legacyAlias
+        : ''
     root.style.setProperty('--font-text', buildFontStack(pref, { isolatedLatinFamily }))
     return
   }
@@ -186,59 +192,74 @@ export function bindFileDrop({ platform, onDropFiles, onDropPaths }) {
 }
 
 /** 退出前保护未保存内容：开启会话恢复的主窗口自动留存草稿与红笔；独立窗口或关闭会话恢复时逐个询问保存/不保存并清理草稿。 */
-export function protectOnExit({ drafts, annotations, platform, confirm, workspace, files, preferences, isSecondary = false }) {
+export function protectOnExit({
+  drafts,
+  annotations,
+  platform,
+  confirm,
+  workspace,
+  files,
+  preferences,
+  isSecondary = false,
+  onError,
+}) {
   let closing = false
   const shouldPromptOnClose = () => isSecondary || preferences?.get?.('restoreSession') === false
 
   const handledByDesktop = Boolean(
-    platform?.onBeforeClose?.(async () => {
-      if (closing) return
-      closing = true
-      try {
-        if (shouldPromptOnClose()) {
-          const dirtyDocs = (workspace?.docs ?? []).filter(isDirty)
-          for (const doc of dirtyDocs) {
-            workspace.activate(doc)
+    platform?.onBeforeClose?.(
+      async () => {
+        if (closing) return
+        closing = true
+        try {
+          if (shouldPromptOnClose()) {
+            const dirtyDocs = (workspace?.docs ?? []).filter(isDirty)
+            for (const doc of dirtyDocs) {
+              workspace.activate(doc)
+              const choice = await confirm({
+                title: `保存对“${doc.name}”的更改？`,
+                message: '不保存的话，这些更改会丢失。',
+                actions: [
+                  { id: 'discard', label: '不保存', kind: 'danger' },
+                  { id: 'cancel', label: '取消' },
+                  { id: 'save', label: '保存', kind: 'primary' },
+                ],
+              })
+              if (choice === 'save') {
+                const saved = await files?.save?.(doc)
+                if (!saved) return
+              } else if (choice !== 'discard') {
+                return
+              }
+            }
+            await annotations?.flush?.()
+            await drafts.cleanup?.()
+            await platform.confirmClose()
+            return
+          }
+
+          await annotations?.flush?.()
+          await drafts.flush()
+          if (drafts.atRisk) {
             const choice = await confirm({
-              title: `保存对“${doc.name}”的更改？`,
-              message: '不保存的话，这些更改会丢失。',
+              title: '草稿未能自动保留',
+              message: '退出后未保存的更改会丢失。',
               actions: [
-                { id: 'discard', label: '不保存', kind: 'danger' },
                 { id: 'cancel', label: '取消' },
-                { id: 'save', label: '保存', kind: 'primary' },
+                { id: 'quit', label: '不保存并退出', kind: 'danger' },
               ],
             })
-            if (choice === 'save') {
-              const saved = await files?.save?.(doc)
-              if (!saved) return
-            } else if (choice !== 'discard') {
-              return
-            }
+            if (choice !== 'quit') return
           }
-          await annotations?.flush?.()
-          await drafts.cleanup?.()
           await platform.confirmClose()
-          return
+        } catch (error) {
+          onError?.(error)
+        } finally {
+          closing = false
         }
-
-        await annotations?.flush?.()
-        await drafts.flush()
-        if (drafts.atRisk) {
-          const choice = await confirm({
-            title: '草稿未能自动保留',
-            message: '退出后未保存的更改会丢失。',
-            actions: [
-              { id: 'cancel', label: '取消' },
-              { id: 'quit', label: '不保存并退出', kind: 'danger' },
-            ],
-          })
-          if (choice !== 'quit') return
-        }
-        await platform.confirmClose()
-      } finally {
-        closing = false
-      }
-    }),
+      },
+      { onError },
+    ),
   )
   if (handledByDesktop) return
   window.addEventListener('pagehide', () => {

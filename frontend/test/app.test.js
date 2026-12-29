@@ -9,7 +9,7 @@ import { loadPreferences } from '../src/app/preferences.js'
 import { createUpdater, resolveUpgradeFromVersion } from '../src/app/updater.js'
 import { isDirty } from '../src/core/document.js'
 import { encode } from '../src/core/encoding.js'
-import { DEFAULT_CJK_SLOT, DEFAULT_FONT_PREF, DEFAULT_LATIN_SLOT, FOLLOW_LATIN_SLOT, LATIN_UNICODE_RANGE } from '../src/core/fonts.js'
+import { DEFAULT_CJK_SLOT, DEFAULT_FONT_PREF, DEFAULT_LATIN_SLOT, FOLLOW_LATIN_SLOT, LATIN_UNICODE_RANGE, importedFontCssFamily } from '../src/core/fonts.js'
 import { DEFAULT_CUSTOM_COLORS } from '../src/core/themes.js'
 import { createWorkspace } from '../src/core/workspace.js'
 
@@ -133,7 +133,18 @@ test('#10 偏好增量合并（patchPreferences）与自定义快捷键（keybin
     load: async () => ({ ...diskPrefs }),
     patchPreferences: async (delta) => {
       patches.push(delta)
-      diskPrefs = { ...diskPrefs, ...delta }
+      const next = { ...diskPrefs }
+      for (const [k, v] of Object.entries(delta)) {
+        if (k !== '__keybindingsPatch') next[k] = v
+      }
+      if (delta.__keybindingsPatch) {
+        next.keybindings = { ...(next.keybindings ?? {}) }
+        for (const [cmd, bind] of Object.entries(delta.__keybindingsPatch)) {
+          if (bind === null) delete next.keybindings[cmd]
+          else next.keybindings[cmd] = bind
+        }
+      }
+      diskPrefs = next
       return { ...diskPrefs }
     },
     store: async () => assert.fail('具备 patchPreferences 时不应退回全量 store'),
@@ -146,7 +157,7 @@ test('#10 偏好增量合并（patchPreferences）与自定义快捷键（keybin
   await winB.set('keybindings', { redPenMark: 'alt+r', save: 'ctrl+c', invalid: 'a', open: '' })
 
   assert.deepEqual(patches[0], { fontSize: 20 })
-  assert.deepEqual(patches[1], { keybindings: { redPenMark: 'alt+r', open: '' } })
+  assert.deepEqual(patches[1], { __keybindingsPatch: { redPenMark: 'alt+r', open: '' } })
   assert.equal(diskPrefs.fontSize, 20)
   assert.equal(diskPrefs.theme, 'dark')
   assert.deepEqual(diskPrefs.keybindings, { redPenMark: 'alt+r', open: '' })
@@ -592,7 +603,7 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
     assert.deepEqual(ctx.notices, ['正在下载更新 v0.2.2…', '已取消安装更新。'])
   }
 
-  // 5. 立即更新且 UAC 通过：严格按 flush -> downloadAndApplyUpdate -> confirmClose 顺序执行
+  // 5. 立即更新且 UAC 通过：严格按 flush -> downloadAndApplyUpdate -> 再次 flush -> confirmClose 顺序执行
   {
     const ctx = setup()
     const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
@@ -613,7 +624,7 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
       notify: ctx.notify,
     })
     assert.equal(await updater.checkNow({ manual: true }), true)
-    assert.deepEqual(steps, ['flush', 'download:0.2.2', 'close'])
+    assert.deepEqual(steps, ['flush', 'download:0.2.2', 'flush', 'close'])
     assert.deepEqual(ctx.notices, ['正在下载更新 v0.2.2…'])
   }
 
@@ -647,7 +658,7 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
     clearTimeout(timer)
   }
 
-  // 7. 自定义 promptUpdate 回调优先于 confirm，且缺省当前版本回退到 0.8.0
+  // 7. 自定义 promptUpdate 回调优先于 confirm，且缺省当前版本回退到 0.8.1
   {
     const ctx = setup()
     const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
@@ -675,7 +686,7 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
     assert.equal(await updater.checkNow({ manual: true }), true)
     assert.equal(seenInfo.length, 1)
     assert.equal(seenInfo[0].latestVersion, '0.2.2')
-    assert.deepEqual(steps, ['flush', 'download', 'close'])
+    assert.deepEqual(steps, ['flush', 'download', 'flush', 'close'])
 
     const fallbackCtx = setup()
     const fallbackUpdater = createUpdater({
@@ -689,7 +700,7 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
       notify: fallbackCtx.notify,
     })
     await fallbackUpdater.checkNow({ manual: true })
-    assert.deepEqual(fallbackCtx.notices, ['当前已是最新版本（v0.8.0）。'])
+    assert.deepEqual(fallbackCtx.notices, ['当前已是最新版本（v0.8.1）。'])
   }
 })
 
@@ -801,7 +812,7 @@ test('字体协调器：双槽预加载、拉丁 unicode-range 双重注册、�
   assert.equal(fonts.isDownloaded('jetbrains-mono'), true)
   assert.equal(fonts.isDownloaded('lxgw-wenkai-mono'), false)
   assert.equal(cacheLoadCalls, 2)
-  assert.ok(registered.some((r) => r.family === 'LocalFont' && r.unicodeRange === ''))
+  assert.ok(registered.some((r) => r.family === importedFontCssFamily('imp-1') && r.unicodeRange === ''))
   assert.ok(registered.some((r) => r.family === '__FoolscapLatin__JetBrains Mono' && r.unicodeRange === LATIN_UNICODE_RANGE))
 
   // 2. 选择未下载字体：用户点取消 -> 不下载、不修改偏好
@@ -1179,4 +1190,536 @@ test('窗口重获焦点时 syncExternalChanges：干净文件静默同步，脏
   await files.syncExternalChanges()
   assert.equal(cleanDoc.modTime, 150)
   platform.statFiles = prevStatFiles
+})
+
+test('#20 另存为标记 lastPathChangeKind=saveAs，语言改名标记 rename，首次保存为 null', async () => {
+  const events = []
+  const platform = {
+    load: async () => null,
+    store: async () => {},
+    readFiles: async (f) => f,
+    saveFile: async (req) => ({
+      name: req.renameTo || req.name,
+      path: req.saveAs ? `C:\\copy\\${req.name}` : req.renameTo ? `C:\\dir\\${req.renameTo}` : `C:\\dir\\${req.name}`,
+      modTime: 500,
+    }),
+  }
+  const workspace = createWorkspace()
+  workspace.on('change', (doc, changed) => {
+    if ('path' in changed) events.push({ path: doc.path, kind: changed.lastPathChangeKind ?? doc.lastPathChangeKind })
+  })
+  const files = createFiles({ workspace, platform, confirm: async () => 'rename', notify: () => {} })
+
+  // 1. 首次保存未命名文档 -> null
+  workspace.addBlank()
+  workspace.update(workspace.active, { content: Text.of(['初稿']) })
+  assert.equal(await files.save(workspace.active), true)
+  assert.deepEqual(events.at(-1), { path: 'C:\\dir\\未命名.md', kind: null })
+
+  // 2. 另存为 -> 'saveAs'
+  assert.equal(await files.save(workspace.active, { saveAs: true }), true)
+  assert.deepEqual(events.at(-1), { path: 'C:\\copy\\未命名.md', kind: 'saveAs' })
+
+  // 3. 切换语言并改名保存 -> 'rename'
+  workspace.update(workspace.active, { language: 'Lua', languagePinned: true })
+  assert.equal(await files.save(workspace.active), true)
+  assert.deepEqual(events.at(-1), { path: 'C:\\dir\\未命名.lua', kind: 'rename' })
+})
+
+test('#28 已打开文件被外部删除：标为未保存并提示一次，关闭询问、草稿保正文、文件恢复还原干净态', async () => {
+  const notices = []
+  const prompts = []
+  let promptChoice = 'cancel'
+  let fileExists = true
+  const origBytes = encode('重要正文', 'utf-8', '\n')
+  const storage = {}
+  const platform = {
+    canReadPaths: () => true,
+    load: async (key) => (key in storage ? JSON.parse(storage[key]) : null),
+    store: async (key, val) => { storage[key] = JSON.stringify(val) },
+    readFileByPath: async (p) => (fileExists ? { name: 'gone.txt', path: p, bytes: origBytes, modTime: 100 } : null),
+    readFilesByPaths: async (paths) => (fileExists ? paths.map((p) => ({ name: 'gone.txt', path: p, bytes: origBytes, modTime: 100 })) : []),
+    statFiles: async (paths) => paths.map((p) => ({ path: p, exists: fileExists, modTime: fileExists ? 100 : 0, size: 12 })),
+    saveFile: async (req) => {
+      fileExists = true
+      return { name: req.name, path: req.path, modTime: 200 }
+    },
+  }
+  const workspace = createWorkspace()
+  const files = createFiles({
+    workspace,
+    platform,
+    confirm: async (dialog) => { prompts.push(dialog); return promptChoice },
+    notify: (m) => notices.push(m),
+  })
+  const drafts = createDrafts({ workspace, platform, notify: () => {} })
+
+  files.openLoaded([{ name: 'gone.txt', path: 'C:\\docs\\gone.txt', bytes: origBytes, modTime: 100 }])
+  const doc = workspace.active
+  assert.equal(isDirty(doc), false)
+
+  // 1. 外部删除后切回窗口 -> 标记未保存并提示一次
+  fileExists = false
+  await files.syncExternalChanges()
+  assert.equal(isDirty(doc), true)
+  assert.equal(doc.externalDeleted, true)
+  assert.equal(doc.modTime, null)
+  assert.equal(notices.length, 1)
+  assert.match(notices[0], /gone\.txt.*移动或删除/)
+
+  // 2. 再次切回窗口不重复提示
+  await files.syncExternalChanges()
+  assert.equal(notices.length, 1)
+
+  // 3. 草稿保存完整正文，重启后仍可恢复
+  await drafts.flush()
+  const savedDraft = JSON.parse(storage.drafts)
+  assert.equal(savedDraft.docs[0].text, '重要正文')
+  assert.equal(savedDraft.docs[0].dirty, true)
+
+  // 4. 关闭标签询问是否保存，点取消保留；文件若在外部恢复且内容一致则取消未保存标记
+  assert.equal(await files.close(doc), false)
+  assert.equal(prompts.length, 1)
+  fileExists = true
+  await files.syncExternalChanges()
+  assert.equal(isDirty(doc), false)
+  assert.equal(doc.externalDeleted, false)
+  assert.equal(doc.modTime, 100)
+
+  // 5. 再次删除并选保存 -> 重新生成文件并恢复干净
+  fileExists = false
+  await files.syncExternalChanges()
+  assert.equal(isDirty(doc), true)
+  promptChoice = 'save'
+  assert.equal(await files.close(doc), true)
+  assert.equal(fileExists, true)
+})
+
+test('#29 与 #50：多窗口最近打开/快捷键原子合并、清空不复活、以及偏好损坏备份提示', async () => {
+  // 1. #50 偏好文件损坏备份提示
+  const corruptNotices = []
+  const corruptPrefs = await loadPreferences({
+    platform: {
+      loadPreferencesStore: async () => ({
+        status: 'corrupt_backed_up',
+        backupPath: 'C:\\AppData\\preferences.corrupt-20261230.json',
+        data: {},
+      }),
+      patchPreferences: async (d) => d,
+    },
+    onError: assert.fail,
+    notify: (msg) => corruptNotices.push(msg),
+  })
+  assert.equal(corruptPrefs.get('palette'), 'foolscap')
+  assert.equal(corruptNotices.length, 1)
+  assert.match(corruptNotices[0], /preferences\.corrupt-20261230\.json/)
+
+  // 2. #29 模拟跨进程共享磁盘偏好，两个窗口并发操作最近打开与不同快捷键互不覆盖
+  let disk = { recentFiles: ['C:\\old.md'], keybindings: {} }
+  const makeSharedPlatform = () => ({
+    loadPreferencesStore: async () => ({ status: 'ok', backupPath: '', data: JSON.parse(JSON.stringify(disk)) }),
+    patchPreferences: async (patch) => {
+      const next = JSON.parse(JSON.stringify(disk))
+      for (const [k, v] of Object.entries(patch)) {
+        if (k === '__recentAdd' || k === '__recentRemove' || k === '__keybindingsPatch') continue
+        next[k] = v
+      }
+      if (patch.__recentAdd) {
+        const key = patch.__recentAdd.replaceAll('/', '\\').toLowerCase()
+        next.recentFiles = [patch.__recentAdd, ...(next.recentFiles ?? []).filter((p) => p.replaceAll('/', '\\').toLowerCase() !== key)].slice(0, 10)
+      }
+      if (patch.__recentRemove) {
+        const key = patch.__recentRemove.replaceAll('/', '\\').toLowerCase()
+        next.recentFiles = (next.recentFiles ?? []).filter((p) => p.replaceAll('/', '\\').toLowerCase() !== key)
+      }
+      if (patch.__keybindingsPatch) {
+        next.keybindings = { ...(next.keybindings ?? {}) }
+        for (const [cmd, bind] of Object.entries(patch.__keybindingsPatch)) {
+          if (bind === null) delete next.keybindings[cmd]
+          else next.keybindings[cmd] = bind
+        }
+      }
+      disk = next
+      return JSON.parse(JSON.stringify(disk))
+    },
+  })
+
+  const winA = await loadPreferences({ platform: makeSharedPlatform(), onError: assert.fail })
+  const winB = await loadPreferences({ platform: makeSharedPlatform(), onError: assert.fail })
+
+  await winA.addRecentFile('C:\\a.md')
+  await winB.addRecentFile('C:\\b.md')
+  assert.deepEqual(disk.recentFiles, ['C:\\b.md', 'C:\\a.md', 'C:\\old.md'])
+  assert.deepEqual(winB.get('recentFiles'), ['C:\\b.md', 'C:\\a.md', 'C:\\old.md'])
+
+  // 窗口 A 清空最近打开后，窗口 B 打开新文件不会复活旧记录
+  await winA.set('recentFiles', [])
+  await winB.addRecentFile('C:\\c.md')
+  assert.deepEqual(disk.recentFiles, ['C:\\c.md'])
+  assert.deepEqual(winB.get('recentFiles'), ['C:\\c.md'])
+
+  // 两个窗口分别修改不同命令快捷键 -> 两条均保留；单条重置仅删除自身命令
+  await winA.set('keybindings', { save: 'alt+s' })
+  await winB.set('keybindings', { open: 'alt+o' })
+  assert.deepEqual(disk.keybindings, { save: 'alt+s', open: 'alt+o' })
+  assert.deepEqual(winB.get('keybindings'), { save: 'alt+s', open: 'alt+o' })
+
+  await winA.patchKeybindings({ save: null, find: 'alt+f', bad: 'ctrl+c' })
+  assert.deepEqual(disk.keybindings, { open: 'alt+o', find: 'alt+f' })
+})
+
+test('#33 与 #52：更新下载期间新编辑退出前再次落盘，落盘失败拒绝退出；手动失败提供前往下载页面入口', async () => {
+  const newRelease = { hasUpdate: true, currentVersion: '0.8.0', latestVersion: '0.9.0' }
+
+  // 1. #33 下载期间修改正文（restoreSession=false），退出前第二次 flush 保存最新正文与红笔标注
+  {
+    const storage = {}
+    let annFlushes = 0
+    let confirmed = 0
+    const workspace = createWorkspace()
+    workspace.addBlank()
+    workspace.update(workspace.active, { content: Text.of(['下载前']) })
+    const platform = {
+      load: async (k) => (k in storage ? JSON.parse(storage[k]) : null),
+      store: async (k, v) => { storage[k] = JSON.stringify(v) },
+      removeStore: async (k) => { delete storage[k] },
+      canUpdate: () => true,
+      checkForUpdate: async () => newRelease,
+      downloadAndApplyUpdate: async () => {
+        workspace.update(workspace.active, { content: Text.of(['下载前+下载中写的']) })
+        return true
+      },
+      confirmClose: async () => { confirmed++ },
+    }
+    const preferences = await loadPreferences({ platform, onError: assert.fail })
+    await preferences.set('restoreSession', false)
+    const drafts = createDrafts({ workspace, platform, preferences, notify: () => {} })
+    const updater = createUpdater({
+      platform,
+      preferences,
+      drafts,
+      annotations: { flush: async () => { annFlushes++ } },
+      confirm: async () => 'update',
+      notify: () => {},
+    })
+    assert.equal(await updater.checkNow({ manual: true }), true)
+    assert.equal(confirmed, 1)
+    assert.equal(annFlushes, 2)
+    assert.equal(JSON.parse(storage.drafts).docs[0].text, '下载前+下载中写的')
+    assert.equal(JSON.parse(storage.drafts).preserveOnce, true)
+  }
+
+  // 2. #33 下载完成后草稿落盘失败 -> 不调用 confirmClose 并提示用户
+  {
+    const notices = []
+    let confirmed = 0
+    let flushCount = 0
+    const preferences = await loadPreferences({ platform: { load: async () => null, store: async () => {} }, onError: assert.fail })
+    const updater = createUpdater({
+      platform: {
+        canUpdate: () => true,
+        checkForUpdate: async () => newRelease,
+        downloadAndApplyUpdate: async () => true,
+        confirmClose: async () => { confirmed++ },
+      },
+      preferences,
+      drafts: {
+        flush: async () => {
+          flushCount++
+          return flushCount === 1
+        },
+        get atRisk() { return flushCount > 1 },
+      },
+      confirm: async () => 'update',
+      notify: (m) => notices.push(m),
+    })
+    assert.equal(await updater.checkNow({ manual: true }), false)
+    assert.equal(confirmed, 0)
+    assert.ok(notices.some((m) => m.includes('草稿保存失败')))
+  }
+
+  // 3. #52 手动检查或下载失败时弹窗提供“前往下载页面”入口并打开 releases/latest
+  {
+    const opened = []
+    const dialogs = []
+    const preferences = await loadPreferences({ platform: { load: async () => null, store: async () => {} }, onError: assert.fail })
+    const updater = createUpdater({
+      platform: {
+        canUpdate: () => true,
+        checkForUpdate: async () => { throw new Error('代理连接失败') },
+        openLink: async (url) => { opened.push(url) },
+      },
+      preferences,
+      drafts: { flush: async () => true },
+      confirm: async (dialog) => {
+        dialogs.push(dialog)
+        return 'download-page'
+      },
+      notify: () => {},
+    })
+    // 后台静默检查失败仍不弹窗
+    assert.equal(await updater.checkNow({ manual: false }), false)
+    assert.equal(dialogs.length, 0)
+
+    // 手动检查失败弹窗并提供前往下载页面按钮
+    assert.equal(await updater.checkNow({ manual: true }), false)
+    assert.equal(dialogs.length, 1)
+    assert.ok(dialogs[0].actions.some((a) => a.label === '前往下载页面'))
+    assert.deepEqual(opened, ['https://github.com/git-yafaya/foolscap/releases/latest'])
+  }
+})
+
+test('#36 手动选择 Shift_JIS / Big5 编码后，外部修改同步与重启恢复均保持该编码，遇 BOM 仍按 BOM 解析', async () => {
+  for (const [enc, sampleText, updatedText] of [
+    ['shift_jis', 'これは日本語', 'これは日本語の更新版'],
+    ['big5', '這是繁體中文', '這是繁體中文更新版'],
+  ]) {
+    let diskBytes = encode(sampleText, enc, '\n')
+    let diskMod = 100
+    const storage = {}
+    const platform = {
+      canReadPaths: () => true,
+      load: async (k) => (k in storage ? JSON.parse(storage[k]) : null),
+      store: async (k, v) => { storage[k] = JSON.stringify(v) },
+      readFileByPath: async (p) => ({ name: `${enc}.txt`, path: p, bytes: diskBytes, modTime: diskMod }),
+      readFilesByPaths: async (paths) => paths.map((p) => ({ name: `${enc}.txt`, path: p, bytes: diskBytes, modTime: diskMod })),
+      statFiles: async (paths) => paths.map((p) => ({ path: p, exists: true, modTime: diskMod, size: diskBytes.length })),
+    }
+    const workspace = createWorkspace()
+    const files = createFiles({ workspace, platform, confirm: async () => 'keep', notify: () => {} })
+    files.openLoaded([{ name: `${enc}.txt`, path: `C:\\enc\\${enc}.txt`, bytes: diskBytes, modTime: diskMod }])
+    const doc = workspace.active
+
+    // 手动切换到目标编码
+    files.reopen(doc, enc)
+    assert.equal(doc.encoding, enc)
+    assert.equal(doc.encodingPinned, true)
+    assert.equal(doc.content.toString(), sampleText)
+
+    // 1. 外部修改后同步仍沿用手动选择的编码
+    diskBytes = encode(updatedText, enc, '\n')
+    diskMod = 200
+    await files.syncExternalChanges()
+    assert.equal(doc.encoding, enc)
+    assert.equal(doc.encodingPinned, true)
+    assert.equal(doc.content.toString(), updatedText)
+
+    // 2. 重启从草稿恢复干净文件时也沿用手动选择的编码
+    const drafts1 = createDrafts({ workspace, platform, notify: () => {} })
+    await drafts1.flush()
+    const ws2 = createWorkspace()
+    const drafts2 = createDrafts({ workspace: ws2, platform, notify: () => {} })
+    await drafts2.restore()
+    assert.equal(ws2.active.encoding, enc)
+    assert.equal(ws2.active.encodingPinned, true)
+    assert.equal(ws2.active.content.toString(), updatedText)
+
+    // 3. 文件被其他程序改为 UTF-8 BOM 时以 BOM 为准正确识别
+    diskBytes = encode('转为UTF8带BOM', 'utf-8-bom', '\n')
+    diskMod = 300
+    await files.syncExternalChanges()
+    assert.equal(doc.encoding, 'utf-8-bom')
+    assert.equal(doc.content.toString(), '转为UTF8带BOM')
+  }
+})
+
+test('#38 批量打开多个文件部分失败时，其余正常文件照常打开并写明每个失败文件名与原因', async () => {
+  const notices = []
+  const platform = {
+    canReadPaths: () => true,
+    openFilesBatch: async () => ({
+      files: [file('good.txt', '正常内容')],
+      errors: ['“huge.log”超过 100 MB，暂不支持打开。', '找不到“missing.txt”，文件可能已被移动或删除。'],
+    }),
+    readFilesByPathsBatch: async () => ({
+      files: [file('ok.md', '# OK')],
+      errors: ['找不到“deleted.md”，文件可能已被移动或删除。'],
+    }),
+  }
+  const workspace = createWorkspace()
+  workspace.addBlank()
+  const files = createFiles({ workspace, platform, notify: (m) => notices.push(m) })
+
+  await files.openFromDialog()
+  assert.deepEqual(workspace.docs.map((d) => d.name), ['good.txt'])
+  assert.match(notices[0], /huge\.log.*100 MB/)
+  assert.match(notices[0], /missing\.txt/)
+
+  await files.openPaths(['C:\\ok.md', 'C:\\deleted.md'])
+  assert.deepEqual(workspace.docs.map((d) => d.name), ['good.txt', 'ok.md'])
+  assert.match(notices[1], /deleted\.md/)
+})
+
+test('#39 并发连按 Ctrl+S 串行执行：无编辑不重发冲突，保存期间有新编辑自动顺延用新 modTime 保存', async () => {
+  const prompts = []
+  const requests = []
+  let diskMod = 100
+  let releaseFirstSave
+  let saveCalls = 0
+  const platform = {
+    load: async () => null,
+    store: async () => {},
+    saveFile: async (req) => {
+      const idx = ++saveCalls
+      requests.push(req)
+      if (req.expectedModTime !== diskMod && !req.force) {
+        return { name: req.name, path: req.path, modTime: diskMod, conflict: true }
+      }
+      if (idx === 1) await new Promise((resolve) => { releaseFirstSave = resolve })
+      diskMod += 10
+      return { name: req.name, path: req.path, modTime: diskMod, conflict: false }
+    },
+  }
+  const workspace = createWorkspace()
+  const files = createFiles({
+    workspace,
+    platform,
+    confirm: async (d) => { prompts.push(d); return 'cancel' },
+    notify: () => {},
+  })
+
+  files.openLoaded([{ ...file('doc.txt', '初版'), modTime: 100 }])
+  const doc = workspace.active
+  workspace.update(doc, { content: Text.of(['第一版修改']) })
+
+  // 1. 无中间编辑时并发两次 save -> 仅保存一次，零冲突提示
+  const p1 = files.save(doc)
+  const p2 = files.save(doc)
+  releaseFirstSave()
+  assert.deepEqual(await Promise.all([p1, p2]), [true, true])
+  assert.equal(requests.length, 1)
+  assert.equal(prompts.length, 0)
+  assert.equal(doc.modTime, 110)
+
+  // 2. 第一次保存进行中用户继续输入并再次触发 Ctrl+S -> 第一次结束后自动用新 modTime 发起第二次保存，无冲突
+  saveCalls = 0
+  requests.length = 0
+  workspace.update(doc, { content: Text.of(['第二版']) })
+  const p3 = files.save(doc)
+  workspace.update(doc, { content: Text.of(['第二版+保存期间新输入']) })
+  const p4 = files.save(doc)
+  releaseFirstSave()
+  assert.deepEqual(await Promise.all([p3, p4]), [true, true])
+  assert.equal(requests.length, 2)
+  assert.equal(requests[0].expectedModTime, 110)
+  assert.equal(requests[1].expectedModTime, 120)
+  assert.equal(prompts.length, 0)
+  assert.equal(isDirty(doc), false)
+})
+
+test('#40 UNC 网络共享路径外部修改同步、去重，以及 StatFiles 缺失状态时不从最近打开误删', async () => {
+  const uncPath = '\\\\SERVER\\Share\\notes.txt'
+  let diskBytes = encode('初始共享内容', 'utf-8', '\n')
+  let diskMod = 100
+  let statReturnsEmpty = false
+  const spawned = []
+  const notices = []
+  const storage = {}
+  const platform = {
+    canReadPaths: () => true,
+    canSpawnWindow: () => true,
+    load: async (k) => (k in storage ? JSON.parse(storage[k]) : null),
+    store: async (k, v) => { storage[k] = JSON.stringify(v) },
+    readFileByPath: async () => ({ name: 'notes.txt', path: uncPath, bytes: diskBytes, modTime: diskMod }),
+    readFilesByPaths: async () => [{ name: 'notes.txt', path: uncPath, bytes: diskBytes, modTime: diskMod }],
+    statFiles: async () => (statReturnsEmpty ? [] : [{ path: '\\\\server\\share\\NOTES.TXT', exists: true, modTime: diskMod, size: diskBytes.length }]),
+    spawnNewWindow: async (paths) => { spawned.push(paths); return true },
+    spawnWindowWithDraft: async () => true,
+  }
+  const preferences = await loadPreferences({ platform, onError: assert.fail })
+  const workspace = createWorkspace()
+  const files = createFiles({ workspace, platform, preferences, confirm: async () => 'keep', notify: (m) => notices.push(m) })
+
+  // 1. 打开 UNC 文件后，不同大小写/斜杠同路径不重复开标签且外部修改正常同步
+  files.openLoaded([{ name: 'notes.txt', path: uncPath, bytes: diskBytes, modTime: 100 }])
+  files.openLoaded([{ name: 'notes.txt', path: '//server/share/notes.txt', bytes: diskBytes, modTime: 100 }])
+  assert.equal(workspace.docs.length, 1)
+
+  diskBytes = encode('他人修改的共享内容', 'utf-8', '\n')
+  diskMod = 250
+  await files.syncExternalChanges()
+  assert.equal(workspace.active.content.toString(), '他人修改的共享内容')
+  assert.equal(workspace.active.modTime, 250)
+
+  // 2. 单标签模式下 StatFiles 返回空状态时，绝不从 recentFiles 误删，且回退读取后成功新开窗口
+  await preferences.set('tabMode', 'single')
+  workspace.add(file('other.txt', '本地') && { ...workspace.active, name: 'other.txt', path: 'C:\\other.txt' })
+  workspace.remove(workspace.docs[0])
+  statReturnsEmpty = true
+  assert.equal(await files.openRecent(uncPath), true)
+  assert.equal(preferences.get('recentFiles').length, 1)
+  assert.deepEqual(spawned, [[uncPath]])
+})
+
+test('#41 另存为覆盖已打开文件：原标签干净直接关闭，原标签有未保存改动保留并标记未保存同时提示', async () => {
+  // 1. 原标签干净 -> 直接关闭，只剩一个 b.txt
+  {
+    const notices = []
+    const platform = {
+      load: async () => null,
+      store: async () => {},
+      saveFile: async () => ({ name: 'b.txt', path: 'C:\\dir\\b.txt', modTime: 300 }),
+    }
+    const workspace = createWorkspace()
+    const files = createFiles({ workspace, platform, confirm: async () => 'cancel', notify: (m) => notices.push(m) })
+    files.openLoaded([
+      { name: 'a.txt', path: 'C:\\dir\\a.txt', bytes: encode('甲', 'utf-8', '\n'), modTime: 100 },
+      { name: 'b.txt', path: 'C:\\dir\\b.txt', bytes: encode('乙', 'utf-8', '\n'), modTime: 100 },
+    ])
+    const [docA] = workspace.docs
+    assert.equal(await files.save(docA, { saveAs: true }), true)
+    assert.equal(workspace.docs.length, 1)
+    assert.equal(workspace.docs[0].name, 'b.txt')
+    assert.equal(workspace.docs[0].content.toString(), '甲')
+    assert.equal(isDirty(workspace.docs[0]), false)
+  }
+
+  // 2. 原标签有未保存改动 -> 不丢弃，标为未保存并提示
+  {
+    const notices = []
+    const platform = {
+      load: async () => null,
+      store: async () => {},
+      saveFile: async () => ({ name: 'b.txt', path: 'C:\\dir\\b.txt', modTime: 300 }),
+    }
+    const workspace = createWorkspace()
+    const files = createFiles({ workspace, platform, confirm: async () => 'cancel', notify: (m) => notices.push(m) })
+    files.openLoaded([
+      { name: 'a.txt', path: 'C:\\dir\\a.txt', bytes: encode('甲', 'utf-8', '\n'), modTime: 100 },
+      { name: 'b.txt', path: 'C:\\dir\\b.txt', bytes: encode('乙', 'utf-8', '\n'), modTime: 100 },
+    ])
+    const [docA, docB] = workspace.docs
+    workspace.update(docB, { content: Text.of(['乙的未保存改动']) })
+    assert.equal(await files.save(docA, { saveAs: true }), true)
+    assert.equal(workspace.docs.length, 2)
+    assert.equal(isDirty(docA), false)
+    assert.equal(isDirty(docB), true)
+    assert.equal(docB.modTime, null)
+    assert.equal(docB.content.toString(), '乙的未保存改动')
+    assert.ok(notices.some((m) => m.includes('b.txt') && m.includes('未保存')))
+  }
+})
+
+test('#51 保存并更改后缀时旧文件删除失败：新文件保存成功并明确提示旧文件未能删除', async () => {
+  const notices = []
+  const platform = {
+    load: async () => null,
+    store: async () => {},
+    saveFile: async (req) => ({
+      name: req.renameTo || req.name,
+      path: `C:\\dir\\${req.renameTo || req.name}`,
+      modTime: 500,
+      oldFileRemoveFailed: true,
+      oldFileName: 'a.txt',
+    }),
+  }
+  const workspace = createWorkspace()
+  const files = createFiles({ workspace, platform, confirm: async () => 'rename', notify: (m) => notices.push(m) })
+  files.openLoaded([{ name: 'a.txt', path: 'C:\\dir\\a.txt', bytes: encode('# 标题', 'utf-8', '\n'), modTime: 100 }])
+  workspace.update(workspace.active, { language: 'Markdown', languagePinned: true })
+
+  assert.equal(await files.save(workspace.active), true)
+  assert.equal(workspace.active.name, 'a.md')
+  assert.equal(isDirty(workspace.active), false)
+  assert.deepEqual(notices, ['已保存为“a.md”，但旧文件“a.txt”未能删除，请手动清理。'])
 })

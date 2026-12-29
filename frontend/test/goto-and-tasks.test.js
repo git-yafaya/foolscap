@@ -1,7 +1,19 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { history, isolateHistory, redo, undo } from '@codemirror/commands'
+import { EditorSelection, EditorState } from '@codemirror/state'
+import DOMPurify from 'dompurify'
 import { Marked } from 'marked'
-import { toggleMarkdownTask } from '../src/core/markdown-tasks.js'
+import { openDocument } from '../src/core/document.js'
+import { encode } from '../src/core/encoding.js'
+import {
+  extractMarkdownTasks,
+  findMarkdownTaskEdit,
+  matchFrontmatter,
+  toggleMarkdownTask,
+} from '../src/core/markdown-tasks.js'
+import { createWorkspace } from '../src/core/workspace.js'
+import { createContent } from '../src/views/content.js'
 import { openGoToLineDialog, parseGoToLineInput } from '../src/views/goto-line.js'
 
 /** 构造轻量内存 DOM，支持跳转到行对话框、表单提交、选区与错误态验证。 */
@@ -278,6 +290,217 @@ test('toggleMarkdownTask 支持四反引号嵌套三反引号代码块且不误�
   assert.ok(next.includes('\n- [ ]\n'))
   assert.ok(next.includes('\n- [ ]a\n'))
   assert.ok(next.endsWith('- [x] 真正的任务'))
+})
+
+test('#35 extractMarkdownTasks / findMarkdownTaskEdit 与 Marked 渲染完全对齐（HTML 注释、折叠块、同行嵌套、列表缩进代码、段落邻接 2. [ ]）', () => {
+  const md = [
+    '<!--',
+    '- [ ] 注释中隐藏的旧任务',
+    '-->',
+    '',
+    '<details><summary>折叠标题</summary>',
+    '- [ ] 紧跟 summary 的假任务',
+    '</details>',
+    '',
+    '- - [ ] 甲（同行嵌套）',
+    '- [ ] 乙（常规任务）',
+    '',
+    '普通段落第一行',
+    '2. [ ] 紧跟段落的假任务',
+    '',
+    '- 父列表项',
+    '',
+    '      - [ ] 列表项中缩进代码块里的假任务',
+    '',
+    '  - [ ] 丙（列表内真实子任务）',
+    '  > - [x] 丁（列表引用内任务）',
+    '',
+    '---',
+    '',
+    '- [ ] 戊（分隔线后任务）',
+  ].join('\r\n')
+
+  const marked = new Marked({ gfm: true })
+  const renderedHtml = marked.parse(md)
+  const expectedStates = [...renderedHtml.matchAll(/<input\b[^>]*type="checkbox"[^>]*>/g)].map((m) =>
+    m[0].includes('checked'),
+  )
+  const tasks = extractMarkdownTasks(md)
+  assert.equal(tasks.length, expectedStates.length)
+  assert.deepEqual(tasks.map((t) => t.checked), expectedStates)
+  assert.equal(tasks.length, 5)
+
+  // 逐个点击每一个复选框，核对仅修改对应行且保留 CRLF 与全部假任务原样不变。
+  const expectedLines = [
+    '- - [x] 甲（同行嵌套）',
+    '- [x] 乙（常规任务）',
+    '  - [x] 丙（列表内真实子任务）',
+    '  > - [ ] 丁（列表引用内任务）',
+    '- [x] 戊（分隔线后任务）',
+  ]
+  for (let i = 0; i < tasks.length; i++) {
+    const nextChecked = !tasks[i].checked
+    const edit = findMarkdownTaskEdit(md, i, nextChecked)
+    assert.equal(edit.insert, nextChecked ? '[x]' : '[ ]')
+    assert.match(md.slice(edit.from, edit.to), /^\[[ xX]\]$/)
+
+    const updated = md.slice(0, edit.from) + edit.insert + md.slice(edit.to)
+    assert.ok(updated.includes('- [ ] 注释中隐藏的旧任务\r\n'))
+    assert.ok(updated.includes('- [ ] 紧跟 summary 的假任务\r\n'))
+    assert.ok(updated.includes('2. [ ] 紧跟段落的假任务\r\n'))
+    assert.ok(updated.includes('      - [ ] 列表项中缩进代码块里的假任务\r\n'))
+    assert.ok(updated.includes(expectedLines[i]), `第 ${i} 项应精确修改为：${expectedLines[i]}`)
+    assert.equal(updated.replace(/\r\n/g, '').includes('\n'), false, '应完整保留 CRLF 换行符')
+  }
+
+  // 非法或越界任务编号抛出明确中文错误，绝不静默改错行。
+  assert.throws(() => findMarkdownTaskEdit(md, -1, true), /无效的任务清单编号/)
+  assert.throws(() => findMarkdownTaskEdit(md, 99, true), /无法定位要勾选的任务项/)
+
+  // 水平分隔线开头的文档不被误当成 YAML frontmatter 跳过，其间任务可正常定位。
+  const hrDoc = '---\n\n- [ ] 分隔线间任务\n\n---\n\n正文\n'
+  assert.equal(matchFrontmatter(hrDoc), '')
+  const hrEdit = findMarkdownTaskEdit(hrDoc, 0, true)
+  assert.equal(hrDoc.slice(hrEdit.from, hrEdit.to), '[ ]')
+  assert.equal(toggleMarkdownTask(hrDoc, 0, true), '---\n\n- [x] 分隔线间任务\n\n---\n\n正文\n')
+})
+
+test('#37 阅读模式勾选任务经由 applyTextEdit 提交局部事务，保留撤销栈（先撤勾选再撤输入）与光标/滚动位置', async () => {
+  const prevDoc = globalThis.document
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevSanitize = DOMPurify.sanitize
+  const prevErr = console.error
+  DOMPurify.sanitize = () => ({ tagName: '#fragment', children: [] })
+  console.error = () => {}
+
+  const toasts = []
+  const makeNode = (tag) => {
+    const attrs = new Map()
+    return {
+      tagName: tag.toUpperCase(),
+      hidden: false,
+      inert: false,
+      scrollTop: 0,
+      scrollHeight: 800,
+      clientHeight: 400,
+      textContent: '',
+      children: [],
+      dataset: {},
+      style: { setProperty() {} },
+      classList: { toggle() {} },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      append(...items) { this.children.push(...items) },
+      replaceChildren(...items) { this.children = [...items] },
+      remove() {},
+      focus() {},
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    }
+  }
+  const reader = makeNode('article')
+  const editorEl = makeNode('div')
+  const modeEl = makeNode('div')
+  globalThis.document = {
+    body: { append(node) { if (node.className === 'toast') toasts.push(node.textContent) } },
+    createElement: (tag) => makeNode(tag),
+    getElementById: (id) => ({ reader, editor: editorEl, mode: modeEl }[id] ?? null),
+    querySelector: () => null,
+  }
+  globalThis.requestAnimationFrame = () => {}
+
+  try {
+    const workspace = createWorkspace()
+    const doc = openDocument({
+      name: 'todo.md',
+      path: 'D:\\todo.md',
+      bytes: encode('笔记：\n- [ ] 第一项\n- [ ] 第二项\n', 'utf-8', '\n'),
+    }).doc
+    workspace.add(doc)
+    workspace.activate(doc)
+
+    // 用真实 CodeMirror EditorState + history() 模拟 editor.applyTextEdit（与 editor.js 同源）
+    let cmState = EditorState.create({
+      doc: doc.content,
+      selection: EditorSelection.cursor(3),
+      extensions: [history()],
+    })
+    const dispatch = (tr) => {
+      cmState = tr.state ? tr.state : cmState.update(tr).state
+      workspace.update(doc, { content: cmState.doc })
+    }
+
+    // 1. 编辑模式下先输入几个字
+    dispatch({ changes: { from: 3, to: 3, insert: '先行记录' }, selection: EditorSelection.cursor(7), userEvent: 'input.type' })
+    assert.equal(doc.content.toString(), '笔记：先行记录\n- [ ] 第一项\n- [ ] 第二项\n')
+    assert.equal(cmState.selection.main.head, 7)
+
+    let applyCalls = 0
+    const fakeEditor = {
+      focus() {},
+      scrollProgress: () => 0,
+      applyTextEdit(targetDoc, { from, to, insert }) {
+        applyCalls++
+        assert.equal(targetDoc, doc)
+        dispatch({
+          changes: { from, to, insert },
+          annotations: isolateHistory.of('full'),
+          userEvent: 'input.task',
+        })
+        return true
+      },
+    }
+
+    createContent({ workspace, editor: fakeEditor, copy: async () => true, shortcut: 'Ctrl+E' })
+
+    // 2. 切入阅读模式并勾选第一项任务
+    workspace.update(doc, { reading: true })
+    await new Promise((r) => setTimeout(r, 20))
+    reader.scrollTop = 160
+    const cb = {
+      checked: true,
+      dataset: { taskIndex: '0' },
+      closest: (sel) => (sel === 'input[type="checkbox"][data-task-index]' ? cb : null),
+    }
+    await reader.onchange({ target: cb })
+    await new Promise((r) => setTimeout(r, 20))
+
+    assert.equal(applyCalls, 1)
+    assert.equal(doc.content.toString(), '笔记：先行记录\n- [x] 第一项\n- [ ] 第二项\n')
+    assert.equal(reader.scrollTop, 160, '勾选任务后阅读滚动位置不得重置')
+    assert.equal(cmState.selection.main.head, 7, '光标位置必须保留不变')
+
+    // 3. 切回编辑模式连续 Ctrl+Z：先撤销勾选，再撤销先前输入的文字；Ctrl+Y 依次重做。
+    workspace.update(doc, { reading: false })
+    assert.equal(undo({ state: cmState, dispatch }), true)
+    assert.equal(doc.content.toString(), '笔记：先行记录\n- [ ] 第一项\n- [ ] 第二项\n')
+    assert.equal(undo({ state: cmState, dispatch }), true)
+    assert.equal(doc.content.toString(), '笔记：\n- [ ] 第一项\n- [ ] 第二项\n')
+    assert.equal(redo({ state: cmState, dispatch }), true)
+    assert.equal(doc.content.toString(), '笔记：先行记录\n- [ ] 第一项\n- [ ] 第二项\n')
+    assert.equal(redo({ state: cmState, dispatch }), true)
+    assert.equal(doc.content.toString(), '笔记：先行记录\n- [x] 第一项\n- [ ] 第二项\n')
+
+    // 4. 越界任务索引或 taskFrom 失配时，恢复复选框状态、不改正文并弹出错误提示
+    workspace.update(doc, { reading: true })
+    await new Promise((r) => setTimeout(r, 20))
+    const staleCb = {
+      checked: true,
+      dataset: { taskIndex: '0', taskFrom: '999' },
+      closest: (sel) => (sel === 'input[type="checkbox"][data-task-index]' ? staleCb : null),
+    }
+    await reader.onchange({ target: staleCb })
+    assert.equal(staleCb.checked, false, '位置失配时必须回滚 checkbox.checked')
+    assert.match(toasts.at(-1), /任务项位置已变化/)
+  } finally {
+    console.error = prevErr
+    if (prevSanitize === undefined) delete DOMPurify.sanitize
+    else DOMPurify.sanitize = prevSanitize
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = prevRaf
+  }
 })
 
 test('parseGoToLineInput 解析纯行号、半角/全角行:列并拦截非法输入', () => {

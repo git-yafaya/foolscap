@@ -65,9 +65,9 @@ export function openAnnotationNoteDialog({
 
   const title = el('h2', { id: 'annotation-dialog-title', textContent: isNew ? '红笔校对' : '编辑红笔标注' })
 
-  const replaceInput = el('input', {
-    type: 'text',
+  const replaceInput = el('textarea', {
     className: 'annotation-input',
+    rows: 2,
     value: String(replacement ?? ''),
     placeholder: '输入建议修改后的文字',
     aria: { label: '建议改为' },
@@ -100,9 +100,9 @@ export function openAnnotationNoteDialog({
           className: 'button accent',
           textContent: '采纳更改',
           onclick: () => {
-            const cleanReplacement = replaceInput.value.trim()
-            if (!cleanReplacement) return
-            pendingAction = { type: 'apply', replacement: cleanReplacement }
+            const rawReplacement = replaceInput.value
+            if (rawReplacement.length === 0) return
+            pendingAction = { type: 'apply', replacement: rawReplacement }
             dialog.close('apply')
           },
         })
@@ -112,7 +112,7 @@ export function openAnnotationNoteDialog({
 
   function syncApplyVisibility() {
     if (!applyButton) return
-    applyButton.hidden = !(currentKind === 'replace' && replaceInput.value.trim().length > 0)
+    applyButton.hidden = !(currentKind === 'replace' && replaceInput.value.length > 0)
   }
 
   function syncFields({ focusInput = false } = {}) {
@@ -145,11 +145,11 @@ export function openAnnotationNoteDialog({
   })
 
   const submit = () => {
-    const cleanReplacement = currentKind === 'replace' ? replaceInput.value.trim() : ''
+    const rawReplacement = currentKind === 'replace' ? replaceInput.value : ''
     const cleanNote = currentKind === 'mark' ? '' : textarea.value.trim()
     const finalKind =
       currentKind === 'replace'
-        ? cleanReplacement
+        ? rawReplacement.length > 0
           ? 'replace'
           : cleanNote
             ? 'note'
@@ -159,7 +159,7 @@ export function openAnnotationNoteDialog({
             ? 'note'
             : 'mark'
           : 'mark'
-    pendingAction = { type: 'save', kind: finalKind, replacement: cleanReplacement, note: cleanNote }
+    pendingAction = { type: 'save', kind: finalKind, replacement: rawReplacement, note: cleanNote }
     dialog.close('save')
   }
   const remove = () => {
@@ -287,6 +287,7 @@ export function openAnnotationsListDialog({
       return
     }
     const rows = currentItems.map((item) => {
+      const isDormant = Boolean(item.dormant)
       const kind = inferKind(item.kind, item.replacement, item.note, false)
       const kindBadge = el('span', {
         className: 'annotation-kind-badge',
@@ -297,13 +298,14 @@ export function openAnnotationsListDialog({
         el(
           'div',
           { className: 'annotation-row-head' },
-          el('span', { className: 'annotation-line-pill', textContent: `第 ${item.line ?? 1} 行` }),
+          el('span', { className: 'annotation-line-pill', textContent: isDormant ? '未定位' : `第 ${item.line ?? 1} 行` }),
           kindBadge,
         ),
         el('p', { className: 'annotation-row-quote', textContent: clipQuote(item.quote) }),
       ]
       if (kind === 'replace' && item.replacement) {
-        mainParts.push(el('p', { className: 'annotation-row-replace', textContent: `→ ${clipQuote(item.replacement)}` }))
+        const preview = clipQuote(item.replacement) || '（空白）'
+        mainParts.push(el('p', { className: 'annotation-row-replace', textContent: `→ ${preview}` }))
       }
       if (item.note) {
         mainParts.push(el('p', { className: 'annotation-row-note', textContent: item.note }))
@@ -313,7 +315,9 @@ export function openAnnotationsListDialog({
         {
           type: 'button',
           className: 'annotation-row-main',
+          disabled: isDormant,
           onclick: () => {
+            if (isDormant) return
             pendingAction = { type: 'jump', item }
             dialog.close('jump')
           },
@@ -321,7 +325,7 @@ export function openAnnotationsListDialog({
         ...mainParts,
       )
       const rowActions = []
-      if (kind === 'replace' && item.replacement && !readOnly && onApply) {
+      if (kind === 'replace' && item.replacement && !isDormant && !readOnly && onApply) {
         rowActions.push(
           el('button', {
             type: 'button',
@@ -355,7 +359,9 @@ export function openAnnotationsListDialog({
           },
         }),
       )
-      return el('div', { className: 'annotation-row' }, mainBtn, el('div', { className: 'annotation-row-actions' }, ...rowActions))
+      const row = el('div', { className: 'annotation-row' }, mainBtn, el('div', { className: 'annotation-row-actions' }, ...rowActions))
+      if (isDormant) row.dataset.dormant = 'true'
+      return row
     })
     listContainer.replaceChildren(...rows)
   }

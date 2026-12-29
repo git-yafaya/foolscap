@@ -1,12 +1,25 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import DOMPurify from 'dompurify'
 import { openDocument } from '../src/core/document.js'
 import { encode } from '../src/core/encoding.js'
 import { createWorkspace } from '../src/core/workspace.js'
 import { createContent } from '../src/views/content.js'
 import {
-  MAX_READER_HIGHLIGHT_LENGTH, isRelativeImageSrc, renderCodeDocument, renderDocument, renderPlainText,
-  resolveMarkdownImages, scrollToHeading, slugOf, toHtml,
+  LARGE_READER_THRESHOLD,
+  MAX_READER_HIGHLIGHT_LENGTH,
+  READER_PAGE_CHARS,
+  findHeadingInMarkdown,
+  getReaderPageRange,
+  isRelativeImageSrc,
+  renderCodeDocument,
+  renderDocument,
+  renderMarkdown,
+  renderPlainText,
+  resolveMarkdownImages,
+  scrollToHeading,
+  slugOf,
+  toHtml,
 } from '../src/views/markdown.js'
 
 test('支持任务清单和表格，不显示开头的 YAML（兼容 LF 与 Windows CRLF）', () => {
@@ -338,5 +351,313 @@ test('通用阅读模式渲染：纯文本防 XSS、代码高亮含复制按钮�
   } finally {
     if (prevDoc === undefined) delete globalThis.document
     else globalThis.document = prevDoc
+  }
+})
+
+test('#42 以分隔线 --- 开头的 Markdown 完整显示，真正 YAML 仍隐藏，且大文档第 2 页起不误剥离 ---', () => {
+  // 1. 复现用例：分隔线开头 + 空行 + 正文 + 分隔线 + 第二节
+  const hrStart = '---\n\n第一节正文\n\n---\n\n第二节\n'
+  const hrHtml = toHtml(hrStart)
+  assert.match(hrHtml, /<hr/)
+  assert.match(hrHtml, /第一节正文/)
+  assert.match(hrHtml, /第二节/)
+
+  // 2. 无空行但内容不是 YAML key: value（普通正文、全角冒号、URL）也不剥离
+  assert.match(toHtml('---\n普通句子正文\n---\n后文\n'), /普通句子正文/)
+  assert.match(toHtml('---\n注意：全角冒号不是 YAML\n---\n后文\n'), /全角冒号不是 YAML/)
+  assert.match(toHtml('---\nhttps://example.com\n---\n后文\n'), /example\.com/)
+
+  // 3. 真正的 YAML frontmatter（单行键值、嵌套列表、注释、零缩进数组）仍然隐藏
+  const realYaml = '---\n# 注释\ntitle: 稿纸\ntags:\n- 写作\n- 工具\nmeta:\n  lang: zh\n---\n# 正文\n'
+  const yamlHtml = toHtml(realYaml)
+  assert.match(yamlHtml, /<h1>正文<\/h1>/)
+  assert.doesNotMatch(yamlHtml, /meta/)
+  assert.doesNotMatch(yamlHtml, /写作/)
+
+  // 4. 分页第 2 页起即使开头恰好是 ---\ntitle: x\n--- 也绝不按 YAML 剥离
+  const page2Html = toHtml('---\ntitle: 非首页\n---\n后续内容\n', { stripFrontmatter: false })
+  assert.match(page2Html, /title: 非首页/)
+  assert.match(page2Html, /后续内容/)
+})
+
+test('#43 大文档分页阅读：分页避开围栏代码块、超长代码块跨页补齐标记，且跨页 #章节 链接精准翻页并提示缺失标题', async () => {
+  // 1. 围栏代码块横跨 120 KB 分页线：分页边界自动前移至代码块起点，避免代码与后续标题错乱
+  const lead = '第一页普通段落内容。'.repeat(11_990) + '\n\n' // ~119,902 chars
+  const fenceBlock = '```js\n' + 'const x = 1;\n'.repeat(200) + '```\n\n# 后面的标题\n\n'
+  const tail = '收尾正文内容。'.repeat(30_000) + '\n\n# 附录\n\n附录正文\n'
+  const fullMd = lead + fenceBlock + tail
+  assert.ok(fullMd.length > LARGE_READER_THRESHOLD)
+
+  const doc = openDocument({ name: 'book.md', path: 'D:\\book.md', bytes: encode(fullMd, 'utf-8', '\n') }).doc
+  const p0 = getReaderPageRange(doc.content, 0, { markdown: true })
+  const p1 = getReaderPageRange(doc.content, 1, { markdown: true })
+  assert.equal(p0.to, p1.from, '相邻页必须严丝合缝')
+  const fenceStart = fullMd.indexOf('```js\n')
+  assert.equal(p0.to, fenceStart, '分页边界落在代码块内时应前移到代码块开头')
+  assert.equal(p0.closeFenceSuffix, '')
+  assert.equal(p1.openFencePrefix, '')
+
+  const page1Html = toHtml(doc.content.sliceString(p1.from, p1.to), { stripFrontmatter: false })
+  assert.match(page1Html, /<code data-language="js">/)
+  assert.match(page1Html, /<h1>后面的标题<\/h1>/)
+
+  // 2. 单个代码块超过一整页（> 120 KB）无法避开时，第 2 页渲染自动补上开围栏且其后标题正常渲染为 <h1>
+  const hugeFencePrefix = '# 开篇\n\n```python\n'
+  const hugeFenceBody = 'print("hello world")\n'.repeat(7000) // ~147 KB
+  const hugeFenceTail = '```\n\n# 跨页后的正常标题\n\n' + '续写段落。\n'.repeat(30_000)
+  const hugeFenceDoc = openDocument({
+    name: 'huge-code.md',
+    path: 'D:\\huge-code.md',
+    bytes: encode(hugeFencePrefix + hugeFenceBody + hugeFenceTail, 'utf-8', '\n'),
+  }).doc
+  const hp0 = getReaderPageRange(hugeFenceDoc.content, 0, { markdown: true })
+  const hp1 = getReaderPageRange(hugeFenceDoc.content, 1, { markdown: true })
+  assert.equal(hp0.to, hp1.from)
+  assert.equal(hp0.closeFenceSuffix, '\n```')
+  assert.equal(hp1.openFencePrefix, '```python\n')
+  const hp1Rendered = toHtml(
+    `${hp1.openFencePrefix}${hugeFenceDoc.content.sliceString(hp1.from, hp1.to)}${hp1.closeFenceSuffix}`,
+    { stripFrontmatter: false },
+  )
+  assert.match(hp1Rendered, /<code data-language="python">/)
+  assert.match(hp1Rendered, /<h1>跨页后的正常标题<\/h1>/)
+
+  // 3. findHeadingInMarkdown 跨页扫描标题：忽略代码块中的假标题，支持重复标题 -1/-2 跨页映射局部 slug
+  const tocMd =
+    '[去附录](#附录)\n\n# 备注\n\n```md\n# 附录\n# 备注\n```\n\n' +
+    '填充段落内容。'.repeat(25_000) +
+    '\n\n## **备注**\n\n' +
+    '第二部分内容。'.repeat(25_000) +
+    '\n\n# 附录\n\n末尾\n'
+  const tocDoc = openDocument({ name: 'toc.md', path: 'D:\\toc.md', bytes: encode(tocMd, 'utf-8', '\n') }).doc
+  const hitAppendix = findHeadingInMarkdown(tocDoc.content, '#附录')
+  assert.ok(hitAppendix && hitAppendix.page > 0, '应定位到后方分页中的真实 #附录 而非代码块里的假标题')
+  assert.equal(hitAppendix.pageLocalSlug, '附录')
+
+  const hitDup = findHeadingInMarkdown(tocDoc.content, '#备注-1')
+  assert.ok(hitDup && hitDup.page > 0, '重复标题 #备注-1 应命中跨页的 ## **备注**')
+  assert.equal(hitDup.pageLocalSlug, '备注', '目标页内仅出现一次，局部锚点应为 #备注')
+  assert.equal(findHeadingInMarkdown(tocDoc.content, '#不存在的标题'), null)
+
+  // 4. 在 content 视图中点击跨页 #附录 链接自动翻页并滚动，点击缺失锚点给出中文提示
+  const prevDoc = globalThis.document
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevSanitize = DOMPurify.sanitize
+  const toasts = []
+  const scrolledHeadings = []
+  let renderedPageHtml = ''
+  DOMPurify.sanitize = (html) => {
+    renderedPageHtml = String(html)
+    return { tagName: '#fragment', children: [] }
+  }
+  const makeNode = (tag) => {
+    const attrs = new Map()
+    return {
+      tagName: tag.toUpperCase(),
+      hidden: false,
+      inert: false,
+      scrollTop: 0,
+      scrollHeight: 800,
+      clientHeight: 400,
+      textContent: '',
+      children: [],
+      dataset: {},
+      style: { setProperty() {} },
+      classList: { toggle() {} },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      append(...items) { this.children.push(...items) },
+      replaceChildren(...items) { this.children = [...items] },
+      remove() {},
+      focus() {},
+      querySelectorAll(sel) {
+        if (sel === 'h1, h2, h3, h4, h5, h6') {
+          return [...renderedPageHtml.matchAll(/<h[1-6]>([\s\S]*?)<\/h[1-6]>/g)].map((m) => ({
+            textContent: m[1].replace(/<[^>]+>/g, '').trim(),
+            scrollIntoView: () => scrolledHeadings.push(m[1].replace(/<[^>]+>/g, '').trim()),
+          }))
+        }
+        return []
+      },
+      querySelector: () => null,
+    }
+  }
+  const reader = makeNode('article')
+  const editorEl = makeNode('div')
+  const modeEl = makeNode('div')
+  globalThis.document = {
+    body: { append(node) { if (node.className === 'toast') toasts.push(node.textContent) } },
+    createElement: (tag) => makeNode(tag),
+    getElementById: (id) => ({ reader, editor: editorEl, mode: modeEl }[id] ?? null),
+    querySelector: () => null,
+  }
+  globalThis.requestAnimationFrame = () => {}
+
+  let contentView
+  try {
+    const ws = createWorkspace()
+    ws.add(tocDoc)
+    ws.activate(tocDoc)
+    contentView = createContent({
+      workspace: ws,
+      editor: { focus() {}, scrollProgress: () => 0 },
+      copy: async () => true,
+      shortcut: 'Ctrl+E',
+    })
+    ws.update(tocDoc, { reading: true })
+    await new Promise((r) => setTimeout(r, 30))
+    assert.equal(contentView.getViewState(tocDoc).readerPage, 0)
+
+    const clickAnchor = async (href) => {
+      await reader.onclick({
+        type: 'click',
+        button: 0,
+        target: { closest: (sel) => (sel === 'a' ? { getAttribute: (k) => (k === 'href' ? href : null) } : null) },
+        preventDefault() {},
+      })
+    }
+
+    await clickAnchor('#附录')
+    assert.equal(contentView.getViewState(tocDoc).readerPage, hitAppendix.page)
+    assert.ok(scrolledHeadings.includes('附录'))
+
+    await clickAnchor('#备注-1')
+    assert.equal(contentView.getViewState(tocDoc).readerPage, hitDup.page)
+    assert.ok(scrolledHeadings.includes('备注'))
+
+    await clickAnchor('#没有这个章节')
+    assert.match(toasts.at(-1), /未找到章节/)
+  } finally {
+    if (prevSanitize === undefined) delete DOMPurify.sanitize
+    else DOMPurify.sanitize = prevSanitize
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = prevRaf
+  }
+})
+
+test('#44 大文档打印“全部内容”等待代码上色与本地图片完成（单图失败不阻塞打印），等待期间提示“正在准备打印…”', async () => {
+  const prevDoc = globalThis.document
+  const prevRaf = globalThis.requestAnimationFrame
+
+  const makeNode = (tag) => {
+    const attrs = new Map()
+    const node = {
+      tagName: tag.toUpperCase(),
+      className: '',
+      textContent: '',
+      hidden: false,
+      inert: false,
+      scrollTop: 0,
+      scrollHeight: 800,
+      clientHeight: 400,
+      isConnected: true,
+      children: [],
+      dataset: {},
+      style: { setProperty() {} },
+      classList: { toggle() {} },
+      setAttribute: (k, v) => attrs.set(k, String(v)),
+      getAttribute: (k) => attrs.get(k) ?? null,
+      append(...items) {
+        for (const item of items) {
+          if (item && typeof item === 'object') item.parentElement = node
+          this.children.push(item)
+        }
+      },
+      replaceChildren(...items) {
+        this.children = []
+        this.append(...items)
+      },
+      replaceWith(next) {
+        if (!this.parentElement) return
+        const idx = this.parentElement.children.indexOf(this)
+        if (idx >= 0) {
+          next.parentElement = this.parentElement
+          this.parentElement.children[idx] = next
+        }
+      },
+      remove() {
+        if (!this.parentElement) return
+        const idx = this.parentElement.children.indexOf(this)
+        if (idx >= 0) this.parentElement.children.splice(idx, 1)
+      },
+      focus() {},
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    }
+    return node
+  }
+
+  const bodyEl = makeNode('body')
+  const reader = makeNode('article')
+  const editorEl = makeNode('div')
+  const modeEl = makeNode('div')
+  const toasts = []
+  const origBodyAppend = bodyEl.append.bind(bodyEl)
+  bodyEl.append = (...items) => {
+    for (const item of items) {
+      if (item?.className === 'toast') toasts.push(item.textContent)
+    }
+    origBodyAppend(...items)
+  }
+
+  globalThis.document = {
+    body: bodyEl,
+    createElement: (tag) => makeNode(tag),
+    createDocumentFragment: () => makeNode('#fragment'),
+    getElementById: (id) => ({ reader, editor: editorEl, mode: modeEl }[id] ?? null),
+    querySelector: (sel) => (sel === '.toast' ? bodyEl.children.find((c) => c.className === 'toast') ?? null : null),
+  }
+  globalThis.requestAnimationFrame = (cb) => { cb(); return 1 }
+
+  try {
+    // 1. 直接验证 resolveMarkdownImages 与 renderCodeDocument 返回的 Promise 等待全部异步任务（单图失败不拒）
+    const okImg = { src: './ok.png', isConnected: true, getAttribute: () => './ok.png' }
+    const badImg = { src: './bad.png', isConnected: true, getAttribute: () => './bad.png' }
+    const imgBox = { querySelectorAll: () => [okImg, badImg] }
+    await resolveMarkdownImages(imgBox, async (src) => {
+      await new Promise((r) => setTimeout(r, 15))
+      if (src === './bad.png') throw new Error('文件不存在')
+      return 'data:image/png;base64,OK=='
+    })
+    assert.equal(okImg.src, 'data:image/png;base64,OK==')
+    assert.equal(badImg.src, './bad.png')
+
+    // 2. 验证大代码文档在 print() 选“全部内容”时，printPage() 调用瞬间已完成语法上色并清理“正在准备打印…”提示
+    const bigPy = 'def calc(x):\n    return x + 1\n'.repeat(12_000) // ~348 KB > LARGE_READER_THRESHOLD
+    const pyDoc = openDocument({ name: 'big.py', path: 'D:\\big.py', bytes: encode(bigPy, 'utf-8', '\n') }).doc
+    const ws = createWorkspace()
+    ws.add(pyDoc)
+    ws.activate(pyDoc)
+
+    let highlightedAtPrint = 0
+    let toastVisibleAtPrint = false
+    const contentView = createContent({
+      workspace: ws,
+      editor: { focus() {}, scrollProgress: () => 0 },
+      copy: async () => true,
+      confirm: async () => 'all',
+      printPage: () => {
+        const codeEl = reader.children[0]?.children[0]?.children[0]
+        highlightedAtPrint = codeEl?.children?.[0]?.children?.length ?? 0
+        toastVisibleAtPrint = Boolean(globalThis.document.querySelector('.toast'))
+      },
+      shortcut: 'Ctrl+E',
+    })
+    ws.update(pyDoc, { reading: true })
+    await new Promise((r) => setTimeout(r, 30))
+    reader.scrollTop = 310
+
+    await contentView.print()
+    assert.ok(highlightedAtPrint > 0, '打印全部内容触发 printPage() 时代码块必须已完成语法上色')
+    assert.ok(toasts.includes('正在准备打印…'), '等待准备打印期间应提示“正在准备打印…”')
+    assert.equal(toastVisibleAtPrint, false, '打开打印窗口前应移除“正在准备打印…”提示条以免印到纸上')
+    assert.equal(reader.scrollTop, 310, '打印结束后应还原滚动位置')
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = prevRaf
   }
 })

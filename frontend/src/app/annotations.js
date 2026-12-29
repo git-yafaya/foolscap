@@ -1,18 +1,17 @@
-// 本模块负责非侵入式红笔校对（划线 / 更改 / 备注）的协调、多窗口增量落盘、草稿持久化迁移与控制器封装。
+// 本模块负责非侵入式红笔校对（划线 / 更改 / 备注）的数据协调、跨窗口条目级增量合并、未定位保留与草稿持久化迁移。
 import {
   ANNOTATION_KINDS,
+  MAX_QUOTE_LENGTH,
   createAnnotationFromText,
-  findAnnotationAt,
-  lineOfOffset,
   normalizeAnnotationPath,
-  reanchorAnnotations,
+  reanchorAnnotationsPartitioned,
   sanitizeAnnotation,
 } from '../core/annotations.js'
-import { replaceContent } from '../core/document.js'
+import { isDirty } from '../core/document.js'
+
+export { createRedPenController } from './red-pen-controller.js'
 
 const SAVE_DELAY = 400
-const MAX_QUOTE_LENGTH = 2000
-const MAX_REPLACEMENT_LENGTH = 2000
 const MAX_NOTE_LENGTH = 4000
 const VALID_KINDS = new Set(ANNOTATION_KINDS)
 
@@ -40,51 +39,183 @@ const listsEqual = (a, b) => {
 
 const sortMarks = (list) => [...list].sort((a, b) => a.from - b.from || a.to - b.to || a.createdAt - b.createdAt)
 
-/** 按校对类型规整 kind、replacement 与 note，确保三者语义始终一致。 */
+/** 按校对类型规整 kind、replacement 与 note；保留 replacement 首尾空白与换行，仅在空串时降级类型。 */
 function normalizePayload({ kind, replacement = '', note = '' } = {}) {
-  const cleanReplacement = String(replacement ?? '').trim().slice(0, MAX_REPLACEMENT_LENGTH)
+  const rawReplacement = String(replacement ?? '')
   const cleanNote = String(note ?? '').trim().slice(0, MAX_NOTE_LENGTH)
-  const rawKind = VALID_KINDS.has(kind) ? kind : cleanReplacement ? 'replace' : cleanNote ? 'note' : 'mark'
+  const hasReplacement = rawReplacement.length > 0
+  const rawKind = VALID_KINDS.has(kind) ? kind : hasReplacement ? 'replace' : cleanNote ? 'note' : 'mark'
   if (rawKind === 'mark') return { kind: 'mark', replacement: '', note: '' }
   if (rawKind === 'replace') {
-    if (cleanReplacement) return { kind: 'replace', replacement: cleanReplacement, note: cleanNote }
+    if (hasReplacement) return { kind: 'replace', replacement: rawReplacement, note: cleanNote }
     return cleanNote ? { kind: 'note', replacement: '', note: cleanNote } : { kind: 'mark', replacement: '', note: '' }
   }
   return cleanNote ? { kind: 'note', replacement: '', note: cleanNote } : { kind: 'mark', replacement: '', note: '' }
 }
 
+/** 将标注列表按当前文档正文重新锚定，分离已定位与暂时未定位条目（避免编码切换或外部修改导致丢失）。 */
+function partitionReanchored(content, list) {
+  const { anchored = [], dormant = [] } = reanchorAnnotationsPartitioned(content, list)
+  return { anchored: sortMarks(anchored), dormant: sortMarks(dormant) }
+}
+
 /** 创建红笔标注协调器；系统存储和提示由外部注入，保持 app 层不碰界面。 */
 export function createAnnotations({ workspace, platform, notify } = {}) {
   const storedFiles = new Map()
+  const baselineByPath = new Map()
+  const pendingItemPatches = new Map()
   const dirtyUpdates = new Map()
   const dirtyDeletes = new Set()
   const byDoc = new WeakMap()
+  const dormantByDoc = new WeakMap()
   const pathByDoc = new WeakMap()
-  const syncingDraftDocs = new WeakSet()
+  const dirtyMappedDocs = new WeakSet()
   const listeners = new Set()
   let saveTimer = null
   let initialized = false
   let readFailed = false
   let recoverPromise = null
+  let syncPromise = null
+  let flushPromise = null
+  let corruptNotified = false
+
+  const allForDoc = (doc) => {
+    if (!doc) return []
+    const anchored = byDoc.get(doc) ?? []
+    const dormant = dormantByDoc.get(doc) ?? []
+    return dormant.length ? sortMarks([...anchored, ...dormant]) : anchored
+  }
+
+  const hasPendingDiskChanges = () =>
+    dirtyUpdates.size > 0 || dirtyDeletes.size > 0 || pendingItemPatches.size > 0
 
   const emit = (doc) => {
     const snapshot = forDoc(doc)
     for (const listener of listeners) listener(doc, snapshot)
   }
 
-  /** 将指定磁盘路径的标注变更记入增量队列，不触及未修改的其他文件路径。 */
-  function markPathDirty(key, list) {
-    if (!key) return
-    if (list.length) {
-      const cloned = cloneList(list)
-      storedFiles.set(key, cloned)
-      dirtyUpdates.set(key, cloned)
+  /** 获取或创建某路径的按 ID 增量补丁桶。 */
+  function ensurePatchEntry(key) {
+    let entry = pendingItemPatches.get(key)
+    if (!entry) {
+      entry = { upserts: new Map(), deletedIds: new Set() }
+      pendingItemPatches.set(key, entry)
+    }
+    return entry
+  }
+
+  /** 将单条新增或更新的标注记入条目级增量队列，同时刷新本地合并快照与基线。 */
+  function recordItemUpsert(key, item) {
+    if (!key || !item?.id) return
+    const copy = { ...item }
+    const nextList = sortMarks([...(storedFiles.get(key) ?? []).filter((entry) => entry.id !== copy.id), copy])
+    storedFiles.set(key, nextList)
+    baselineByPath.set(key, cloneList(nextList))
+
+    if (dirtyDeletes.has(key)) {
       dirtyDeletes.delete(key)
+      pendingItemPatches.delete(key)
+      dirtyUpdates.set(key, cloneList(nextList))
+      return
+    }
+    if (dirtyUpdates.has(key)) {
+      dirtyUpdates.set(key, cloneList(nextList))
+      return
+    }
+    const patch = ensurePatchEntry(key)
+    patch.deletedIds.delete(copy.id)
+    patch.upserts.set(copy.id, copy)
+  }
+
+  /** 将单条删除的标注 ID 记入条目级增量队列，不覆盖同文件其他窗口新增的标注。 */
+  function recordItemDelete(key, id) {
+    if (!key || !id) return
+    const nextList = (storedFiles.get(key) ?? []).filter((entry) => entry.id !== id)
+    if (nextList.length) {
+      storedFiles.set(key, nextList)
+      baselineByPath.set(key, cloneList(nextList))
     } else {
       storedFiles.delete(key)
-      dirtyUpdates.delete(key)
-      dirtyDeletes.add(key)
+      baselineByPath.delete(key)
     }
+
+    if (dirtyDeletes.has(key)) return
+    if (dirtyUpdates.has(key)) {
+      if (nextList.length) dirtyUpdates.set(key, cloneList(nextList))
+      else {
+        dirtyUpdates.delete(key)
+        dirtyDeletes.add(key)
+      }
+      return
+    }
+    const patch = ensurePatchEntry(key)
+    patch.upserts.delete(id)
+    patch.deletedIds.add(id)
+  }
+
+  /** 记录整份文件级别的标注写入（用于首次保存、另存为复制与原子改名迁移）。 */
+  function recordWholeFileUpdate(key, list) {
+    if (!key) return
+    const cloned = cloneList(sortMarks(list))
+    if (!cloned.length) {
+      recordWholeFileDelete(key)
+      return
+    }
+    storedFiles.set(key, cloned)
+    baselineByPath.set(key, cloneList(cloned))
+    dirtyUpdates.set(key, cloned)
+    dirtyDeletes.delete(key)
+    pendingItemPatches.delete(key)
+  }
+
+  /** 记录整份文件级别的标注删除（用于清空全部或原子改名移除旧路径）。 */
+  function recordWholeFileDelete(key) {
+    if (!key) return
+    storedFiles.delete(key)
+    baselineByPath.delete(key)
+    dirtyUpdates.delete(key)
+    pendingItemPatches.delete(key)
+    dirtyDeletes.add(key)
+  }
+
+  /** 将尚未落盘的本地增删改增量叠加到磁盘最新列表上，供多窗口同步与读失败恢复复用。 */
+  function mergeFileWithPending(diskList, key) {
+    if (dirtyDeletes.has(key)) return []
+    if (dirtyUpdates.has(key)) return cloneList(dirtyUpdates.get(key))
+    const base = Array.isArray(diskList) ? cloneList(diskList) : []
+    const patch = pendingItemPatches.get(key)
+    if (!patch) return sortMarks(base)
+    const byId = new Map()
+    for (const item of base) {
+      if (!patch.deletedIds.has(item.id)) byId.set(item.id, item)
+    }
+    for (const [id, item] of patch.upserts.entries()) {
+      if (!patch.deletedIds.has(id)) byId.set(id, { ...item })
+    }
+    return sortMarks([...byId.values()])
+  }
+
+  /** 对比磁盘基线与最新全量标注，仅将有变化的条目差异写入条目级增量队列。 */
+  function commitDiffToDisk(key, currentAll) {
+    const baseline = baselineByPath.get(key) ?? []
+    const baseById = new Map(baseline.map((item) => [item.id, item]))
+    const nextById = new Map(currentAll.map((item) => [item.id, item]))
+    let changed = false
+
+    for (const id of baseById.keys()) {
+      if (!nextById.has(id)) {
+        recordItemDelete(key, id)
+        changed = true
+      }
+    }
+    for (const [id, item] of nextById.entries()) {
+      const prev = baseById.get(id)
+      if (!prev || !listsEqual([prev], [item])) {
+        recordItemUpsert(key, item)
+        changed = true
+      }
+    }
+    return changed
   }
 
   /** 同步未存盘草稿的红笔列表到 doc.draftAnnotations，供草稿跨重启持久化（#15）。 */
@@ -92,15 +223,22 @@ export function createAnnotations({ workspace, platform, notify } = {}) {
     if (!workspace || !doc || doc.path) return
     const current = Array.isArray(doc.draftAnnotations) ? doc.draftAnnotations : []
     if (listsEqual(current, list)) return
-    syncingDraftDocs.add(doc)
-    try {
-      workspace.update(doc, { draftAnnotations: cloneList(list) })
-    } finally {
-      syncingDraftDocs.delete(doc)
-    }
+    workspace.update(doc, { draftAnnotations: cloneList(list) })
   }
 
-  /** 从平台读取标注存储；保留进行中的内存脏变更，读取失败时暂停写入保护原文件。 */
+  /** 将候选标注全集按当前文档重新锚定，分离显示列表与未定位列表；不主动写回磁盘。 */
+  function applyPoolToDoc(doc, pool, { emitIfUnchanged = false } = {}) {
+    const { anchored, dormant } = partitionReanchored(doc.content, pool)
+    const prevAnchored = byDoc.get(doc) ?? []
+    const prevDormant = dormantByDoc.get(doc) ?? []
+    const changed = !listsEqual(anchored, prevAnchored) || !listsEqual(dormant, prevDormant)
+    byDoc.set(doc, anchored)
+    dormantByDoc.set(doc, dormant)
+    if (changed || emitIfUnchanged) emit(doc)
+    return changed
+  }
+
+  /** 从平台读取标注存储；保留并按 ID 合并进行中的内存脏变更，读取失败时暂停写入保护原文件。 */
   async function loadStore({ preserveDirty = false, reportFailure = true } = {}) {
     try {
       let res
@@ -112,19 +250,36 @@ export function createAnnotations({ workspace, platform, notify } = {}) {
         res = { status: saved ? 'ok' : 'missing', backupPath: '', files }
       }
       readFailed = false
-      storedFiles.clear()
+      const diskFiles = new Map()
       const files = res?.files && typeof res.files === 'object' ? res.files : {}
       for (const [rawKey, list] of Object.entries(files)) {
         const key = normalizeAnnotationPath(rawKey)
         if (!key || !Array.isArray(list)) continue
         const clean = sortMarks(list.map(sanitizeAnnotation).filter(Boolean))
-        if (clean.length) storedFiles.set(key, clean)
+        if (clean.length) diskFiles.set(key, clean)
       }
+
+      const allKeys = new Set(diskFiles.keys())
       if (preserveDirty) {
-        for (const key of dirtyDeletes) storedFiles.delete(key)
-        for (const [key, list] of dirtyUpdates.entries()) storedFiles.set(key, cloneList(list))
+        for (const key of dirtyDeletes) allKeys.add(key)
+        for (const key of dirtyUpdates.keys()) allKeys.add(key)
+        for (const key of pendingItemPatches.keys()) allKeys.add(key)
       }
-      if (res?.status === 'corrupt_backed_up') {
+
+      storedFiles.clear()
+      baselineByPath.clear()
+      for (const key of allKeys) {
+        const merged = preserveDirty
+          ? mergeFileWithPending(diskFiles.get(key) ?? [], key)
+          : sortMarks(cloneList(diskFiles.get(key) ?? []))
+        if (merged.length) {
+          storedFiles.set(key, merged)
+          baselineByPath.set(key, cloneList(merged))
+        }
+      }
+
+      if (res?.status === 'corrupt_backed_up' && reportFailure && !corruptNotified) {
+        corruptNotified = true
         notify?.(`红笔标注文件已损坏，原文件已备份至 ${res.backupPath}。`)
       }
       return true
@@ -136,59 +291,176 @@ export function createAnnotations({ workspace, platform, notify } = {}) {
     }
   }
 
-  /** 读失败状态下，在下一次用户主动编辑前重试一次读取，避免短暂锁定导致整次会话永远不可写。 */
-  function retryLoadOnUserEdit() {
-    if (!readFailed || recoverPromise) return
-    recoverPromise = loadStore({ preserveDirty: true, reportFailure: false })
-      .then((ok) => {
-        if (!ok) return false
-        for (const doc of workspace?.docs ?? []) {
-          const key = normalizeAnnotationPath(doc.path)
-          if (key && !dirtyUpdates.has(key) && !dirtyDeletes.has(key) && storedFiles.has(key)) {
-            attachDoc(doc)
-          }
+  /** 将磁盘上的最新标注与已打开文档合并同步（窗口获焦、重新打开文件与读失败恢复共用）。 */
+  async function syncFromDisk({ targetDocs = null, force = false } = {}) {
+    if (syncPromise) {
+      if (!force) return syncPromise
+      await syncPromise
+    }
+    syncPromise = (async () => {
+      const openDocs = workspace?.docs ?? []
+      const refreshSet = new Set(openDocs)
+      if (Array.isArray(targetDocs)) {
+        for (const doc of targetDocs) {
+          if (doc && (!workspace || workspace.docs.includes(doc))) refreshSet.add(doc)
         }
-        if (dirtyUpdates.size || dirtyDeletes.size) scheduleSave()
-        return true
-      })
-      .finally(() => {
-        recoverPromise = null
-      })
+      }
+      const prevBaselines = new Map()
+      for (const doc of refreshSet) {
+        const key = normalizeAnnotationPath(doc?.path)
+        if (key && !prevBaselines.has(key)) {
+          prevBaselines.set(key, cloneList(baselineByPath.get(key) ?? []))
+        }
+      }
+
+      const ok = await loadStore({ preserveDirty: true, reportFailure: false })
+      if (!ok) return false
+
+      for (const doc of refreshSet) {
+        if (!doc) continue
+        if (workspace && !workspace.docs.includes(doc)) continue
+        const key = normalizeAnnotationPath(doc.path)
+        if (!key) continue
+        const latest = storedFiles.get(key) ?? []
+
+        if (!dirtyMappedDocs.has(doc)) {
+          applyPoolToDoc(doc, latest)
+          continue
+        }
+
+        // 正在编辑的脏文档：保留本地编辑偏移与删除，仅合入其他窗口的新增/外部删除。
+        const prevBaseline = prevBaselines.get(key) ?? []
+        const prevIds = new Set(prevBaseline.map((item) => item.id))
+        const latestById = new Map(latest.map((item) => [item.id, item]))
+        const currentAnchored = byDoc.get(doc) ?? []
+        const currentDormant = dormantByDoc.get(doc) ?? []
+        const keptAnchored = []
+        const keptDormant = []
+        const seenLocalIds = new Set()
+
+        for (const item of currentAnchored) {
+          seenLocalIds.add(item.id)
+          const remote = latestById.get(item.id)
+          if (!remote) continue
+          keptAnchored.push({
+            ...item,
+            kind: remote.kind,
+            replacement: remote.replacement,
+            note: remote.note,
+          })
+        }
+        for (const item of currentDormant) {
+          seenLocalIds.add(item.id)
+          const remote = latestById.get(item.id)
+          if (!remote) continue
+          keptDormant.push({ ...remote })
+        }
+
+        const externalAdded = latest.filter((item) => !prevIds.has(item.id) && !seenLocalIds.has(item.id))
+        if (externalAdded.length) {
+          const { anchored: addedAnchored, dormant: addedDormant } = partitionReanchored(doc.content, externalAdded)
+          keptAnchored.push(...addedAnchored)
+          keptDormant.push(...addedDormant)
+        }
+
+        const nextAnchored = sortMarks(keptAnchored)
+        const nextDormant = sortMarks(keptDormant)
+        const changed = !listsEqual(nextAnchored, currentAnchored) || !listsEqual(nextDormant, currentDormant)
+        byDoc.set(doc, nextAnchored)
+        dormantByDoc.set(doc, nextDormant)
+        if (changed) emit(doc)
+      }
+
+      if (hasPendingDiskChanges() && !readFailed) scheduleSave()
+      return true
+    })().finally(() => {
+      syncPromise = null
+    })
+    return syncPromise
   }
 
-  /** 将当前窗口改动的路径增量落盘；无改动或读失败保护状态下绝对不碰磁盘。 */
+  /** 读失败状态下，在下一次用户主动编辑前重试一次读取；成功后按 ID 合并磁盘已有标注与本地新改动。 */
+  function retryLoadOnUserEdit() {
+    if (!readFailed || recoverPromise) return
+    recoverPromise = syncFromDisk({ force: true }).finally(() => {
+      recoverPromise = null
+    })
+  }
+
+  /** 将当前窗口改动的条目与整文件变更增量落盘；无改动或读失败保护状态下绝对不碰磁盘。 */
   async function flush() {
     clearTimeout(saveTimer)
     saveTimer = null
     if (recoverPromise) await recoverPromise
-    if (!dirtyUpdates.size && !dirtyDeletes.size) return
-    if (readFailed) return
+    if (flushPromise) {
+      await flushPromise
+      if (!hasPendingDiskChanges()) return
+    }
+    if (!hasPendingDiskChanges() || readFailed) return
 
-    const sentUpdates = new Map(dirtyUpdates)
-    const sentDeletes = new Set(dirtyDeletes)
-    const updates = {}
-    for (const [key, list] of sentUpdates.entries()) updates[key] = cloneList(list)
-    const deletes = [...sentDeletes]
+    const run = (async () => {
+      const sentUpdates = new Map(dirtyUpdates)
+      const sentDeletes = new Set(dirtyDeletes)
+      const sentItemPatches = new Map()
+      for (const [key, patch] of pendingItemPatches.entries()) {
+        if (sentUpdates.has(key) || sentDeletes.has(key)) continue
+        sentItemPatches.set(key, {
+          upserts: new Map(patch.upserts),
+          deletedIds: new Set(patch.deletedIds),
+        })
+      }
 
-    try {
-      if (typeof platform?.patchAnnotationsStore === 'function') {
-        await platform.patchAnnotationsStore({ updates, deletes })
-      } else if (typeof platform?.store === 'function') {
-        const files = {}
-        for (const [key, list] of storedFiles.entries()) {
-          if (list.length) files[key] = cloneList(list)
+      const updates = {}
+      for (const [key, list] of sentUpdates.entries()) updates[key] = cloneList(list)
+      const deletes = [...sentDeletes]
+      const itemPatches = {}
+      for (const [key, patch] of sentItemPatches.entries()) {
+        const upserts = [...patch.upserts.values()].map((item) => ({ ...item }))
+        const deletedIds = [...patch.deletedIds]
+        if (upserts.length || deletedIds.length) itemPatches[key] = { upserts, deletedIds }
+      }
+
+      if (!Object.keys(updates).length && !deletes.length && !Object.keys(itemPatches).length) return
+
+      try {
+        if (typeof platform?.patchAnnotationsStore === 'function') {
+          await platform.patchAnnotationsStore({ updates, deletes, itemPatches })
+        } else if (typeof platform?.store === 'function') {
+          const files = {}
+          for (const [key, list] of storedFiles.entries()) {
+            if (list.length) files[key] = cloneList(list)
+          }
+          await platform.store('annotations', { version: 1, files })
         }
-        await platform.store('annotations', { version: 1, files })
+
+        for (const [key, ref] of sentUpdates.entries()) {
+          if (dirtyUpdates.get(key) === ref) dirtyUpdates.delete(key)
+        }
+        for (const key of sentDeletes) {
+          if (!dirtyUpdates.has(key) && !pendingItemPatches.has(key)) dirtyDeletes.delete(key)
+        }
+        for (const [key, sentPatch] of sentItemPatches.entries()) {
+          const current = pendingItemPatches.get(key)
+          if (!current) continue
+          for (const [id, sentItem] of sentPatch.upserts.entries()) {
+            if (current.upserts.get(id) === sentItem) current.upserts.delete(id)
+          }
+          for (const id of sentPatch.deletedIds) {
+            if (!current.upserts.has(id)) current.deletedIds.delete(id)
+          }
+          if (!current.upserts.size && !current.deletedIds.size) pendingItemPatches.delete(key)
+        }
+      } catch (error) {
+        console.error(error)
+        notify?.('红笔标注保存失败，请检查本地数据目录写入权限。')
       }
-      for (const [key, ref] of sentUpdates.entries()) {
-        if (dirtyUpdates.get(key) === ref) dirtyUpdates.delete(key)
-      }
-      for (const key of sentDeletes) {
-        if (!dirtyUpdates.has(key)) dirtyDeletes.delete(key)
-      }
-    } catch (error) {
-      console.error(error)
-      notify?.('红笔标注保存失败，请检查本地数据目录写入权限。')
+    })()
+
+    flushPromise = run
+    try {
+      await run
+    } finally {
+      if (flushPromise === run) flushPromise = null
     }
   }
 
@@ -202,73 +474,54 @@ export function createAnnotations({ workspace, platform, notify } = {}) {
     saveTimer?.unref?.()
   }
 
-  /** 更新内存与目标持久化通道（有路径走 annotations 增量合并，无路径随草稿保存）并通知订阅者。 */
-  function commitDoc(doc, list, { persist = true, userEdit = false } = {}) {
-    const sorted = sortMarks(list)
-    byDoc.set(doc, sorted)
-    const key = normalizeAnnotationPath(doc?.path)
-    pathByDoc.set(doc, key)
-    if (key) {
-      markPathDirty(key, sorted)
-      if (persist) {
-        if (readFailed) {
-          if (userEdit) retryLoadOnUserEdit()
-        } else {
-          scheduleSave()
-        }
-      }
-    } else {
-      syncDraftAnnotations(doc, sorted)
-    }
-    emit(doc)
-    return cloneList(sorted)
-  }
-
-  /** 将某个已打开文档与持久化的红笔标注对齐（必要时自动重新锚定）。 */
-  function attachDoc(doc) {
+  /** 将某个已打开文档与持久化的红笔标注对齐（仅重锚不写回磁盘，可选异步拉取跨窗口最新磁盘变更）。 */
+  function attachDoc(doc, { refreshFromDisk = false } = {}) {
     if (!doc) return
     const key = normalizeAnnotationPath(doc.path)
     pathByDoc.set(doc, key)
+    dirtyMappedDocs.delete(doc)
+
     if (!key) {
-      const fromDraftList = Array.isArray(doc.draftAnnotations) && doc.draftAnnotations.length
-        ? reanchorAnnotations(doc.content, doc.draftAnnotations)
-        : (byDoc.get(doc) ?? [])
-      byDoc.set(doc, fromDraftList)
-      if (Array.isArray(doc.draftAnnotations) && !listsEqual(fromDraftList, doc.draftAnnotations)) {
-        syncDraftAnnotations(doc, fromDraftList)
+      const sourceList =
+        Array.isArray(doc.draftAnnotations) && doc.draftAnnotations.length ? doc.draftAnnotations : allForDoc(doc)
+      applyPoolToDoc(doc, sourceList, { emitIfUnchanged: true })
+      const nextAll = allForDoc(doc)
+      if (Array.isArray(doc.draftAnnotations) && !listsEqual(nextAll, doc.draftAnnotations)) {
+        syncDraftAnnotations(doc, nextAll)
       }
-      emit(doc)
       return
     }
-    const stored = storedFiles.get(key)
-    if (!stored?.length) {
-      byDoc.set(doc, [])
-      emit(doc)
-      return
+
+    const stored = storedFiles.get(key) ?? []
+    applyPoolToDoc(doc, stored, { emitIfUnchanged: true })
+    if (refreshFromDisk && initialized && !readFailed) {
+      void syncFromDisk({ targetDocs: [doc] })
     }
-    const anchored = reanchorAnnotations(doc.content, stored)
-    byDoc.set(doc, anchored)
-    if (!listsEqual(anchored, stored)) {
-      markPathDirty(key, anchored)
-      scheduleSave()
-    }
-    emit(doc)
   }
 
+  /** 返回当前文档已定位到正文的红笔标注列表（编辑器与阅读页仅渲染此列表）。 */
   function forDoc(doc) {
     if (!doc) return []
     return cloneList(byDoc.get(doc) ?? [])
   }
 
-  /** 添加或更新选区红笔标注（划线 / 更改 / 备注）；完全相同范围时合并保留或升级。 */
+  /** 返回当前文档暂时无法定位的红笔标注列表（供列表弹窗展示，待正文恢复后自动重锚）。 */
+  function dormantForDoc(doc) {
+    if (!doc) return []
+    return cloneList(dormantByDoc.get(doc) ?? [])
+  }
+
+  /** 添加或更新选区红笔标注（划线 / 更改 / 备注）；超长选区拒绝截断，相同范围合并保留或升级。 */
   function addMark(doc, range, { kind, replacement = '', note = '' } = {}) {
     if (!doc || !range) return null
+    if (range.to - range.from > MAX_QUOTE_LENGTH) return null
+
     const hasExplicitKind = VALID_KINDS.has(kind)
-    const cleanReplacement = String(replacement ?? '').trim().slice(0, MAX_REPLACEMENT_LENGTH)
+    const rawReplacement = String(replacement ?? '')
     const cleanNote = String(note ?? '').trim().slice(0, MAX_NOTE_LENGTH)
     const payload = normalizePayload({
-      kind: hasExplicitKind ? kind : cleanReplacement ? 'replace' : cleanNote ? 'note' : 'mark',
-      replacement: cleanReplacement,
+      kind: hasExplicitKind ? kind : rawReplacement.length > 0 ? 'replace' : cleanNote ? 'note' : 'mark',
+      replacement: rawReplacement,
       note: cleanNote,
     })
     const candidate = createAnnotationFromText(doc.content, {
@@ -277,18 +530,34 @@ export function createAnnotations({ workspace, platform, notify } = {}) {
       ...payload,
     })
     if (!candidate) return null
+
     const current = byDoc.get(doc) ?? []
     const existingIndex = current.findIndex((item) => item.from === candidate.from && item.to === candidate.to)
     let savedItem = candidate
     let next
     if (existingIndex >= 0) {
       const existing = current[existingIndex]
-      const keepExisting = !hasExplicitKind && !cleanReplacement && !cleanNote
+      const keepExisting = !hasExplicitKind && rawReplacement.length === 0 && !cleanNote
       const merged = keepExisting
         ? { kind: existing.kind, replacement: existing.replacement, note: existing.note }
         : normalizePayload({
-            kind: hasExplicitKind ? kind : cleanReplacement ? 'replace' : cleanNote ? (existing.replacement ? 'replace' : 'note') : existing.kind,
-            replacement: cleanReplacement || (kind === 'replace' ? existing.replacement : hasExplicitKind ? '' : existing.replacement),
+            kind: hasExplicitKind
+              ? kind
+              : rawReplacement.length > 0
+                ? 'replace'
+                : cleanNote
+                  ? existing.replacement.length > 0
+                    ? 'replace'
+                    : 'note'
+                  : existing.kind,
+            replacement:
+              rawReplacement.length > 0
+                ? rawReplacement
+                : kind === 'replace'
+                  ? existing.replacement
+                  : hasExplicitKind
+                    ? ''
+                    : existing.replacement,
             note: cleanNote || (kind === 'mark' ? '' : existing.note),
           })
       savedItem = {
@@ -303,115 +572,256 @@ export function createAnnotations({ workspace, platform, notify } = {}) {
     } else {
       next = [...current, candidate]
     }
-    commitDoc(doc, next, { persist: true, userEdit: true })
+
+    byDoc.set(doc, sortMarks(next))
+    const key = normalizeAnnotationPath(doc.path)
+    pathByDoc.set(doc, key)
+    if (key) {
+      recordItemUpsert(key, savedItem)
+      if (readFailed) retryLoadOnUserEdit()
+      else scheduleSave()
+    } else {
+      syncDraftAnnotations(doc, allForDoc(doc))
+    }
+    emit(doc)
     return { ...savedItem }
   }
 
-  /** 更新已有红笔标注的类型、建议改字与备注说明。 */
+  /** 更新已有红笔标注（含未定位条目）的类型、建议改字与备注说明。 */
   function updateAnnotation(doc, id, { kind, replacement = '', note = '' } = {}) {
     if (!doc || !id) return null
-    const current = byDoc.get(doc) ?? []
-    const index = current.findIndex((item) => item.id === id)
-    if (index < 0) return null
+    const anchored = byDoc.get(doc) ?? []
+    const anchoredIdx = anchored.findIndex((item) => item.id === id)
+    const dormant = dormantByDoc.get(doc) ?? []
+    const dormantIdx = anchoredIdx < 0 ? dormant.findIndex((item) => item.id === id) : -1
+    if (anchoredIdx < 0 && dormantIdx < 0) return null
+
     const normalized = normalizePayload({ kind, replacement, note })
-    const updated = { ...current[index], ...normalized }
-    const next = [...current]
-    next[index] = updated
-    commitDoc(doc, next, { persist: true, userEdit: true })
+    let updated
+    if (anchoredIdx >= 0) {
+      updated = { ...anchored[anchoredIdx], ...normalized }
+      const next = [...anchored]
+      next[anchoredIdx] = updated
+      byDoc.set(doc, sortMarks(next))
+    } else {
+      updated = { ...dormant[dormantIdx], ...normalized }
+      const next = [...dormant]
+      next[dormantIdx] = updated
+      dormantByDoc.set(doc, sortMarks(next))
+    }
+
+    const key = normalizeAnnotationPath(doc.path)
+    pathByDoc.set(doc, key)
+    if (key) {
+      recordItemUpsert(key, updated)
+      if (readFailed) retryLoadOnUserEdit()
+      else scheduleSave()
+    } else {
+      syncDraftAnnotations(doc, allForDoc(doc))
+    }
+    emit(doc)
     return { ...updated }
   }
 
   /** 兼容旧调用：仅更新已有标注的备注文字（清空备注且无改字建议时退回纯红笔划线）。 */
   function updateNote(doc, id, note) {
     if (!doc || !id) return null
-    const existing = (byDoc.get(doc) ?? []).find((item) => item.id === id)
+    const existing =
+      (byDoc.get(doc) ?? []).find((item) => item.id === id) ??
+      (dormantByDoc.get(doc) ?? []).find((item) => item.id === id)
     if (!existing) return null
     const cleanNote = String(note ?? '').trim().slice(0, MAX_NOTE_LENGTH)
-    const nextKind = existing.replacement ? 'replace' : cleanNote ? 'note' : 'mark'
+    const nextKind = existing.replacement.length > 0 ? 'replace' : cleanNote ? 'note' : 'mark'
     return updateAnnotation(doc, id, { kind: nextKind, replacement: existing.replacement, note: cleanNote })
   }
 
-  /** 删除单条红笔标注。 */
+  /** 删除单条红笔标注（覆盖已定位与未定位条目）。 */
   function remove(doc, id) {
     if (!doc || !id) return false
-    const current = byDoc.get(doc) ?? []
-    const next = current.filter((item) => item.id !== id)
-    if (next.length === current.length) return false
-    commitDoc(doc, next, { persist: true, userEdit: true })
+    const anchored = byDoc.get(doc) ?? []
+    const dormant = dormantByDoc.get(doc) ?? []
+    const nextAnchored = anchored.filter((item) => item.id !== id)
+    const nextDormant = dormant.filter((item) => item.id !== id)
+    if (nextAnchored.length === anchored.length && nextDormant.length === dormant.length) return false
+
+    byDoc.set(doc, nextAnchored)
+    dormantByDoc.set(doc, nextDormant)
+    const key = normalizeAnnotationPath(doc.path)
+    pathByDoc.set(doc, key)
+    if (key) {
+      recordItemDelete(key, id)
+      if (readFailed) retryLoadOnUserEdit()
+      else scheduleSave()
+    } else {
+      syncDraftAnnotations(doc, allForDoc(doc))
+    }
+    emit(doc)
     return true
   }
 
-  /** 清空指定文档的全部红笔标注。 */
+  /** 清空指定文档的全部红笔标注（同时清理已定位与未定位条目）。 */
   function clearDoc(doc) {
     if (!doc) return false
-    const current = byDoc.get(doc) ?? []
-    if (!current.length) return false
-    commitDoc(doc, [], { persist: true, userEdit: true })
+    const anchored = byDoc.get(doc) ?? []
+    const dormant = dormantByDoc.get(doc) ?? []
+    if (!anchored.length && !dormant.length) return false
+
+    byDoc.set(doc, [])
+    dormantByDoc.set(doc, [])
+    dirtyMappedDocs.delete(doc)
+    const key = normalizeAnnotationPath(doc.path)
+    pathByDoc.set(doc, key)
+    if (key) {
+      recordWholeFileDelete(key)
+      if (readFailed) retryLoadOnUserEdit()
+      else scheduleSave()
+    } else {
+      syncDraftAnnotations(doc, [])
+    }
+    emit(doc)
     return true
   }
 
-  /** 接收编辑器文档改动后增量映射得到的最新标注坐标列表，变更时防抖落盘。 */
+  /**
+   * 接收编辑器文档改动后增量映射得到的最新已定位标注列表：
+   * - 始终保留 dormantByDoc 中的未定位标注不被误删；
+   * - 有路径且处于未保存编辑态时先仅更新内存，待 Ctrl+S 保存后落盘，避免“不保存”关闭破坏原文件标注。
+   */
   function syncMapped(doc, mappedList) {
     if (!doc || !Array.isArray(mappedList)) return
     const clean = sortMarks(mappedList.map(sanitizeAnnotation).filter(Boolean))
     const current = byDoc.get(doc) ?? []
     if (listsEqual(clean, current)) return
-    commitDoc(doc, clean, { persist: true, userEdit: false })
+
+    byDoc.set(doc, clean)
+    const key = normalizeAnnotationPath(doc.path)
+    pathByDoc.set(doc, key)
+    if (!key) {
+      syncDraftAnnotations(doc, allForDoc(doc))
+      emit(doc)
+      return
+    }
+
+    if (isDirty(doc)) {
+      dirtyMappedDocs.add(doc)
+      emit(doc)
+      return
+    }
+
+    // 正文已回到已保存状态（例如 Ctrl+Z 撤销回原点，或干净文档直接映射）：对比磁盘基线按需同步。
+    const nextAll = allForDoc(doc)
+    const baseline = baselineByPath.get(key) ?? []
+    if (listsEqual(nextAll, baseline)) {
+      dirtyMappedDocs.delete(doc)
+      emit(doc)
+      return
+    }
+    dirtyMappedDocs.delete(doc)
+    if (commitDiffToDisk(key, nextAll)) {
+      if (readFailed) retryLoadOnUserEdit()
+      else scheduleSave()
+    }
+    emit(doc)
   }
 
-  /** 读取持久化标注并绑定工作区生命周期事件（首次保存/另存/改名自动迁移标注）。 */
+  /** 读取持久化标注并绑定工作区生命周期事件（另存为复制、改名迁移、保存落盘与重载恢复）。 */
   async function init() {
     dirtyUpdates.clear()
     dirtyDeletes.clear()
+    pendingItemPatches.clear()
+    corruptNotified = false
     await loadStore({ preserveDirty: false, reportFailure: true })
 
     if (!initialized && workspace) {
       initialized = true
-      workspace.on('add', (doc) => attachDoc(doc))
+      workspace.on('add', (doc) => attachDoc(doc, { refreshFromDisk: true }))
+      workspace.on('remove', (doc) => {
+        dirtyMappedDocs.delete(doc)
+      })
       workspace.on('change', (doc, changed) => {
         if ('path' in changed) {
           const prevKey = pathByDoc.get(doc) ?? ''
           const nextKey = normalizeAnnotationPath(doc.path)
           if (nextKey !== prevKey) {
-            const current = byDoc.get(doc) ?? []
+            const allCurrent = allForDoc(doc)
+            const pathChangeKind = changed.lastPathChangeKind ?? doc.lastPathChangeKind ?? null
+            const isAtomicRename = pathChangeKind === 'rename'
             pathByDoc.set(doc, nextKey)
-            if (current.length) {
-              if (prevKey && !workspace.docs.some((other) => other !== doc && normalizeAnnotationPath(other.path) === prevKey)) {
-                markPathDirty(prevKey, [])
+            dirtyMappedDocs.delete(doc)
+            if (allCurrent.length) {
+              if (
+                isAtomicRename &&
+                prevKey &&
+                !workspace.docs.some((other) => other !== doc && normalizeAnnotationPath(other.path) === prevKey)
+              ) {
+                recordWholeFileDelete(prevKey)
               }
               if (nextKey) {
-                markPathDirty(nextKey, current)
+                recordWholeFileUpdate(nextKey, allCurrent)
                 // 未存盘草稿首次保存后，把 draftAnnotations 迁移到 annotations.json 并清空草稿内冗余副本。
                 if (doc.draftAnnotations?.length) {
-                  syncingDraftDocs.add(doc)
-                  try {
-                    workspace.update(doc, { draftAnnotations: [] })
-                  } finally {
-                    syncingDraftDocs.delete(doc)
-                  }
+                  workspace.update(doc, { draftAnnotations: [] })
                 }
                 if (readFailed) retryLoadOnUserEdit()
                 else void flush()
               }
               emit(doc)
             } else if (nextKey && storedFiles.has(nextKey)) {
-              attachDoc(doc)
-            } else if (nextKey && doc.draftAnnotations?.length) {
-              syncingDraftDocs.add(doc)
-              try {
+              attachDoc(doc, { refreshFromDisk: true })
+            } else {
+              if (
+                isAtomicRename &&
+                prevKey &&
+                !workspace.docs.some((other) => other !== doc && normalizeAnnotationPath(other.path) === prevKey) &&
+                (storedFiles.has(prevKey) || baselineByPath.has(prevKey))
+              ) {
+                recordWholeFileDelete(prevKey)
+                if (!readFailed) void flush()
+              }
+              if (nextKey && doc.draftAnnotations?.length) {
                 workspace.update(doc, { draftAnnotations: [] })
-              } finally {
-                syncingDraftDocs.delete(doc)
               }
             }
           }
+        } else if ('saved' in changed && !('content' in changed) && doc.saved != null && !isDirty(doc)) {
+          // 同一路径按 Ctrl+S 保存正文后，将编辑期间暂缓的标注位移/删除差异写入磁盘。
+          if (dirtyMappedDocs.has(doc)) {
+            const key = normalizeAnnotationPath(doc.path)
+            dirtyMappedDocs.delete(doc)
+            if (key && commitDiffToDisk(key, allForDoc(doc))) {
+              if (readFailed) retryLoadOnUserEdit()
+              else void flush()
+            }
+          }
         }
-        // 外部重载、重解编码或阅读模式勾选修改正文时，重新锚定现有标注（普通编辑打字由 editor StateField 增量映射）。
-        if ('content' in changed && ('bytes' in changed || 'saved' in changed || doc.reading)) {
-          const current = byDoc.get(doc) ?? []
-          if (current.length) {
-            const anchored = reanchorAnnotations(doc.content, current)
-            if (!listsEqual(anchored, current)) commitDoc(doc, anchored, { persist: true, userEdit: false })
+
+        // 外部重载或换编码重读时，按全集（含未定位条目）或放弃脏编辑后的磁盘基线重新锚定。
+        if ('content' in changed && ('bytes' in changed || 'saved' in changed || 'encoding' in changed)) {
+          const key = normalizeAnnotationPath(doc.path)
+          const hadDirtyEdits = dirtyMappedDocs.has(doc)
+          dirtyMappedDocs.delete(doc)
+          const pool =
+            hadDirtyEdits && key
+              ? baselineByPath.get(key) ?? storedFiles.get(key) ?? allForDoc(doc)
+              : allForDoc(doc)
+          if (pool.length) applyPoolToDoc(doc, pool)
+          else if (key && storedFiles.has(key)) applyPoolToDoc(doc, storedFiles.get(key))
+        } else if ('content' in changed && doc.reading) {
+          // 阅读模式本地修改正文（如勾选任务或采纳更改）：仅重锚已定位条目并尝试唤醒未定位条目，
+          // 不把因本地编辑/采纳被替换掉的条目误转入未定位列表。
+          const currentAnchored = byDoc.get(doc) ?? []
+          const currentDormant = dormantByDoc.get(doc) ?? []
+          if (currentAnchored.length || currentDormant.length) {
+            const key = normalizeAnnotationPath(doc.path)
+            if (key && isDirty(doc)) dirtyMappedDocs.add(doc)
+            const nextAnchored = partitionReanchored(doc.content, currentAnchored).anchored
+            const { anchored: woken, dormant: stillDormant } = partitionReanchored(doc.content, currentDormant)
+            const mergedAnchored = woken.length ? sortMarks([...nextAnchored, ...woken]) : nextAnchored
+            const changedLists = !listsEqual(mergedAnchored, currentAnchored) || !listsEqual(stillDormant, currentDormant)
+            byDoc.set(doc, mergedAnchored)
+            dormantByDoc.set(doc, stillDormant)
+            if (!key) syncDraftAnnotations(doc, allForDoc(doc))
+            if (changedLists) emit(doc)
           }
         }
       })
@@ -429,7 +839,9 @@ export function createAnnotations({ workspace, platform, notify } = {}) {
   return {
     init,
     flush,
+    syncFromDisk,
     forDoc,
+    dormantForDoc,
     addMark,
     updateAnnotation,
     updateNote,
@@ -438,232 +850,5 @@ export function createAnnotations({ workspace, platform, notify } = {}) {
     syncMapped,
     subscribe,
     isReadFailed: () => readFailed,
-  }
-}
-
-/** 封装全部红笔校对业务动作（划线 / 更改 / 备注 / 一键采纳 / 列表 / 顶部入口），避免 main.js 堆积业务逻辑。 */
-export function createRedPenController({
-  workspace,
-  annotations,
-  editor,
-  content,
-  openDialog,
-  openListDialog,
-  openTopMenu,
-  getShortcutHint,
-  notify,
-} = {}) {
-  const hintOf = (id, fallback) => (typeof getShortcutHint === 'function' ? getShortcutHint(id) : fallback)
-
-  /** 获取当前模式下的非空文本选区范围。 */
-  function getActiveSelection(doc = workspace.active) {
-    if (!doc) return null
-    if (doc.reading) return content?.getReaderSelectionRange?.(doc) ?? null
-    const sel = editor?.getSelection?.()
-    if (!sel || sel.empty) return null
-    return { from: sel.from, to: sel.to, text: sel.text }
-  }
-
-  /** 将指定红笔“更改”建议一键采纳回原文（经 CodeMirror 事务支持 Ctrl+Z 撤销），并移除对应标注。 */
-  function applyReplacement(doc, item, replacementOverride) {
-    if (!doc || !item) return false
-    if (doc.lossy) {
-      notify?.('当前文件为只读，无法采纳更改。请先在右下角更换编码。')
-      return false
-    }
-    const nextText = String(replacementOverride ?? item.replacement ?? '').trim().slice(0, MAX_REPLACEMENT_LENGTH)
-    if (!nextText) {
-      notify?.('请先填写建议改为的文字。')
-      return false
-    }
-
-    let from = item.from
-    let to = item.to
-    const len = doc.content?.length ?? 0
-    const exactMatch = from >= 0 && to <= len && to > from && doc.content.sliceString(from, to) === item.quote
-    if (!exactMatch) {
-      const anchored = reanchorAnnotations(doc.content, [item])[0]
-      if (!anchored) {
-        notify?.('原文已变更，无法定位要替换的文字。')
-        return false
-      }
-      from = anchored.from
-      to = anchored.to
-    }
-
-    if (item.id) annotations.remove(doc, item.id)
-    if (typeof editor?.replaceRange === 'function') {
-      const replaced = editor.replaceRange(from, to, nextText)
-      if (!replaced) {
-        notify?.('当前文件为只读，无法采纳更改。')
-        return false
-      }
-    } else if (typeof doc.content?.replace === 'function') {
-      workspace.update(doc, { content: doc.content.replace(from, to, replaceContent(nextText).content) })
-    }
-    notify?.('已采纳红笔更改（可按 Ctrl+Z 撤销）。')
-    return true
-  }
-
-  /** 打开已有红笔标注的统一编辑框（支持切换类型、修改内容、一键采纳与删除）。 */
-  function editAnnotation(doc, existing, { initialKind } = {}) {
-    if (!doc || !existing) return
-    const currentKind = initialKind && VALID_KINDS.has(initialKind) ? initialKind : existing.kind
-    void openDialog?.({
-      quote: existing.quote,
-      kind: currentKind,
-      replacement: existing.replacement ?? '',
-      note: existing.note ?? '',
-      isNew: false,
-      readOnly: Boolean(doc.lossy),
-      onSave: ({ kind, replacement, note }) => {
-        annotations.updateAnnotation(doc, existing.id, { kind, replacement, note })
-        notify?.('已更新红笔标注。')
-      },
-      onApply: !doc.lossy ? (replacement) => applyReplacement(doc, existing, replacement) : null,
-      onDelete: () => {
-        annotations.remove(doc, existing.id)
-        notify?.('已清除红笔标注。')
-      },
-    })
-  }
-
-  /** 立即为当前选区添加红笔划线；无选区但光标落在已有红笔上时直接打开编辑框。 */
-  function markSelection(rangeOverride) {
-    const doc = workspace.active
-    if (!doc) return null
-    const range = rangeOverride ?? getActiveSelection(doc)
-    if (range && range.to > range.from) {
-      const saved = annotations.addMark(doc, range, { kind: 'mark' })
-      notify?.(saved ? '已添加红笔划线。' : '请先选中要标注的文字。')
-      return saved
-    }
-    if (!doc.reading) {
-      const sel = editor?.getSelection?.()
-      const existing = sel ? findAnnotationAt(annotations.forDoc(doc), sel.from, sel.to) : null
-      if (existing) {
-        editAnnotation(doc, existing)
-        return existing
-      }
-    }
-    notify?.('请先选中要标注的文字。')
-    return null
-  }
-
-  /** 打开新建或编辑红笔更改/备注弹窗。 */
-  function openCompose({ kind = 'note', range: rangeOverride } = {}) {
-    const doc = workspace.active
-    if (!doc) return
-    const range = rangeOverride ?? getActiveSelection(doc)
-    if (range && range.to > range.from) {
-      const exact = annotations.forDoc(doc).find((item) => item.from === range.from && item.to === range.to)
-      if (exact) {
-        editAnnotation(doc, exact, { initialKind: kind })
-        return
-      }
-      const quote = doc.content.sliceString(range.from, Math.min(range.to, range.from + MAX_QUOTE_LENGTH))
-      if (!quote.trim()) {
-        notify?.('请先选中非空白文字。')
-        return
-      }
-      void openDialog?.({
-        quote,
-        kind,
-        replacement: '',
-        note: '',
-        isNew: true,
-        readOnly: Boolean(doc.lossy),
-        onSave: ({ kind: nextKind, replacement, note }) => {
-          const saved = annotations.addMark(doc, range, { kind: nextKind, replacement, note })
-          if (!saved) return
-          if (saved.kind === 'replace') notify?.('已添加红笔更改建议。')
-          else if (saved.kind === 'note') notify?.('已添加红笔备注。')
-          else notify?.('已添加红笔划线。')
-        },
-        onApply: !doc.lossy
-          ? (replacement) => applyReplacement(doc, { from: range.from, to: range.to, quote, replacement }, replacement)
-          : null,
-      })
-      return
-    }
-    if (!doc.reading) {
-      const sel = editor?.getSelection?.()
-      const existing = sel ? findAnnotationAt(annotations.forDoc(doc), sel.from, sel.to) : null
-      if (existing) {
-        editAnnotation(doc, existing, { initialKind: kind === 'replace' ? 'replace' : undefined })
-        return
-      }
-    }
-    notify?.('请先选中要标注的文字。')
-  }
-
-  /** 打开当前文档的红笔标注列表弹窗，支持跳转、采纳更改、编辑、单条删除与一键清空。 */
-  function openList() {
-    const doc = workspace.active
-    if (!doc) return
-    const items = annotations.forDoc(doc).map((item) => ({
-      ...item,
-      line: lineOfOffset(doc.content, item.from),
-    }))
-    void openListDialog?.({
-      docName: doc.name,
-      items,
-      readOnly: Boolean(doc.lossy),
-      onJump: async (item) => {
-        if (doc.reading && (await content?.scrollToAnnotation?.(item.id, item.from))) return
-        if (doc.reading) workspace.update(doc, { reading: false })
-        editor?.selectRange?.(item.from, item.to)
-      },
-      onEdit: (item) => editAnnotation(doc, item),
-      onApply: !doc.lossy ? (item) => applyReplacement(doc, item) : null,
-      onDelete: (item) => annotations.remove(doc, item.id),
-      onClearAll: () => {
-        annotations.clearDoc(doc)
-        notify?.('已清空当前文档的红笔标注。')
-      },
-    })
-  }
-
-  /** 统一响应编辑区、阅读页与划词浮条发来的红笔动作。 */
-  function handleAction({ action, range, id, annotation } = {}) {
-    const doc = workspace.active
-    if (!doc) return
-    const target = annotation ?? (id ? annotations.forDoc(doc).find((item) => item.id === id) : null)
-    if (action === 'mark') return markSelection(range)
-    if (action === 'replace') return openCompose({ kind: 'replace', range })
-    if (action === 'note') return openCompose({ kind: 'note', range })
-    if (action === 'apply') return target ? applyReplacement(doc, target) : false
-    if (action === 'edit') return target ? editAnnotation(doc, target) : undefined
-    if (action === 'delete') {
-      if (target && annotations.remove(doc, target.id)) notify?.('已清除红笔标注。')
-    }
-  }
-
-  /** 响应顶部标题栏红笔按钮：有选区时展开快捷校对菜单，无选区时直接打开标注列表。 */
-  function handleTopButton(anchor) {
-    const doc = workspace.active
-    if (!doc) return
-    const selection = getActiveSelection(doc)
-    if (selection && selection.to > selection.from && openTopMenu) {
-      openTopMenu(anchor, [
-        { label: '红笔划线', hint: hintOf('redPenMark', 'Ctrl+R'), run: () => markSelection(selection) },
-        { label: '红笔更改…', run: () => openCompose({ kind: 'replace', range: selection }) },
-        { label: '红笔备注…', hint: hintOf('redPenNote', 'Ctrl+Shift+R'), run: () => openCompose({ kind: 'note', range: selection }) },
-        'separator',
-        { label: '红笔标注列表…', hint: hintOf('redPenList', ''), run: () => openList() },
-      ])
-      return
-    }
-    openList()
-  }
-
-  return {
-    markSelection,
-    openCompose,
-    editAnnotation,
-    applyReplacement,
-    openList,
-    handleAction,
-    handleTopButton,
   }
 }

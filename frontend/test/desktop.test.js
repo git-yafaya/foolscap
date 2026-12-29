@@ -50,7 +50,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   assert.equal(platform.canReadPaths(), false)
   assert.equal(platform.canControlWindow(), false)
   assert.equal(platform.canUpdate(), false)
-  assert.equal(await platform.getAppVersion(), '0.8.0')
+  assert.equal(await platform.getAppVersion(), '0.8.1')
   assert.equal(await platform.getPreviousVersion(), '')
   assert.equal(await platform.setAlwaysOnTop(true), false)
   assert.equal(await platform.snapNearestHalf(), null)
@@ -140,7 +140,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     },
     RememberWindowSide: async () => { rememberedSides++ },
     SnapNearestHalf: async () => 'right',
-    GetAppVersion: async () => 'v0.8.0',
+    GetAppVersion: async () => 'v0.8.1',
     GetPreviousVersion: async () => 'v0.2.0',
     ListSystemFonts: async () => ['Cascadia Mono', 'Microsoft YaHei UI'],
     GetFontsState: async () => ({ downloadedIds: ['jetbrains-mono'], imported: [{ id: 'imp-1', label: '楷体', family: 'KaiTi', format: 'truetype' }] }),
@@ -189,7 +189,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     await platform.rememberWindowSide()
     assert.equal(rememberedSides, 1)
     assert.equal(await platform.snapNearestHalf(), 'right')
-    assert.equal(await platform.getAppVersion(), '0.8.0')
+    assert.equal(await platform.getAppVersion(), '0.8.1')
     assert.equal(await platform.getPreviousVersion(), '0.2.0')
 
     assert.deepEqual(await platform.checkForUpdate(), sampleUpdate)
@@ -673,5 +673,220 @@ test('bindWindowFocus 在窗口重获焦点时触发外部同步回调', () => {
     assert.equal(focusListeners.length, 1)
     focusListeners[0]()
     assert.equal(calls, 1)
+  })
+})
+
+test('#18/#23/#29/#34/#38/#50 platform 新契约：Go 绑定与浏览器回退（批量打开、损坏备份、原子合并、itemPatches 与退出报错捕获）', async () => {
+  const prevStorage = globalThis.localStorage
+  const store = new Map()
+  globalThis.localStorage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => void store.set(k, String(v)),
+    removeItem: (k) => void store.delete(k),
+  }
+  try {
+    // 1. 浏览器回退 loadPreferencesStore 损坏备份 + patchPreferences 支持 __recentAdd / __recentRemove / __keybindingsPatch
+    store.set('preferences', '{corrupt')
+    const prefRes = await platform.loadPreferencesStore()
+    assert.equal(prefRes.status, 'corrupt_backed_up')
+    assert.equal(prefRes.backupPath, 'localStorage:preferences_corrupt_backup')
+    assert.equal(store.get('preferences_corrupt_backup'), '{corrupt')
+
+    const m1 = await platform.patchPreferences({ __recentAdd: '\\\\SERVER\\Share\\a.md' })
+    assert.deepEqual(m1.recentFiles, ['\\\\SERVER\\Share\\a.md'])
+    assert.equal('__recentAdd' in m1, false)
+    const m2 = await platform.patchPreferences({ __recentAdd: '//server/share/A.MD' })
+    assert.deepEqual(m2.recentFiles, ['//server/share/A.MD'])
+    const m3 = await platform.patchPreferences({ __recentRemove: '\\\\server\\share\\a.md' })
+    assert.deepEqual(m3.recentFiles, [])
+    const m4 = await platform.patchPreferences({ __keybindingsPatch: { save: 'alt+s', open: 'alt+o' } })
+    assert.deepEqual(m4.keybindings, { save: 'alt+s', open: 'alt+o' })
+    const m5 = await platform.patchPreferences({ __keybindingsPatch: { save: null } })
+    assert.deepEqual(m5.keybindings, { open: 'alt+o' })
+
+    // 2. 浏览器回退 loadDraftsStore 损坏备份与缺失状态
+    assert.deepEqual(await platform.loadDraftsStore('drafts'), { status: 'missing', backupPath: '', raw: '' })
+    store.set('drafts', '{bad draft')
+    const draftRes = await platform.loadDraftsStore('drafts')
+    assert.equal(draftRes.status, 'corrupt_backed_up')
+    assert.equal(draftRes.backupPath, 'localStorage:drafts_corrupt_backup')
+    assert.equal(store.get('drafts_corrupt_backup'), '{bad draft')
+
+    // 3. 浏览器回退 patchAnnotationsStore 支持条目级 itemPatches 合并
+    store.set('annotations', JSON.stringify({
+      version: 1,
+      files: { 'c:\\a.md': [{ id: 'a1', from: 1, to: 3 }, { id: 'a2', from: 5, to: 7 }] },
+    }))
+    await platform.patchAnnotationsStore({
+      itemPatches: {
+        'c:\\a.md': { upserts: [{ id: 'a3', from: 2, to: 4 }], deletedIds: ['a1'] },
+      },
+    })
+    assert.deepEqual(
+      JSON.parse(store.get('annotations')).files['c:\\a.md'].map((x) => x.id),
+      ['a3', 'a2'],
+    )
+  } finally {
+    if (prevStorage === undefined) delete globalThis.localStorage
+    else globalThis.localStorage = prevStorage
+  }
+
+  // 4. Go 桌面端绑定：LoadPreferencesStore / LoadDraftsStore / OpenFilesBatch / ReadFilesBatch / PatchAnnotationsStore itemPatches / onBeforeClose 异常捕获
+  const sampleB64 = platform.bytesToBase64(encode('ok', 'utf-8', '\n'))
+  let sentAnnPatch = null
+  const events = new Map()
+  const closeErrors = []
+  const mockWin = {
+    runtime: { EventsOn: (name, cb) => events.set(name, cb) },
+    go: {
+      desktop: {
+        App: {
+          LoadPreferencesStore: async () => ({ status: 'ok', backupPath: '', data: { theme: 'dark' } }),
+          LoadDraftsStore: async () => ({ status: 'ok', backupPath: '', raw: '{"docs":[]}' }),
+          OpenFilesBatch: async () => ({ files: [{ name: 'a.txt', path: 'C:\\a.txt', bytes: sampleB64, modTime: 1 }], errors: ['找不到“b.txt”。'] }),
+          ReadFilesBatch: async () => ({ files: [{ name: 'c.txt', path: 'C:\\c.txt', bytes: sampleB64, modTime: 2 }], errors: ['“big.log”超过 100 MB。'] }),
+          PatchAnnotationsStore: async (raw) => { sentAnnPatch = JSON.parse(raw) },
+        },
+      },
+    },
+  }
+  await withWindow(mockWin, null, async () => {
+    assert.deepEqual(await platform.loadPreferencesStore(), { status: 'ok', backupPath: '', data: { theme: 'dark' } })
+    assert.deepEqual(await platform.loadDraftsStore('drafts'), { status: 'ok', backupPath: '', raw: '{"docs":[]}' })
+    const openBatch = await platform.openFilesBatch()
+    assert.equal(openBatch.files.length, 1)
+    assert.deepEqual(openBatch.errors, ['找不到“b.txt”。'])
+    const readBatch = await platform.readFilesByPathsBatch(['C:\\c.txt', 'C:\\big.log'])
+    assert.equal(readBatch.files.length, 1)
+    assert.deepEqual(readBatch.errors, ['“big.log”超过 100 MB。'])
+    await platform.patchAnnotationsStore({ itemPatches: { 'c:\\a.md': { upserts: [{ id: 'x1' }], deletedIds: ['x0'] } } })
+    assert.deepEqual(sentAnnPatch.itemPatches, { 'c:\\a.md': { upserts: [{ id: 'x1' }], deletedIds: ['x0'] } })
+
+    platform.onBeforeClose(async () => { throw new Error('退出异步异常') }, { onError: (e) => closeErrors.push(e.message) })
+    events.get('foolscap:before-close')()
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.deepEqual(closeErrors, ['退出异步异常'])
+  })
+})
+
+test('#34 退出前保存或落盘抛错：提示一次并保持窗口打开，绝不调用 confirmClose，且可再次尝试关闭', async () => {
+  const reported = []
+  let beforeClose = null
+  let confirmed = 0
+  const workspace = createWorkspace()
+  workspace.addBlank()
+  workspace.update(workspace.active, { content: Text.of(['😀']) })
+
+  protectOnExit({
+    drafts: { flush: async () => true, cleanup: async () => {}, atRisk: false },
+    annotations: { flush: async () => {} },
+    platform: {
+      onBeforeClose: (cb) => { beforeClose = cb; return true },
+      confirmClose: async () => { confirmed++ },
+    },
+    confirm: async () => 'save',
+    workspace,
+    files: {
+      save: async () => { throw new Error('GBK 无法表示「😀」，请改用 UTF-8 保存。') },
+    },
+    isSecondary: true,
+    onError: (err) => reported.push(err.message),
+  })
+
+  await beforeClose()
+  assert.deepEqual(reported, ['GBK 无法表示「😀」，请改用 UTF-8 保存。'])
+  assert.equal(confirmed, 0)
+
+  // closing 标志已释放，再次点击关闭仍能响应
+  await beforeClose()
+  assert.equal(reported.length, 2)
+  assert.equal(confirmed, 0)
+
+  // 主窗口路径草稿/标注落盘抛错同样提示一次且不退出
+  const primaryErrors = []
+  let primaryClose = null
+  let primaryConfirmed = 0
+  protectOnExit({
+    drafts: { flush: async () => { throw new Error('草稿写入权限不足') }, atRisk: false },
+    annotations: { flush: async () => {} },
+    platform: {
+      onBeforeClose: (cb) => { primaryClose = cb; return true },
+      confirmClose: async () => { primaryConfirmed++ },
+    },
+    confirm: async () => 'cancel',
+    onError: (err) => primaryErrors.push(err.message),
+  })
+  await primaryClose()
+  assert.deepEqual(primaryErrors, ['草稿写入权限不足'])
+  assert.equal(primaryConfirmed, 0)
+})
+
+test('#39 快捷键按住重复（event.repeat）：拦截默认行为且忽略 Ctrl+S 重复触发，保留字号缩放连发', async () => {
+  const listeners = new Map()
+  const mockWin = { addEventListener: (type, fn) => listeners.set(type, fn) }
+  const mockDoc = { querySelector: () => null, getElementById: () => null }
+  const workspace = createWorkspace()
+  workspace.addBlank()
+  const ran = []
+  const preferences = await loadPreferences({ platform: { load: async () => null, store: async () => {} }, onError: assert.fail })
+  const commands = createCommands({
+    workspace,
+    files: { save: () => ran.push('save') },
+    preferences: { ...preferences, zoom: (step) => ran.push(`zoom:${step}`) },
+    openSearch: () => {},
+  })
+
+  await withWindow(mockWin, mockDoc, async () => {
+    bindShortcuts(commands)
+    const onKeyDown = listeners.get('keydown')
+    const fire = (key, repeat) => {
+      let prevented = false
+      onKeyDown({
+        key,
+        ctrlKey: true,
+        metaKey: false,
+        shiftKey: false,
+        altKey: false,
+        isComposing: false,
+        repeat,
+        preventDefault: () => { prevented = true },
+        stopPropagation: () => {},
+      })
+      return prevented
+    }
+
+    assert.equal(fire('s', false), true)
+    assert.equal(fire('s', true), true, '按住 Ctrl+S 仍须拦截浏览器默认保存对话框')
+    assert.equal(fire('=', false), true)
+    assert.equal(fire('=', true), true)
+    assert.deepEqual(ran, ['save', 'zoom:1', 'zoom:1'])
+  })
+})
+
+test('#49 applyFontPreference 对已导入英文字体按唯一 ID 使用拉丁隔离别名，区分同族不同字重', async () => {
+  const props = new Map()
+  const loadedFaces = [
+    { family: '"__FoolscapLatin____FoolscapImported_arial-reg"', status: 'loaded' },
+    { family: '"__FoolscapLatin____FoolscapImported_arial-bold"', status: 'loaded' },
+  ]
+  const mockDoc = {
+    documentElement: { style: { setProperty: (k, v) => props.set(k, v) } },
+    head: { append: () => {} },
+    getElementById: () => null,
+    fonts: { [Symbol.iterator]: () => loadedFaces[Symbol.iterator]() },
+  }
+
+  await withWindow({}, mockDoc, async () => {
+    applyFontPreference({
+      cjk: { source: 'builtin', id: 'default-cjk', family: '', label: '' },
+      latin: { source: 'imported', id: 'arial-reg', family: 'Arial', label: 'Arial Regular' },
+    })
+    assert.match(props.get('--font-text'), /^"__FoolscapLatin____FoolscapImported_arial-reg"/)
+
+    applyFontPreference({
+      cjk: { source: 'builtin', id: 'default-cjk', family: '', label: '' },
+      latin: { source: 'imported', id: 'arial-bold', family: 'Arial', label: 'Arial Bold' },
+    })
+    assert.match(props.get('--font-text'), /^"__FoolscapLatin____FoolscapImported_arial-bold"/)
   })
 })

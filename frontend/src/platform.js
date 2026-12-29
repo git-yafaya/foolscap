@@ -5,9 +5,22 @@ const B64_BYTES_CHUNK = 32766
 const B64_CHARS_CHUNK = 43688
 // 超过 256 KB 的文件在桌面端走二进制 HTTP 通道，绕开 Wails JSON + Base64 膨胀开销。
 const BLOB_TRANSFER_THRESHOLD = 256 * 1024
+const WIN_DRIVE_PATH_RE = /^[a-z]:[\\/]/i
+const WIN_UNC_PATH_RE = /^[\\/]{2}(?![.?][\\/])[^\\/]+[\\/][^\\/]+/
+const MAX_RECENT_FILES = 10
 
 const goApp = () => (typeof window !== 'undefined' ? (window.go?.desktop?.App ?? window.go?.main?.App) : undefined)
 const wailsRuntime = () => (typeof window !== 'undefined' ? window.runtime : undefined)
+
+/** 规范化最近打开路径比对键，支持 Windows 盘符与 UNC 网络共享路径忽略大小写和斜杠差异。 */
+function normalizeRecentKey(filePath) {
+  if (typeof filePath !== 'string') return ''
+  const trimmed = filePath.trim()
+  if (!trimmed) return ''
+  return WIN_DRIVE_PATH_RE.test(trimmed) || WIN_UNC_PATH_RE.test(trimmed)
+    ? trimmed.replaceAll('/', '\\').toLowerCase()
+    : trimmed
+}
 
 /** 字节数组转 Base64 字符串；优先使用运行时原生实现，旧环境回退分块编码。 */
 export function bytesToBase64(bytes) {
@@ -56,6 +69,22 @@ async function decodeFile(file) {
   }
 }
 
+/** 逐个解码批量文件载荷；单文件拉取失败时收集错误，不影响其余文件打开。 */
+async function decodeBatchResult(res) {
+  const rawFiles = Array.isArray(res?.files) ? res.files : []
+  const errors = Array.isArray(res?.errors) ? res.errors.filter((e) => typeof e === 'string' && e.trim()) : []
+  const files = []
+  for (const raw of rawFiles) {
+    try {
+      const decoded = await decodeFile(raw)
+      if (decoded) files.push(decoded)
+    } catch (error) {
+      errors.push(error?.message || `无法读取“${raw?.name || '文件'}”。`)
+    }
+  }
+  return { files, errors }
+}
+
 /** 当前是否具备按真实路径读取磁盘文件的能力。 */
 export const canReadPaths = () => Boolean(goApp())
 
@@ -69,6 +98,13 @@ export async function openFiles() {
     input.addEventListener('cancel', () => resolve([]))
     input.click()
   })
+}
+
+/** 弹出选择框并逐个读取文件，返回 { files, errors }；单文件失败不阻断其余文件打开。 */
+export async function openFilesBatch() {
+  const app = goApp()
+  if (app?.OpenFilesBatch) return decodeBatchResult(await app.OpenFilesBatch())
+  return { files: await openFiles(), errors: [] }
 }
 
 /** 读取浏览器拖进窗口的文件，返回值与 openFiles 相同。 */
@@ -96,6 +132,14 @@ export async function readFilesByPaths(paths) {
   const app = goApp()
   if (!app || !paths?.length) return []
   return Promise.all(((await app.ReadFiles(paths)) ?? []).map(decodeFile))
+}
+
+/** 按路径批量读取磁盘文件并返回 { files, errors }；单文件失败不阻断其余文件打开。 */
+export async function readFilesByPathsBatch(paths) {
+  const app = goApp()
+  if (!app || !paths?.length) return { files: [], errors: [] }
+  if (app.ReadFilesBatch) return decodeBatchResult(await app.ReadFilesBatch(paths))
+  return { files: await readFilesByPaths(paths), errors: [] }
 }
 
 /** 保存文件，返回最终的 { name, path, modTime, conflict, destExists }；用户取消时返回 null。 */
@@ -228,7 +272,78 @@ export async function removeStore(key) {
   else if (typeof localStorage !== 'undefined') localStorage.removeItem(key)
 }
 
-/** 仅合并写入本次改动的顶层偏好字段，避免多窗口并发互相覆盖未修改项。 */
+/** 读取偏好设置存储；桌面端区分缺失与损坏备份，底层 I/O 失败直接抛错。 */
+export async function loadPreferencesStore() {
+  const app = goApp()
+  if (app?.LoadPreferencesStore) {
+    const res = await app.LoadPreferencesStore()
+    return {
+      status: typeof res?.status === 'string' && res.status ? res.status : 'ok',
+      backupPath: typeof res?.backupPath === 'string' ? res.backupPath : '',
+      data: res?.data && typeof res.data === 'object' && !Array.isArray(res.data) ? res.data : {},
+    }
+  }
+  if (app?.Load) {
+    const raw = await app.Load('preferences')
+    if (!raw) return { status: 'missing', backupPath: '', data: {} }
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new SyntaxError('偏好设置格式无效。')
+    }
+    return { status: 'ok', backupPath: '', data: parsed }
+  }
+  if (typeof localStorage === 'undefined') return { status: 'missing', backupPath: '', data: {} }
+  const raw = localStorage.getItem('preferences')
+  if (!raw) return { status: 'missing', backupPath: '', data: {} }
+  try {
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      throw new Error('invalid preferences store')
+    }
+    return { status: 'ok', backupPath: '', data: parsed }
+  } catch {
+    const backupKey = 'preferences_corrupt_backup'
+    localStorage.setItem(backupKey, raw)
+    localStorage.setItem('preferences', '{}')
+    return { status: 'corrupt_backed_up', backupPath: `localStorage:${backupKey}`, data: {} }
+  }
+}
+
+/** 读取草稿存储；桌面端区分缺失、损坏备份与底层 I/O 失败，I/O 失败直接抛错以保护原文件。 */
+export async function loadDraftsStore(key) {
+  if (!key) return { status: 'missing', backupPath: '', raw: '' }
+  const app = goApp()
+  if (app?.LoadDraftsStore) {
+    const res = await app.LoadDraftsStore(key)
+    return {
+      status: typeof res?.status === 'string' && res.status ? res.status : 'ok',
+      backupPath: typeof res?.backupPath === 'string' ? res.backupPath : '',
+      raw: typeof res?.raw === 'string' ? res.raw : '',
+    }
+  }
+  if (app?.Load) {
+    const raw = await app.Load(key)
+    if (!raw) return { status: 'missing', backupPath: '', raw: '' }
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') throw new SyntaxError('草稿格式无效。')
+    return { status: 'ok', backupPath: '', raw }
+  }
+  if (typeof localStorage === 'undefined') return { status: 'missing', backupPath: '', raw: '' }
+  const raw = localStorage.getItem(key)
+  if (!raw) return { status: 'missing', backupPath: '', raw: '' }
+  try {
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object') throw new Error('invalid drafts store')
+    return { status: 'ok', backupPath: '', raw }
+  } catch {
+    const backupKey = `${key}_corrupt_backup`
+    localStorage.setItem(backupKey, raw)
+    localStorage.removeItem(key)
+    return { status: 'corrupt_backed_up', backupPath: `localStorage:${backupKey}`, raw: '' }
+  }
+}
+
+/** 仅合并写入本次改动的顶层偏好字段及原子增量操作（__recentAdd / __recentRemove / __keybindingsPatch）。 */
 export async function patchPreferences(patch) {
   if (!patch || typeof patch !== 'object' || Array.isArray(patch) || !Object.keys(patch).length) return null
   const app = goApp()
@@ -242,11 +357,60 @@ export async function patchPreferences(patch) {
     if (raw) {
       try {
         const parsed = JSON.parse(raw)
-        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) base = parsed
-      } catch {}
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          base = parsed
+        } else {
+          localStorage.setItem('preferences_corrupt_backup', raw)
+        }
+      } catch {
+        localStorage.setItem('preferences_corrupt_backup', raw)
+      }
     }
   }
-  const merged = { ...base, ...patch }
+  const merged = { ...base }
+  for (const [k, v] of Object.entries(patch)) {
+    if (k === '__recentAdd' || k === '__recentRemove' || k === '__keybindingsPatch') continue
+    merged[k] = v
+  }
+  if (typeof patch.__recentAdd === 'string') {
+    const trimmed = patch.__recentAdd.trim()
+    const targetKey = normalizeRecentKey(trimmed)
+    if (targetKey) {
+      const prev = Array.isArray(merged.recentFiles) ? merged.recentFiles : []
+      const next = [trimmed]
+      const seen = new Set([targetKey])
+      for (const item of prev) {
+        if (typeof item !== 'string') continue
+        const itemTrimmed = item.trim()
+        const key = normalizeRecentKey(itemTrimmed)
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        next.push(itemTrimmed)
+        if (next.length >= MAX_RECENT_FILES) break
+      }
+      merged.recentFiles = next
+    }
+  }
+  if (typeof patch.__recentRemove === 'string') {
+    const targetKey = normalizeRecentKey(patch.__recentRemove)
+    if (targetKey) {
+      const prev = Array.isArray(merged.recentFiles) ? merged.recentFiles : []
+      merged.recentFiles = prev.filter((item) => normalizeRecentKey(item) !== targetKey)
+    }
+  }
+  if (patch.__keybindingsPatch && typeof patch.__keybindingsPatch === 'object' && !Array.isArray(patch.__keybindingsPatch)) {
+    const prevKb =
+      merged.keybindings && typeof merged.keybindings === 'object' && !Array.isArray(merged.keybindings)
+        ? merged.keybindings
+        : {}
+    const nextKb = { ...prevKb }
+    for (const [cmdId, binding] of Object.entries(patch.__keybindingsPatch)) {
+      if (!cmdId) continue
+      if (binding === null || binding === undefined) delete nextKb[cmdId]
+      else if (typeof binding === 'string') nextKb[cmdId] = binding
+    }
+    merged.keybindings = nextKb
+  }
   if (typeof localStorage !== 'undefined') localStorage.setItem('preferences', JSON.stringify(merged))
   return merged
 }
@@ -287,14 +451,31 @@ export async function loadAnnotationsStore() {
   }
 }
 
-/** 按路径键增量合并当前窗口修改过的红笔标注，空变更直接返回不触碰存储。 */
-export async function patchAnnotationsStore({ updates = {}, deletes = [] } = {}) {
+/** 按路径键及条目级增量合并当前窗口修改过的红笔标注，空变更直接返回不触碰存储。 */
+export async function patchAnnotationsStore({ updates = {}, deletes = [], itemPatches = {} } = {}) {
   const cleanUpdates = updates && typeof updates === 'object' && !Array.isArray(updates) ? updates : {}
   const cleanDeletes = Array.isArray(deletes) ? deletes.filter((key) => typeof key === 'string' && key) : []
-  if (!Object.keys(cleanUpdates).length && !cleanDeletes.length) return
+  const cleanItemPatches = {}
+  if (itemPatches && typeof itemPatches === 'object' && !Array.isArray(itemPatches)) {
+    for (const [pathKey, patch] of Object.entries(itemPatches)) {
+      if (typeof pathKey !== 'string' || !pathKey || !patch || typeof patch !== 'object' || Array.isArray(patch)) continue
+      const upserts = Array.isArray(patch.upserts)
+        ? patch.upserts.filter((item) => item && typeof item === 'object' && typeof item.id === 'string' && item.id)
+        : []
+      const deletedIds = Array.isArray(patch.deletedIds)
+        ? patch.deletedIds.filter((id) => typeof id === 'string' && id)
+        : []
+      if (upserts.length || deletedIds.length) cleanItemPatches[pathKey] = { upserts, deletedIds }
+    }
+  }
+  const hasItemPatches = Object.keys(cleanItemPatches).length > 0
+  if (!Object.keys(cleanUpdates).length && !cleanDeletes.length && !hasItemPatches) return
   const app = goApp()
   if (app?.PatchAnnotationsStore) {
-    await app.PatchAnnotationsStore(JSON.stringify({ updates: cleanUpdates, deletes: cleanDeletes }))
+    const payload = hasItemPatches
+      ? { updates: cleanUpdates, deletes: cleanDeletes, itemPatches: cleanItemPatches }
+      : { updates: cleanUpdates, deletes: cleanDeletes }
+    await app.PatchAnnotationsStore(JSON.stringify(payload))
     return
   }
   if (typeof localStorage === 'undefined') return
@@ -314,6 +495,22 @@ export async function patchAnnotationsStore({ updates = {}, deletes = [] } = {})
   }
   for (const key of cleanDeletes) delete files[key]
   for (const [key, list] of Object.entries(cleanUpdates)) files[key] = list
+  for (const [pathKey, { upserts, deletedIds }] of Object.entries(cleanItemPatches)) {
+    const existing = Array.isArray(files[pathKey]) ? files[pathKey] : []
+    const deletedSet = new Set(deletedIds)
+    const byId = new Map()
+    for (const item of existing) {
+      if (item && typeof item === 'object' && typeof item.id === 'string' && item.id && !deletedSet.has(item.id)) {
+        byId.set(item.id, item)
+      }
+    }
+    for (const item of upserts) byId.set(item.id, item)
+    const mergedList = [...byId.values()].sort(
+      (a, b) => (Number(a.from) || 0) - (Number(b.from) || 0) || (Number(a.to) || 0) - (Number(b.to) || 0) || (Number(a.createdAt) || 0) - (Number(b.createdAt) || 0),
+    )
+    if (mergedList.length) files[pathKey] = mergedList
+    else delete files[pathKey]
+  }
   localStorage.setItem('annotations', JSON.stringify({ version: 1, files }))
 }
 
@@ -413,6 +610,14 @@ export async function consumeStartupFiles() {
   return Promise.all(((await app.ConsumeStartupFiles()) ?? []).map(decodeFile))
 }
 
+/** 取出启动时通过命令行传入的文件并返回 { files, errors }；旧桌面端自动回退到 ConsumeStartupFiles。 */
+export async function consumeStartupFilesBatch() {
+  const app = goApp()
+  if (!app) return { files: [], errors: [] }
+  if (app.ConsumeStartupFilesBatch) return decodeBatchResult(await app.ConsumeStartupFilesBatch())
+  return { files: await consumeStartupFiles(), errors: [] }
+}
+
 /** 订阅第二个实例发来的命令行文件路径。 */
 export function onOpenPaths(handler) {
   const runtime = wailsRuntime()
@@ -434,11 +639,22 @@ export function onNativeFileDrop(handler) {
   return true
 }
 
-/** 订阅窗口关闭前事件，返回是否由桌面壳接管退出流程。 */
-export function onBeforeClose(handler) {
+/** 订阅窗口关闭前事件，捕获同步异常与异步拒绝，避免退出阶段报错被静默吞掉。 */
+export function onBeforeClose(handler, { onError } = {}) {
   const runtime = wailsRuntime()
   if (!runtime?.EventsOn) return false
-  runtime.EventsOn('foolscap:before-close', () => handler())
+  const report = (error) => {
+    if (typeof onError === 'function') onError(error)
+    else console.error(error)
+  }
+  runtime.EventsOn('foolscap:before-close', () => {
+    try {
+      const result = handler()
+      if (result && typeof result.catch === 'function') result.catch(report)
+    } catch (error) {
+      report(error)
+    }
+  })
   return true
 }
 
@@ -478,7 +694,7 @@ export async function snapNearestHalf() {
   return (await goApp()?.SnapNearestHalf?.()) ?? null
 }
 
-const FALLBACK_APP_VERSION = '0.8.0'
+const FALLBACK_APP_VERSION = '0.8.1'
 
 /** 获取桌面端内嵌的当前版本号；浏览器预览回退到内置版本。 */
 export async function getAppVersion() {

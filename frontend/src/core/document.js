@@ -1,11 +1,20 @@
 // 本模块负责单个文档的数据和规则，不涉及界面；修改文档一律经过 workspace.update。
 import { Text } from '@codemirror/state'
 import { sanitizeAnnotation } from './annotations.js'
-import { decode, detectAndDecode, detectLineEnding, encode } from './encoding.js'
+import { ENCODINGS, decode, detectAndDecode, detectLineEnding, encode } from './encoding.js'
 import { MARKDOWN, matchLanguage } from './languages.js'
 
 const SMALL_LF_SPLIT_LIMIT = 1_000_000
 const TEXT_BATCH_LINES = 32_768
+const KNOWN_ENCODING_IDS = new Set(ENCODINGS.map((item) => item.id))
+const BOM_PREFIXES = [
+  [0xef, 0xbb, 0xbf],
+  [0xff, 0xfe],
+  [0xfe, 0xff],
+]
+
+const hasBom = (bytes) =>
+  Boolean(bytes?.length) && BOM_PREFIXES.some((prefix) => bytes.length >= prefix.length && prefix.every((b, i) => bytes[i] === b))
 
 const nonNegativeInt = (value) => {
   const n = Math.trunc(Number(value))
@@ -86,6 +95,7 @@ function createDocument({
   modTime = null,
   content,
   encoding,
+  encodingPinned = false,
   eol,
   lossy = false,
   language,
@@ -100,6 +110,7 @@ function createDocument({
     bytes,
     modTime,
     encoding,
+    encodingPinned: Boolean(encodingPinned),
     eol,
     lossy,
     language: language === undefined ? matchLanguage(name)?.name ?? null : language,
@@ -108,6 +119,10 @@ function createDocument({
     renameDeclinedLanguage: undefined,
     // 记录窗口失焦切回时已询问过的外部修改时间戳，避免每次切回窗口重复弹窗。
     promptedExternalModTime: null,
+    // 标记磁盘原文件已被外部移动或删除，用于防重复提示与文件恢复后的状态还原。
+    externalDeleted: false,
+    // 标记最近一次路径变化类型（'saveAs' | 'rename' | null），供红笔标注区分复制与移动。
+    lastPathChangeKind: null,
     reading: false,
     draftAnnotations: sanitizeDraftAnnotations(draftAnnotations),
     cursor: nonNegativeInt(cursor),
@@ -122,11 +137,29 @@ function createDocument({
 export const createBlank = (name) =>
   createDocument({ name, content: Text.empty, encoding: 'utf-8', eol: '\r\n', language: MARKDOWN })
 
-/** 从文件字节建文档；mixedEol 表示原文件混用了多种换行符。 */
-export function openDocument({ name, path, bytes, modTime = null }) {
-  const { text, encoding, lossy } = detectAndDecode(bytes)
+/** 从文件字节建文档；支持优先沿用用户手动指定的编码（带 BOM 时始终以 BOM 为准，无法无损解码则回退自动识别）。 */
+export function openDocument({ name, path, bytes, modTime = null }, { preferredEncoding = null } = {}) {
+  let decoded = null
+  let encodingPinned = false
+  const canTryPreferred =
+    typeof preferredEncoding === 'string' &&
+    KNOWN_ENCODING_IDS.has(preferredEncoding) &&
+    preferredEncoding !== 'utf-8-bom' &&
+    !hasBom(bytes)
+  if (canTryPreferred) {
+    const attempt = decode(bytes, preferredEncoding)
+    if (!attempt.lossy) {
+      decoded = attempt
+      encodingPinned = true
+    }
+  }
+  if (!decoded) decoded = detectAndDecode(bytes)
+  const { text, encoding, lossy } = decoded
   const { eol, mixed } = detectLineEnding(text)
-  return { doc: createDocument({ name, path, bytes, modTime, content: toText(text), encoding, eol, lossy }), mixedEol: mixed }
+  return {
+    doc: createDocument({ name, path, bytes, modTime, content: toText(text), encoding, encodingPinned, eol, lossy }),
+    mixedEol: mixed,
+  }
 }
 
 /** 所有文档均可进入阅读模式（Markdown 排版、代码高亮或纯文本居中阅读）。 */
@@ -155,12 +188,20 @@ export function applyChange(doc, change) {
   return Object.fromEntries(Object.entries(doc).filter(([key, value]) => value !== before[key]))
 }
 
-/** 换一种编码重新读取原始字节，返回需要写入的改动。 */
+/** 换一种编码重新读取原始字节，返回需要写入的改动并标记编码已由用户手动固定。 */
 export function decodeAgain(doc, encoding) {
   const { text, lossy } = decode(doc.bytes, encoding)
   const content = toText(text)
   const { eol } = detectLineEnding(text)
-  return { content, encoding, eol, lossy, saved: { content, encoding, eol } }
+  return {
+    content,
+    encoding,
+    encodingPinned: true,
+    eol,
+    lossy,
+    externalDeleted: false,
+    saved: { content, encoding, eol },
+  }
 }
 
 /** 生成替换文档正文的改动对象，便于视图层脱离 CodeMirror 直接更新内容。 */
@@ -172,14 +213,24 @@ export function snapshot({ content, encoding, eol }) {
 }
 
 /** 保存成功后需要写入的改动。 */
-export function savedChange(doc, { saved, bytes }, { name, path, modTime = null }) {
+export function savedChange(doc, { saved, bytes }, { name, path, modTime = null }, { pathChangeKind = null } = {}) {
   // 存成 .txt 这类认不出的后缀时保留当前高亮，避免一保存颜色就消失。
   const language = doc.languagePinned ? doc.language : matchLanguage(name)?.name ?? doc.language
-  return { saved, bytes, name, path, modTime: modTime ?? null, language, promptedExternalModTime: null }
+  return {
+    saved,
+    bytes,
+    name,
+    path,
+    modTime: modTime ?? null,
+    language,
+    promptedExternalModTime: null,
+    externalDeleted: false,
+    lastPathChangeKind: pathChangeKind,
+  }
 }
 
 export function toDraft(doc, { omitCleanText = false } = {}) {
-  const { name, path, modTime, encoding, eol, language, languagePinned, reading } = doc
+  const { name, path, modTime, encoding, encodingPinned, eol, language, languagePinned, reading } = doc
   const dirty = isDirty(doc)
   const text = omitCleanText && !dirty && path ? '' : doc.content.toString()
   const draft = {
@@ -187,6 +238,7 @@ export function toDraft(doc, { omitCleanText = false } = {}) {
     path,
     modTime,
     encoding,
+    encodingPinned: Boolean(encodingPinned),
     eol,
     language,
     languagePinned,
@@ -208,6 +260,7 @@ export function toDraft(doc, { omitCleanText = false } = {}) {
 export function fromDraft({
   text = '',
   dirty = false,
+  encodingPinned = false,
   languagePinned = false,
   reading = false,
   cursor = 0,
@@ -219,6 +272,7 @@ export function fromDraft({
   const draftAnnotations = !fields.path ? sanitizeDraftAnnotations(annotations) : []
   const doc = createDocument({
     ...fields,
+    encodingPinned,
     content: toText(text),
     draftAnnotations,
     cursor,

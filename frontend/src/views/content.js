@@ -1,11 +1,11 @@
 // 本模块负责正文区域在编辑和阅读之间切换，管理分页阅读打印范围选择、阅读滚动位置与链接跳转。
 import { canRead, replaceContent } from '../core/document.js'
 import { MARKDOWN } from '../core/languages.js'
-import { toggleMarkdownTask } from '../core/markdown-tasks.js'
+import { findMarkdownTaskEdit } from '../core/markdown-tasks.js'
 import { isWinDrivePath, samePath } from '../core/paths.js'
 import { byId } from '../ui/dom.js'
 import { segmented } from '../ui/segmented.js'
-import { guard } from '../ui/toast.js'
+import { guard, toast } from '../ui/toast.js'
 import {
   applyReaderAnnotations,
   filterAnnotationsForPage,
@@ -20,6 +20,34 @@ const EXTERNAL_SCHEME_RE = /^(?:https?:|mailto:)/i
 const LOCAL_FILE_SCHEME_RE = /^file:/i
 const ANY_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i
 const MAX_FULL_PRINT_CHARS = 5_000_000
+const PRINT_READY_TIMEOUT_MS = 10_000
+const VALID_CHECKBOX_RE = /^\[[ xX]\]$/
+
+/** 等待异步渲染（代码高亮与本地图片）在时限内完成，超时后仍继续执行打印且绝不泄漏计时器。 */
+async function waitForRenderReady(ready, timeoutMs = PRINT_READY_TIMEOUT_MS) {
+  if (!ready || typeof ready.then !== 'function') return
+  let timer = null
+  try {
+    await Promise.race([
+      Promise.resolve(ready).catch(() => {}),
+      new Promise((resolve) => {
+        timer = setTimeout(resolve, timeoutMs)
+        timer?.unref?.()
+      }),
+    ])
+  } finally {
+    if (timer) clearTimeout(timer)
+  }
+}
+
+const safeDecodeHash = (hash) => {
+  const raw = String(hash ?? '').replace(/^#/, '')
+  try {
+    return decodeURIComponent(raw)
+  } catch {
+    return raw
+  }
+}
 
 /** 将链接拆分为路径部分与可选 #hash 片段（保留 # 前缀）。 */
 function splitHash(href) {
@@ -89,7 +117,7 @@ export function createContent({
         } else if (doc.readerPage > 0) {
           targetPage = doc.readerPage
         } else {
-          const probe = getReaderPageRange(doc.content, 0)
+          const probe = getReaderPageRange(doc.content, 0, { markdown: doc.language === MARKDOWN })
           targetPage = probe.paginated
             ? Math.min(probe.totalPages - 1, Math.floor((editor.scrollProgress?.() ?? 0) * probe.totalPages))
             : 0
@@ -132,6 +160,37 @@ export function createContent({
     onViewStateChange?.()
   }
 
+  /** 跳转到当前 Markdown 文档的 #章节 锚点；分页模式下自动跨全文查找所属页并翻页，找不到时明确提示。 */
+  async function jumpToHeading(doc, hash, { notifyMissing = true } = {}) {
+    const { findHeadingInMarkdown, scrollToHeading } = await import('./markdown.js')
+    const pageInfo = pageStates.get(doc)
+    if (!pageInfo?.paginated) {
+      if (scrollToHeading(reader, hash)) return true
+      if (notifyMissing) toast(`未找到章节“${safeDecodeHash(hash)}”。`)
+      return false
+    }
+    const raw = String(hash ?? '').replace(/^#/, '')
+    if (!raw) {
+      if (pageInfo.page !== 0) await renderReader(doc, { page: 0, resetScroll: true })
+      reader.scrollTop = 0
+      return true
+    }
+    const hit = findHeadingInMarkdown(doc.content, hash)
+    if (!hit) {
+      if (scrollToHeading(reader, hash)) return true
+      if (notifyMissing) toast(`未找到章节“${safeDecodeHash(hash)}”。`)
+      return false
+    }
+    if (hit.page !== pageInfo.page) {
+      await renderReader(doc, { page: hit.page, resetScroll: true })
+      if (workspace.active !== doc || !doc.reading) return false
+    }
+    if (scrollToHeading(reader, `#${hit.pageLocalSlug}`)) return true
+    if (scrollToHeading(reader, hash)) return true
+    if (notifyMissing) toast(`未找到章节“${safeDecodeHash(hash)}”。`)
+    return false
+  }
+
   const followLink = guard(async (event) => {
     if (event.type === 'click' && event.button !== 0) return
     if (event.type === 'auxclick' && event.button !== 1) return
@@ -151,8 +210,8 @@ export function createContent({
     if (!href) return
     if (EXTERNAL_SCHEME_RE.test(href)) return openLink(href)
     if (href.startsWith('#')) {
-      const { scrollToHeading } = await import('./markdown.js')
-      scrollToHeading(reader, href)
+      const doc = workspace.active
+      if (doc) await jumpToHeading(doc, href, { notifyMissing: true })
       return
     }
     if (ANY_SCHEME_RE.test(href) && !LOCAL_FILE_SCHEME_RE.test(href) && !isWinDrivePath(href)) {
@@ -161,9 +220,8 @@ export function createContent({
 
     const { pathPart, hashPart } = splitHash(href)
     if (!pathPart) {
-      if (hashPart) {
-        const { scrollToHeading } = await import('./markdown.js')
-        scrollToHeading(reader, hashPart)
+      if (hashPart && workspace.active) {
+        await jumpToHeading(workspace.active, hashPart, { notifyMissing: true })
       }
       return
     }
@@ -191,8 +249,7 @@ export function createContent({
       if (!targetDoc.reading) workspace.update(targetDoc, { reading: true })
       await renderTask
       if (hashPart && targetDoc.language === MARKDOWN && workspace.active === targetDoc && targetDoc.reading) {
-        const { scrollToHeading } = await import('./markdown.js')
-        scrollToHeading(reader, hashPart)
+        await jumpToHeading(targetDoc, hashPart, { notifyMissing: false })
       }
     }
   })
@@ -224,20 +281,61 @@ export function createContent({
     }
     const index = Number(checkbox.dataset.taskIndex)
     const pageInfo = pageStates.get(doc)
-    if (pageInfo?.paginated && typeof doc.content.sliceString === 'function' && typeof doc.content.replace === 'function') {
-      const slice = doc.content.sliceString(pageInfo.from, pageInfo.to)
-      const nextSlice = toggleMarkdownTask(slice, index, checkbox.checked)
-      if (nextSlice === slice) return
-      scrollTops.set(doc, reader.scrollTop)
-      const replaced = doc.content.replace(pageInfo.from, pageInfo.to, replaceContent(nextSlice).content)
-      workspace.update(doc, { content: replaced })
+    const isPaginated = Boolean(pageInfo?.paginated)
+    const baseOffset = isPaginated ? pageInfo.from : 0
+    const stripFrontmatter = !isPaginated || pageInfo.page === 0
+    const openPrefix = isPaginated ? (pageInfo.openFencePrefix ?? '') : ''
+    const closeSuffix = isPaginated ? (pageInfo.closeFenceSuffix ?? '') : ''
+    const rawSlice = isPaginated
+      ? (typeof doc.content.sliceString === 'function'
+          ? doc.content.sliceString(pageInfo.from, pageInfo.to)
+          : doc.content.toString().slice(pageInfo.from, pageInfo.to))
+      : doc.content.toString()
+    const parseSource = openPrefix || closeSuffix ? `${openPrefix}${rawSlice}${closeSuffix}` : rawSlice
+
+    let edit
+    try {
+      edit = findMarkdownTaskEdit(parseSource, index, checkbox.checked, { stripFrontmatter })
+    } catch (error) {
+      checkbox.checked = !checkbox.checked
+      throw error
+    }
+
+    const pageFrom = edit.from - openPrefix.length
+    const pageTo = edit.to - openPrefix.length
+    if (pageFrom < 0 || pageTo > rawSlice.length) {
+      checkbox.checked = !checkbox.checked
+      throw new Error('无法定位要勾选的任务项，原文档内容可能已变化。')
+    }
+    if (checkbox.dataset.taskFrom != null && Number(checkbox.dataset.taskFrom) !== pageFrom) {
+      checkbox.checked = !checkbox.checked
+      throw new Error('任务项位置已变化，请刷新阅读视图后再试。')
+    }
+
+    const absFrom = baseOffset + pageFrom
+    const absTo = baseOffset + pageTo
+    const currentSlice =
+      typeof doc.content.sliceString === 'function'
+        ? doc.content.sliceString(absFrom, absTo)
+        : doc.content.toString().slice(absFrom, absTo)
+    if (!VALID_CHECKBOX_RE.test(currentSlice)) {
+      checkbox.checked = !checkbox.checked
+      throw new Error('原文档对应位置已不是任务复选框，已取消修改。')
+    }
+    if (currentSlice === edit.insert) return
+
+    scrollTops.set(doc, reader.scrollTop)
+    // 优先经由编辑器局部事务提交，保留原有撤销历史、光标与滚动位置。
+    if (typeof editor?.applyTextEdit === 'function') {
+      const applied = editor.applyTextEdit(doc, { from: absFrom, to: absTo, insert: edit.insert })
+      if (applied) return
+    }
+    if (typeof doc.content.replace === 'function') {
+      workspace.update(doc, { content: doc.content.replace(absFrom, absTo, replaceContent(edit.insert).content) })
       return
     }
-    const source = doc.content.toString()
-    const next = toggleMarkdownTask(source, index, checkbox.checked)
-    if (next === source) return
-    scrollTops.set(doc, reader.scrollTop)
-    workspace.update(doc, replaceContent(next))
+    const full = doc.content.toString()
+    workspace.update(doc, replaceContent(full.slice(0, absFrom) + edit.insert + full.slice(absTo)))
   })
 
   workspace.on('activate', (doc, { previous }) => {
@@ -278,12 +376,17 @@ export function createContent({
     if ('reading' in changed) focus(doc)
   })
 
-  /** 打印当前文档；大文档分页阅读模式下弹窗询问仅打印当前页或临时整篇渲染打印（#16）。 */
+  /** 打印当前文档；大文档分页阅读模式下弹窗询问仅打印当前页或临时整篇渲染并等待上色与图片就绪后再打印。 */
   async function print() {
     const doc = workspace.active
     if (!doc) return
     const { LARGE_READER_THRESHOLD, renderDocument } = await import('./markdown.js')
     if (!doc.reading || (doc.content?.length ?? 0) <= LARGE_READER_THRESHOLD) {
+      const currentInfo = pageStates.get(doc)
+      if (doc.reading && currentInfo?.ready) {
+        await waitForRenderReady(currentInfo.ready)
+        await nextFrame()
+      }
       printPage?.()
       return
     }
@@ -297,6 +400,11 @@ export function createContent({
       ],
     })
     if (choice === 'page') {
+      const currentInfo = pageStates.get(doc)
+      if (currentInfo?.ready) {
+        await waitForRenderReady(currentInfo.ready)
+        await nextFrame()
+      }
       printPage?.()
       return
     }
@@ -308,11 +416,17 @@ export function createContent({
     const snapshotScroll = reader.scrollTop
     const loadImage = doc.path && readLocalImage ? (src) => readLocalImage(doc.path, src) : null
     try {
-      renderDocument(reader, doc, copy, { loadImage, forceFull: true })
+      toast('正在准备打印…')
+      const fullInfo = renderDocument(reader, doc, copy, { loadImage, forceFull: true })
       applyReaderAnnotations(reader, getAnnotations?.(doc) ?? [])
+      await waitForRenderReady(fullInfo?.ready)
       await nextFrame()
+      const preparing = document.querySelector?.('.toast')
+      if (preparing?.textContent === '正在准备打印…') preparing.remove?.()
       printPage?.()
     } finally {
+      const preparing = document.querySelector?.('.toast')
+      if (preparing?.textContent === '正在准备打印…') preparing.remove?.()
       if (doc === workspace.active && doc.reading) {
         const restoredInfo = renderDocument(reader, doc, copy, {
           loadImage,
@@ -362,7 +476,7 @@ export function createContent({
       const currentPage = pageStates.get(doc)
       if (currentPage?.paginated && Number.isFinite(offset)) {
         const { pageIndexForOffset } = await import('./markdown.js')
-        const targetPage = pageIndexForOffset(doc.content, offset)
+        const targetPage = pageIndexForOffset(doc.content, offset, { markdown: doc.language === MARKDOWN })
         if (targetPage !== currentPage.page) {
           await renderReader(doc, { page: targetPage, resetScroll: true })
         }

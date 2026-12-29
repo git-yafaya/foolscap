@@ -7,6 +7,7 @@ import {
   applyQuickFontChoice,
   cloneFontPreference,
   getManagedFont,
+  importedFontCssFamily,
   sanitizeFontPreference,
 } from '../core/fonts.js'
 
@@ -19,13 +20,15 @@ export function createFonts({ platform, preferences, confirm, notify }) {
   let imported = []
   let downloading = false
 
-  /** 注册完整字体与拉丁字符隔离别名，使同一二进制文件可用于中文槽位或英文槽位。 */
+  /** 注册完整字体与拉丁字符隔离别名；已导入字体按唯一 ID 注册，避免同族不同字重互相覆盖。 */
   async function registerPayload(source, payload) {
-    if (!payload?.family) return false
+    const cssFamily =
+      source === 'imported' ? importedFontCssFamily(payload?.id) || payload?.family : payload?.family
+    if (!cssFamily) return false
     const binary = payload.base64Data ?? payload.buffer
     if (binary && platform.registerFontFace) {
-      await platform.registerFontFace(payload.family, binary)
-      await platform.registerFontFace(`${LATIN_BINARY_PREFIX}${payload.family}`, binary, {
+      await platform.registerFontFace(cssFamily, binary)
+      await platform.registerFontFace(`${LATIN_BINARY_PREFIX}${cssFamily}`, binary, {
         unicodeRange: LATIN_UNICODE_RANGE,
       })
     }
@@ -45,21 +48,24 @@ export function createFonts({ platform, preferences, confirm, notify }) {
     }
   }
 
-  /** 启动时恢复单个槽位对应的本地缓存字体；文件缺失时仅回退该槽位。 */
-  async function restoreSlot(slot, fallbackSlot) {
+  /** 启动时恢复单个槽位对应的本地缓存字体；仅确认文件已删除时回退偏好，临时读取失败保留用户设置。 */
+  async function restoreSlot(slot, fallbackSlot, stateLoaded) {
     if (slot.source === 'managed') {
-      if (!downloadedIds.has(slot.id)) return { slot: { ...fallbackSlot }, reset: true }
-      const ok = await ensureCachedLoaded('managed', slot.id)
-      if (!ok) {
-        downloadedIds.delete(slot.id)
-        return { slot: { ...fallbackSlot }, reset: true }
+      if (!stateLoaded) {
+        await ensureCachedLoaded('managed', slot.id)
+        return { slot, reset: false }
       }
+      if (!downloadedIds.has(slot.id)) return { slot: { ...fallbackSlot }, reset: true }
+      await ensureCachedLoaded('managed', slot.id)
       return { slot, reset: false }
     }
     if (slot.source === 'imported') {
+      if (!stateLoaded) {
+        await ensureCachedLoaded('imported', slot.id)
+        return { slot, reset: false }
+      }
       if (!imported.some((item) => item.id === slot.id)) return { slot: { ...fallbackSlot }, reset: true }
-      const ok = await ensureCachedLoaded('imported', slot.id)
-      if (!ok) return { slot: { ...fallbackSlot }, reset: true }
+      await ensureCachedLoaded('imported', slot.id)
       return { slot, reset: false }
     }
     return { slot, reset: false }
@@ -69,28 +75,34 @@ export function createFonts({ platform, preferences, confirm, notify }) {
   async function init() {
     downloadedIds.clear()
     imported = []
-    try {
-      const state = await platform.getFontsState?.()
-      for (const id of state?.downloadedIds ?? []) {
-        if (typeof id === 'string' && id.trim()) downloadedIds.add(id.trim())
+    let stateLoaded = false
+    if (typeof platform.getFontsState === 'function') {
+      try {
+        const state = await platform.getFontsState()
+        if (state && typeof state === 'object') {
+          stateLoaded = true
+          for (const id of state.downloadedIds ?? []) {
+            if (typeof id === 'string' && id.trim()) downloadedIds.add(id.trim())
+          }
+          imported = Array.isArray(state.imported)
+            ? state.imported
+                .filter((item) => item && typeof item.id === 'string' && typeof item.family === 'string')
+                .map((item) => ({
+                  id: item.id,
+                  label: item.label || item.family,
+                  family: item.family,
+                  format: item.format || '',
+                }))
+            : []
+        }
+      } catch {
+        // 字体目录暂时不可读时不抹掉偏好，本次运行自然降级为默认字体栈显示。
       }
-      imported = Array.isArray(state?.imported)
-        ? state.imported
-            .filter((item) => item && typeof item.id === 'string' && typeof item.family === 'string')
-            .map((item) => ({
-              id: item.id,
-              label: item.label || item.family,
-              family: item.family,
-              format: item.format || '',
-            }))
-        : []
-    } catch {
-      // 字体目录不可读时退回默认字体，不阻塞启动。
     }
 
     const pref = sanitizeFontPreference(preferences.get('font'))
-    const cjkResult = await restoreSlot(pref.cjk, DEFAULT_CJK_SLOT)
-    const latinResult = await restoreSlot(pref.latin, DEFAULT_LATIN_SLOT)
+    const cjkResult = await restoreSlot(pref.cjk, DEFAULT_CJK_SLOT, stateLoaded)
+    const latinResult = await restoreSlot(pref.latin, DEFAULT_LATIN_SLOT, stateLoaded)
     if (cjkResult.reset || latinResult.reset) {
       preferences.set('font', { cjk: cjkResult.slot, latin: latinResult.slot })
     }

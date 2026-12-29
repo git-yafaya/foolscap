@@ -1,6 +1,6 @@
 // 本模块封装 CodeMirror：每个文档一份编辑状态，全部共用一个编辑区；外部不直接接触 CodeMirror。
 import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
-import { defaultKeymap, history, historyKeymap, indentLess, indentMore } from '@codemirror/commands'
+import { defaultKeymap, history, historyKeymap, indentLess, indentMore, isolateHistory } from '@codemirror/commands'
 import { bracketMatching, indentOnInput, indentUnit, syntaxHighlighting } from '@codemirror/language'
 import { closeSearchPanel, findNext, findPrevious, highlightSelectionMatches, selectNextOccurrence } from '@codemirror/search'
 import { Compartment, EditorSelection, EditorState } from '@codemirror/state'
@@ -12,7 +12,9 @@ import { highlightStyle } from '../core/highlight.js'
 import { findLanguage } from '../core/languages.js'
 import { fencedCode } from './fences.js'
 import { markdownDecorations } from './markdown-decorations.js'
-import { redPenExtension, redPenState, setAnnotationsEffect } from './red-pen.js'
+import {
+  redPenExtension, redPenState, removeAnnotationEffect, restoreAnnotationsEffect, setAnnotationsEffect,
+} from './red-pen.js'
 import { openSearch, searchPanel } from './search.js'
 import { smartInput, smartPairing } from './smart-input.js'
 
@@ -41,6 +43,27 @@ function insertIndent(view) {
   const { state } = view
   if (state.selection.ranges.some((range) => !range.empty)) return indentMore(view)
   view.dispatch(state.replaceSelection(state.facet(indentUnit)), { scrollIntoView: true, userEvent: 'input' })
+  return true
+}
+
+/** 判断两份红笔标注列表是否完全一致，避免映射回传后重复派发无意义装饰刷新。 */
+function sameAnnotationList(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const x = a[i]
+    const y = b[i]
+    if (
+      x.id !== y.id ||
+      x.kind !== y.kind ||
+      x.from !== y.from ||
+      x.to !== y.to ||
+      x.quote !== y.quote ||
+      x.replacement !== y.replacement ||
+      x.note !== y.note
+    ) {
+      return false
+    }
+  }
   return true
 }
 
@@ -111,6 +134,13 @@ export function createEditor(parent, { workspace, copy, onCursor, onError, onAnn
       session.state = update.state
       if (update.docChanged) {
         workspace.update(current, { content: update.state.doc })
+      }
+      const annotationTracked =
+        update.docChanged ||
+        update.transactions.some((tr) =>
+          tr.effects.some((effect) => effect.is(removeAnnotationEffect) || effect.is(restoreAnnotationsEffect)),
+        )
+      if (annotationTracked) {
         const prevAnnotations = update.startState.field(redPenState, false)
         const nextAnnotations = update.state.field(redPenState, false)
         if (prevAnnotations !== nextAnnotations && nextAnnotations) {
@@ -302,7 +332,11 @@ export function createEditor(parent, { workspace, copy, onCursor, onError, onAnn
       const target = doc ?? current
       const session = sessions.get(target)
       if (!session) return
-      const effects = setAnnotationsEffect.of(Array.isArray(list) ? list : [])
+      const next = Array.isArray(list) ? list : []
+      const state = target === current ? view.state : session.state
+      const existing = state.field(redPenState, false) ?? []
+      if (sameAnnotationList(existing, next)) return
+      const effects = setAnnotationsEffect.of(next)
       if (target === current) {
         view.dispatch({ effects })
         session.annotations = view.state.field(redPenState, false) ?? []
@@ -359,20 +393,55 @@ export function createEditor(parent, { workspace, copy, onCursor, onError, onAnn
       view.focus()
     },
 
-    /** 将指定区间正文替换为建议文本（可被 Ctrl+Z 撤销），用于红笔“采纳更改”。 */
-    replaceRange(from, to, text) {
+    /** 将指定区间正文替换为建议文本（可在同一次事务内原子移除标注并支持 Ctrl+Z/Y 撤销重做），用于红笔“采纳更改”。 */
+    replaceRange(from, to, text, { removeAnnotationId = null, focus = true } = {}) {
       if (view.state.readOnly) return false
       const len = view.state.doc.length
       const start = Math.max(0, Math.min(len, Math.trunc(Number(from) || 0)))
       const end = Math.max(start, Math.min(len, Math.trunc(Number(to) || start)))
       const insert = String(text ?? '')
+      const effects = removeAnnotationId ? [removeAnnotationEffect.of(removeAnnotationId)] : []
       view.dispatch({
         changes: { from: start, to: end, insert },
         selection: { anchor: start + insert.length },
+        ...(effects.length ? { effects } : {}),
+        annotations: isolateHistory.of('full'),
         scrollIntoView: true,
         userEvent: 'input.redpen',
       })
-      view.focus()
+      if (focus && !current?.reading) view.focus()
+      return true
+    },
+
+    /** 在既有编辑状态上直接提交局部改动（保留撤销栈、光标与滚动位置，绝不重建 session）。 */
+    applyTextEdit(doc, { from, to, insert }, { userEvent = 'input.task', isolate = true } = {}) {
+      const target = doc ?? current
+      const session = sessions.get(target)
+      if (!session) return false
+      const state = target === current ? view.state : session.state
+      if (!state || state.readOnly) return false
+      const len = state.doc.length
+      const start = Math.max(0, Math.min(len, Math.trunc(Number(from) || 0)))
+      const end = Math.max(start, Math.min(len, Math.trunc(Number(to) || start)))
+      const text = String(insert ?? '')
+      const spec = {
+        changes: { from: start, to: end, insert: text },
+        ...(isolate ? { annotations: isolateHistory.of('full') } : {}),
+        userEvent,
+      }
+      if (target === current) {
+        view.dispatch(spec)
+        return true
+      }
+      const tr = state.update(spec)
+      session.state = tr.state
+      workspace.update(target, { content: tr.state.doc })
+      const prevAnnotations = state.field(redPenState, false)
+      const nextAnnotations = tr.state.field(redPenState, false)
+      if (prevAnnotations !== nextAnnotations && nextAnnotations) {
+        session.annotations = nextAnnotations
+        onAnnotationsMapped?.(target, nextAnnotations)
+      }
       return true
     },
 

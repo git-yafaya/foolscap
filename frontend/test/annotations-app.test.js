@@ -1,13 +1,26 @@
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { test } from 'node:test'
+import { fileURLToPath } from 'node:url'
 import { Text } from '@codemirror/state'
 import { createAnnotations, createRedPenController } from '../src/app/annotations.js'
 import { createCommands } from '../src/app/commands.js'
 import { createDrafts } from '../src/app/drafts.js'
 import { createFiles } from '../src/app/files.js'
+import { createFonts } from '../src/app/fonts.js'
 import { loadPreferences } from '../src/app/preferences.js'
-import { openDocument } from '../src/core/document.js'
+import { createRedPenController as createRedPenControllerDirect } from '../src/app/red-pen-controller.js'
+import { decodeAgain, openDocument, savedChange, snapshot } from '../src/core/document.js'
 import { encode } from '../src/core/encoding.js'
+import {
+  DEFAULT_CJK_SLOT,
+  DEFAULT_FONT_PREF,
+  DEFAULT_LATIN_SLOT,
+  LATIN_UNICODE_RANGE,
+  buildFontStack,
+  importedFontCssFamily,
+  needsLatinIsolation,
+} from '../src/core/fonts.js'
 import { createWorkspace } from '../src/core/workspace.js'
 import * as platform from '../src/platform.js'
 import { openAnnotationNoteDialog, openAnnotationsListDialog } from '../src/views/annotations.js'
@@ -195,7 +208,7 @@ test('createAnnotations：红笔标注增删改查、首次保存/改名自动�
   assert.equal(saved1.files['d:\\work\\notes.md'][0].note, '核心理念')
 
   // 3. 改名（如按语言改后缀）后，旧路径键迁移到新路径键
-  workspace.update(draft, { name: 'notes.txt', path: 'D:\\Work\\Notes.txt' })
+  workspace.update(draft, { name: 'notes.txt', path: 'D:\\Work\\Notes.txt', lastPathChangeKind: 'rename' })
   await annotations.flush()
   const saved2 = JSON.parse(storage.get('annotations'))
   assert.equal(saved2.files['d:\\work\\notes.md'], undefined)
@@ -441,7 +454,7 @@ test('红笔 v2 弹窗（划线/更改/备注与采纳更改）、列表徽章�
     assert.deepEqual(kindButtons.map((b) => b.textContent), ['划线', '更改', '备注'])
     kindButtons[1].click()
     const replaceInput = noteDialog.querySelector('.annotation-input')
-    const textarea = noteDialog.querySelector('textarea')
+    const textarea = noteDialog.querySelector('.annotation-textarea')
     replaceInput.value = '安静的纸墨编辑器'
     replaceInput.oninput()
     textarea.value = '更贴合品牌定位'
@@ -643,10 +656,11 @@ test('#10/#11/#15 红笔增量合并、损坏备份与读失败保护重试、�
     ann.addMark(docA, { from: 0, to: 4 }, { kind: 'replace', replacement: '秋江潮水', note: '换季节' })
     await ann.flush()
     assert.equal(patches.length, 1)
-    assert.deepEqual(Object.keys(patches[0].updates), ['c:\\a.md'])
+    assert.deepEqual(Object.keys(patches[0].updates), [])
     assert.deepEqual(patches[0].deletes, [])
-    assert.equal(patches[0].updates['c:\\a.md'][0].replacement, '秋江潮水')
-    assert.equal(patches[0].updates['c:\\other.md'], undefined, '不得覆盖未修改的 c:\\other.md')
+    assert.deepEqual(Object.keys(patches[0].itemPatches), ['c:\\a.md'])
+    assert.equal(patches[0].itemPatches['c:\\a.md'].upserts[0].replacement, '秋江潮水')
+    assert.equal(patches[0].itemPatches['c:\\other.md'], undefined, '不得覆盖未修改的 c:\\other.md')
   }
 
   // 2. #11 corrupt_backed_up 提示备份路径且允许后续写入；I/O 读错暂停保存并在下次编辑时重试一次
@@ -713,7 +727,7 @@ test('#10/#11/#15 红笔增量合并、损坏备份与读失败保护重试、�
     assert.equal(loadAttempts, 3)
     assert.equal(ann.isReadFailed(), false)
     assert.equal(patches.length, 1)
-    assert.equal(patches[0].updates['c:\\y.md'].length, 2)
+    assert.equal(patches[0].itemPatches['c:\\y.md'].upserts.length, 2)
   }
 
   // 3. #15 未存盘草稿红笔标注随 drafts.json 跨重启恢复，首次保存后迁移进 annotations.json 并清空 draftAnnotations
@@ -1005,4 +1019,750 @@ test('platform 浏览器回退：patchPreferences 合并、loadAnnotationsStore 
     if (prevStorage === undefined) delete globalThis.localStorage
     else globalThis.localStorage = prevStorage
   }
+})
+
+/** 创建模拟跨进程磁盘锁合并行为的内存标注存储（支持 updates / deletes / itemPatches）。 */
+function createSharedAnnotationDisk(initialFiles = {}) {
+  const files = {}
+  for (const [k, v] of Object.entries(initialFiles)) files[k] = v.map((item) => ({ ...item }))
+  const patches = []
+  return {
+    files,
+    patches,
+    platform: {
+      loadAnnotationsStore: async () => ({
+        status: Object.keys(files).length ? 'ok' : 'missing',
+        backupPath: '',
+        files: JSON.parse(JSON.stringify(files)),
+      }),
+      patchAnnotationsStore: async (patch = {}) => {
+        patches.push(JSON.parse(JSON.stringify(patch)))
+        for (const key of patch.deletes ?? []) delete files[key]
+        for (const [key, list] of Object.entries(patch.updates ?? {})) {
+          if (list.length) files[key] = list.map((item) => ({ ...item }))
+          else delete files[key]
+        }
+        for (const [key, delta] of Object.entries(patch.itemPatches ?? {})) {
+          const deleted = new Set(delta.deletedIds ?? [])
+          const byId = new Map()
+          for (const item of files[key] ?? []) {
+            if (!deleted.has(item.id)) byId.set(item.id, { ...item })
+          }
+          for (const item of delta.upserts ?? []) {
+            if (!deleted.has(item.id)) byId.set(item.id, { ...item })
+          }
+          const merged = [...byId.values()].sort((a, b) => a.from - b.from || a.to - b.to || a.createdAt - b.createdAt)
+          if (merged.length) files[key] = merged
+          else delete files[key]
+        }
+      },
+    },
+  }
+}
+
+test('#18 多窗口同文件条目级合并、重开/聚焦同步与已删标注防复活', async () => {
+  const text = '第一句内容。第二句内容。第三句内容。第四句内容。'
+  const disk = createSharedAnnotationDisk()
+
+  // 情况一：主窗口加 1 条 -> 移交新窗口加 2 条 -> 主窗口重开看到 3 条 -> 再加 1 条后磁盘共 4 条
+  const wsA = createWorkspace()
+  const annA = createAnnotations({ workspace: wsA, platform: disk.platform })
+  await annA.init()
+  const docA1 = openDocument({ name: 'a.md', path: 'C:\\a.md', bytes: encode(text, 'utf-8', '\n') }).doc
+  wsA.add(docA1)
+  const m1 = annA.addMark(docA1, { from: 0, to: 5 }, { note: '主窗1' })
+  await annA.flush()
+  wsA.remove(docA1)
+
+  const wsB = createWorkspace()
+  const annB = createAnnotations({ workspace: wsB, platform: disk.platform })
+  await annB.init()
+  const docB = openDocument({ name: 'a.md', path: 'C:\\a.md', bytes: encode(text, 'utf-8', '\n') }).doc
+  wsB.add(docB)
+  const m2 = annB.addMark(docB, { from: 6, to: 11 }, { note: '副窗2' })
+  const m3 = annB.addMark(docB, { from: 12, to: 17 }, { note: '副窗3' })
+  await annB.flush()
+  assert.equal(disk.files['c:\\a.md'].length, 3)
+
+  // 主窗口重新打开 a.md，异步从磁盘拉取最新标注 -> 看到全部 3 条
+  const docA2 = openDocument({ name: 'a.md', path: 'C:\\a.md', bytes: encode(text, 'utf-8', '\n') }).doc
+  wsA.add(docA2)
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(annA.forDoc(docA2).length, 3)
+
+  // 主窗口再添 1 条 -> 磁盘共 4 条
+  const m4 = annA.addMark(docA2, { from: 18, to: 23 }, { note: '主窗4' })
+  await annA.flush()
+  assert.equal(disk.files['c:\\a.md'].length, 4)
+  assert.deepEqual(
+    disk.files['c:\\a.md'].map((x) => x.id).sort(),
+    [m1.id, m2.id, m3.id, m4.id].sort(),
+  )
+
+  // 情况一点五：两个窗口同时打开并并发增删，聚焦 syncFromDisk 后双向一致
+  await annB.syncFromDisk()
+  assert.equal(annB.forDoc(docB).length, 4)
+  annA.remove(docA2, m1.id)
+  const m5 = annA.addMark(docA2, { from: 0, to: 3 }, { note: 'A并发新增' })
+  await annA.flush()
+  const m6 = annB.addMark(docB, { from: 3, to: 5 }, { note: 'B并发新增' })
+  await annB.flush()
+  assert.equal(disk.files['c:\\a.md'].some((x) => x.id === m1.id), false, 'A 删除的 m1 绝不能被 B 恢复')
+  assert.equal(disk.files['c:\\a.md'].some((x) => x.id === m5.id), true, 'A 新增的 m5 必须保留')
+  assert.equal(disk.files['c:\\a.md'].some((x) => x.id === m6.id), true, 'B 新增的 m6 必须保留')
+  await annA.syncFromDisk()
+  await annB.syncFromDisk()
+  assert.equal(annA.forDoc(docA2).length, 5)
+  assert.equal(annB.forDoc(docB).length, 5)
+
+  // 情况二：新窗口清空全部标注后正文前移，主窗口重开不得将已删标注写回磁盘
+  wsA.remove(docA2)
+  annB.clearDoc(docB)
+  await annB.flush()
+  assert.equal(disk.files['c:\\a.md'], undefined)
+  const patchesBefore = disk.patches.length
+
+  const shiftedDocA = openDocument({ name: 'a.md', path: 'C:\\a.md', bytes: encode(`前置新增行\n${text}`, 'utf-8', '\n') }).doc
+  wsA.add(shiftedDocA)
+  await new Promise((r) => setTimeout(r, 10))
+  await annA.flush()
+  assert.equal(annA.forDoc(shiftedDocA).length, 0)
+  assert.equal(disk.files['c:\\a.md'], undefined, '已删除标注不得因重开重锚复活')
+  assert.equal(disk.patches.length, patchesBefore)
+})
+
+test('#19 读失败恢复后按 ID 合并磁盘原有标注与内存新增，不覆盖原有数据', async () => {
+  const text = '第一段内容。第二段内容。第三段内容。第四段内容。'
+  const disk = createSharedAnnotationDisk({
+    'c:\\a.md': [
+      { id: 'orig-1', kind: 'mark', from: 0, to: 5, quote: '第一段内容', prefix: '', suffix: '。', replacement: '', note: '', createdAt: 1 },
+      { id: 'orig-2', kind: 'note', from: 6, to: 11, quote: '第二段内容', prefix: '。', suffix: '。', replacement: '', note: '旧备注', createdAt: 2 },
+    ],
+  })
+
+  // 1. 复现标准场景：已有 2 条 -> 启动读失败 -> 恢复可读后新增 1 条 -> 界面与磁盘共有 3 条
+  let failLoad = true
+  const ws = createWorkspace()
+  const ann = createAnnotations({
+    workspace: ws,
+    platform: {
+      loadAnnotationsStore: async () => {
+        if (failLoad) throw new Error('EBUSY')
+        return disk.platform.loadAnnotationsStore()
+      },
+      patchAnnotationsStore: disk.platform.patchAnnotationsStore,
+    },
+    notify: () => {},
+  })
+  await ann.init()
+  assert.equal(ann.isReadFailed(), true)
+  const doc = openDocument({ name: 'a.md', path: 'C:\\a.md', bytes: encode(text, 'utf-8', '\n') }).doc
+  ws.add(doc)
+  assert.equal(ann.forDoc(doc).length, 0)
+
+  // 重试仍失败时：磁盘原 2 条不受影响，新标注保留在待合并队列中
+  const m3 = ann.addMark(doc, { from: 12, to: 17 }, { note: '失败期新增' })
+  await ann.flush()
+  assert.equal(ann.isReadFailed(), true)
+  assert.equal(disk.files['c:\\a.md'].length, 2, '重试仍失败时磁盘原标注必须丝毫不损')
+
+  // 恢复可读后再新增 1 条 -> 界面和磁盘均合并为全部 4 条（orig-1, orig-2, m3, m4）
+  failLoad = false
+  const m4 = ann.addMark(doc, { from: 18, to: 23 }, { note: '恢复后新增' })
+  await ann.flush()
+  assert.equal(ann.isReadFailed(), false)
+  assert.equal(ann.forDoc(doc).length, 4)
+  assert.deepEqual(
+    disk.files['c:\\a.md'].map((x) => x.id).sort(),
+    ['orig-1', 'orig-2', m3.id, m4.id].sort(),
+  )
+})
+
+test('#20 另存为复制标注并保留原文件标注，仅原子改名时移动删除旧路径', async () => {
+  const disk = createSharedAnnotationDisk()
+  const ws = createWorkspace()
+  const ann = createAnnotations({ workspace: ws, platform: disk.platform })
+  await ann.init()
+
+  const text = '春江潮水连海平，海上明月共潮生。'
+  const doc = openDocument({ name: 'a.md', path: 'C:\\work\\a.md', bytes: encode(text, 'utf-8', '\n') }).doc
+  ws.add(doc)
+  const m1 = ann.addMark(doc, { from: 0, to: 7 }, { note: '原稿标注' })
+  await ann.flush()
+  assert.equal(disk.files['c:\\work\\a.md'].length, 1)
+
+  // 1. 另存为 copy.md -> 复制标注，原路径 c:\work\a.md 保持完好
+  ws.update(doc, { name: 'copy.md', path: 'C:\\work\\copy.md', lastPathChangeKind: 'saveAs' })
+  await ann.flush()
+  assert.equal(disk.files['c:\\work\\a.md'].length, 1, '另存为绝不能删除原文件标注')
+  assert.equal(disk.files['c:\\work\\copy.md'].length, 1, '副本应继承原标注')
+  assert.equal(disk.files['c:\\work\\copy.md'][0].id, m1.id)
+
+  // 副本继续增改不影响原文件
+  ann.addMark(doc, { from: 8, to: 15 }, { note: '副本独有' })
+  await ann.flush()
+  assert.equal(disk.files['c:\\work\\a.md'].length, 1)
+  assert.equal(disk.files['c:\\work\\copy.md'].length, 2)
+
+  // 重新打开原文件 a.md -> 仍看到原稿 1 条标注
+  const reopenedA = openDocument({ name: 'a.md', path: 'C:\\work\\a.md', bytes: encode(text, 'utf-8', '\n') }).doc
+  ws.add(reopenedA)
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(ann.forDoc(reopenedA).length, 1)
+
+  // 2. 切换语言后原子改名保存（lastPathChangeKind: 'rename'）-> 标注移动，旧路径清除
+  ws.update(doc, { name: 'copy.txt', path: 'C:\\work\\copy.txt', lastPathChangeKind: 'rename' })
+  await ann.flush()
+  assert.equal(disk.files['c:\\work\\copy.md'], undefined, '原子改名后旧路径不应残留记录')
+  assert.equal(disk.files['c:\\work\\copy.txt'].length, 2)
+
+  // 3. 未保存草稿首次保存 -> 正常写入新路径
+  ws.addBlank()
+  const untitled = ws.active
+  ws.update(untitled, { content: Text.of(['全新草稿内容']) })
+  ann.addMark(untitled, { from: 0, to: 4 }, { note: '草稿首存' })
+  ws.update(untitled, { name: 'first.md', path: 'C:\\work\\first.md', lastPathChangeKind: null })
+  await ann.flush()
+  assert.equal(disk.files['c:\\work\\first.md'].length, 1)
+})
+
+test('#22 红笔控制器独立拆分到 app/red-pen-controller.js 且彻底移除无用变量 syncingDraftDocs', () => {
+  assert.equal(createRedPenController, createRedPenControllerDirect)
+  const annSource = readFileSync(fileURLToPath(new URL('../src/app/annotations.js', import.meta.url)), 'utf8')
+  const ctrlSource = readFileSync(fileURLToPath(new URL('../src/app/red-pen-controller.js', import.meta.url)), 'utf8')
+  assert.doesNotMatch(annSource, /\bsyncingDraftDocs\b/)
+  assert.doesNotMatch(ctrlSource, /\bsyncingDraftDocs\b/)
+  assert.doesNotMatch(ctrlSource, /from\s+['"]\.\/annotations\.js['"]/, '控制器不得反向依赖 annotations.js')
+})
+
+test('#25/#24 选区超限提示不截断正文、保留建议首尾换行与缩进、阅读模式歧义选区拦截', async () => {
+  const ws = createWorkspace()
+  ws.addBlank()
+  const longText = '甲'.repeat(3000)
+  ws.update(ws.active, { content: Text.of([longText]) })
+  const notices = []
+  let dialogOpened = 0
+  const ann = createAnnotations({
+    workspace: ws,
+    platform: { loadAnnotationsStore: async () => ({ status: 'missing', backupPath: '', files: {} }), patchAnnotationsStore: async () => {} },
+    notify: (m) => notices.push(m),
+  })
+  await ann.init()
+  const fakeEditor = {
+    getSelection: () => ({ from: 0, to: 3000, text: longText, empty: false }),
+    replaceRange: (from, to, text) => {
+      ws.update(ws.active, { content: ws.active.content.replace(from, to, Text.of(text.split('\n'))) })
+      return true
+    },
+  }
+  const controller = createRedPenControllerDirect({
+    workspace: ws,
+    annotations: ann,
+    editor: fakeEditor,
+    content: {
+      getReaderSelectionRange: () => ({ from: 0, to: 0, text: '重复', ambiguous: true }),
+    },
+    openDialog: () => { dialogOpened++ },
+    notify: (m) => notices.push(m),
+  })
+
+  // 1. 超过 2000 字符选区：拒绝创建/弹窗/采纳，给出明确提示且正文不变
+  assert.equal(ann.addMark(ws.active, { from: 0, to: 3000 }), null)
+  assert.equal(controller.markSelection({ from: 0, to: 3000 }), null)
+  controller.openCompose({ kind: 'replace', range: { from: 0, to: 3000 } })
+  assert.equal(dialogOpened, 0)
+  assert.equal(controller.applyReplacement(ws.active, { from: 0, to: 3000, quote: longText, replacement: '一' }), false)
+  assert.equal(ws.active.content.length, 3000, '超限拒绝后正文必须丝毫不变')
+  assert.ok(notices.some((m) => m.includes('2000')))
+
+  // 2. 替换整行含末尾换行符：换行符完整保留，不会把下一行拼到当前行末尾
+  ws.update(ws.active, { content: Text.of(['第一行', '第二行', '第三行']) })
+  const lineMark = ann.addMark(ws.active, { from: 0, to: 4 }, { kind: 'replace', replacement: '新行\n' })
+  assert.equal(lineMark.quote, '第一行\n')
+  assert.equal(lineMark.replacement, '新行\n')
+  assert.equal(controller.applyReplacement(ws.active, lineMark), true)
+  assert.equal(ws.active.content.toString(), '新行\n第二行\n第三行')
+
+  // 3. 替换带前导缩进代码：缩进完整保留
+  ws.update(ws.active, { content: Text.of(['    b()', '    d()']) })
+  const indentMark = ann.addMark(ws.active, { from: 0, to: 7 }, { kind: 'replace', replacement: '    c()' })
+  assert.equal(indentMark.replacement, '    c()')
+  assert.equal(controller.applyReplacement(ws.active, indentMark), true)
+  assert.equal(ws.active.content.toString(), '    c()\n    d()')
+
+  // 4. #24 阅读模式歧义选区：提示切换到编辑模式，不误标错误位置
+  ws.update(ws.active, { reading: true })
+  assert.equal(controller.markSelection(), null)
+  assert.ok(notices.some((m) => m.includes('无法唯一定位')))
+})
+
+test('#25/#26 校对弹窗保留前导缩进与末尾换行、空串才禁用采纳，列表弹窗展示未定位条目并允许删除', async () => {
+  const prevDoc = globalThis.document
+  const prevDialog = globalThis.HTMLDialogElement
+  const prevRaf = globalThis.requestAnimationFrame
+  class MiniEl {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase()
+      this.className = ''
+      this.value = ''
+      this.hidden = false
+      this.disabled = false
+      this.offsetWidth = 60
+      this.offsetLeft = 0
+      this.children = []
+      this.parentElement = null
+      this.dataset = {}
+      this.style = {}
+      this.listeners = new Map()
+      this.classList = { toggle() {}, add() {}, remove() {}, contains: () => false }
+    }
+    setAttribute() {}
+    append(...nodes) {
+      for (const n of nodes) {
+        if (n && typeof n === 'object') n.parentElement = this
+        this.children.push(n)
+      }
+    }
+    replaceChildren(...nodes) {
+      this.children = []
+      this.append(...nodes)
+    }
+    remove() {
+      if (!this.parentElement) return
+      const i = this.parentElement.children.indexOf(this)
+      if (i >= 0) this.parentElement.children.splice(i, 1)
+      this.parentElement = null
+    }
+    focus() {}
+    addEventListener(t, fn) { (this.listeners.get(t) ?? this.listeners.set(t, []).get(t)).push(fn) }
+    showModal() { this.open = true }
+    close() {
+      this.open = false
+      for (const fn of [...(this.listeners.get('close') ?? [])]) fn()
+    }
+    querySelectorAll(sel) {
+      const out = []
+      const walk = (n) => {
+        for (const c of n.children ?? []) {
+          if (typeof c === 'string') continue
+          const match = (sel.startsWith('.') && c.className.split(/\s+/).includes(sel.slice(1))) || c.tagName === sel.toUpperCase()
+          if (match) out.push(c)
+          walk(c)
+        }
+      }
+      walk(this)
+      return out
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
+    click() { if (!this.disabled) this.onclick?.({ currentTarget: this, preventDefault() {}, stopPropagation() {} }) }
+  }
+  const body = new MiniEl('body')
+  globalThis.document = {
+    body,
+    createElement: (tag) => new MiniEl(tag),
+    querySelector: (sel) => body.querySelector(sel),
+  }
+  globalThis.HTMLDialogElement = { prototype: { closedBy: '' } }
+  globalThis.requestAnimationFrame = (cb) => cb()
+  try {
+    // 1. #25 保存与采纳均保留前导缩进与末尾换行
+    const pSave = openAnnotationNoteDialog({ quote: '    b()', kind: 'replace', replacement: '    c()\n', isNew: false })
+    const dialog = body.querySelector('.annotation-dialog')
+    const replaceField = dialog.querySelector('.annotation-input')
+    assert.equal(replaceField.tagName, 'TEXTAREA', '建议改为输入框应支持多行与换行符')
+    dialog.querySelectorAll('button').find((b) => b.textContent === '保存').click()
+    const saved = await pSave
+    assert.equal(saved.replacement, '    c()\n')
+
+    const pApply = openAnnotationNoteDialog({
+      quote: '第一行\n',
+      kind: 'replace',
+      replacement: '新行\n',
+      isNew: false,
+      onApply: () => {},
+    })
+    const applyDialog = body.querySelector('.annotation-dialog')
+    const applyBtn = applyDialog.querySelectorAll('button').find((b) => b.textContent === '采纳更改')
+    assert.equal(applyBtn.hidden, false)
+    // 清空为空串时才隐藏采纳按钮；仅空白或含缩进时允许采纳
+    const applyInput = applyDialog.querySelector('.annotation-input')
+    applyInput.value = ''
+    applyInput.oninput()
+    assert.equal(applyBtn.hidden, true)
+    applyInput.value = '新行\n'
+    applyInput.oninput()
+    assert.equal(applyBtn.hidden, false)
+    applyBtn.click()
+    const applied = await pApply
+    assert.equal(applied.replacement, '新行\n')
+
+    // 2. #26 列表弹窗渲染未定位条目：显示“未定位”、隐藏“采纳”、允许手动删除
+    const deletedIds = []
+    const pList = openAnnotationsListDialog({
+      docName: 'cn.md',
+      items: [
+        { id: 'd1', kind: 'replace', dormant: true, line: null, quote: '原文片段', replacement: '新文', note: '暂未匹配' },
+      ],
+      onApply: () => assert.fail('未定位条目不可触发采纳'),
+      onDelete: (item) => deletedIds.push(item.id),
+    })
+    const listDialog = body.querySelector('.annotations-list-dialog')
+    const row = listDialog.querySelector('.annotation-row')
+    assert.equal(row.dataset.dormant, 'true')
+    assert.equal(row.querySelector('.annotation-line-pill').textContent, '未定位')
+    assert.equal(row.querySelector('.annotation-row-main').disabled, true)
+    assert.equal(row.querySelectorAll('.annotation-row-btn').some((b) => b.textContent === '采纳'), false)
+    row.querySelectorAll('.annotation-row-btn').find((b) => b.textContent === '删除').click()
+    assert.deepEqual(deletedIds, ['d1'])
+    listDialog.querySelectorAll('button').find((b) => b.textContent === '关闭').click()
+    await pList
+  } finally {
+    globalThis.document = prevDoc
+    globalThis.HTMLDialogElement = prevDialog
+    if (prevRaf === undefined) delete globalThis.requestAnimationFrame
+    else globalThis.requestAnimationFrame = prevRaf
+  }
+})
+
+test('#26 选错编码或外部临时改稿时标注转入未定位不删盘，恢复后自动还原，主动删除照常生效', async () => {
+  const disk = createSharedAnnotationDisk()
+  const ws = createWorkspace()
+  const ann = createAnnotations({ workspace: ws, platform: disk.platform })
+  await ann.init()
+
+  const utf8Text = '中文稿纸第一处标注，中文稿纸第二处标注。'
+  const utf8Bytes = encode(utf8Text, 'utf-8', '\n')
+  const doc = openDocument({ name: 'cn.md', path: 'C:\\cn.md', bytes: utf8Bytes }).doc
+  ws.add(doc)
+  const m1 = ann.addMark(doc, { from: 4, to: 9 }, { note: '第一处' })
+  const m2 = ann.addMark(doc, { from: 14, to: 19 }, { kind: 'replace', replacement: '新第二处' })
+  await ann.flush()
+  assert.equal(disk.files['c:\\cn.md'].length, 2)
+
+  // 情况一：误切 GBK 重读出现乱码 -> 已定位为空、未定位保留 2 条、磁盘丝毫未删
+  ws.update(doc, decodeAgain(doc, 'gbk'))
+  await ann.flush()
+  assert.equal(ann.forDoc(doc).length, 0)
+  assert.equal(ann.dormantForDoc(doc).length, 2)
+  assert.equal(disk.files['c:\\cn.md'].length, 2, '未定位标注绝不能从 annotations.json 删除')
+
+  // 列表控制器传入含 dormant=true 的未定位条目供用户查看或手动删除
+  let listPayload = null
+  const controller = createRedPenControllerDirect({
+    workspace: ws,
+    annotations: ann,
+    openListDialog: (payload) => { listPayload = payload },
+  })
+  ws.activate(doc)
+  controller.openList()
+  assert.equal(listPayload.items.length, 2)
+  assert.equal(listPayload.items.every((i) => i.dormant === true), true)
+
+  // 切回 UTF-8 -> 2 条标注自动重新锚定全部恢复
+  ws.update(doc, decodeAgain(doc, 'utf-8'))
+  assert.equal(ann.forDoc(doc).length, 2)
+  assert.equal(ann.dormantForDoc(doc).length, 0)
+  assert.deepEqual(ann.forDoc(doc).map((x) => x.id).sort(), [m1.id, m2.id].sort())
+
+  // 情况二：外部切分支临时改变正文 -> 转未定位不删盘；且正常输入 syncMapped 不丢未定位；切回分支后全部恢复
+  const branchText = '临时切到另一个 Git 分支，完全不同的正文内容。'
+  const branchDoc = openDocument({ name: 'cn.md', path: 'C:\\cn.md', bytes: encode(branchText, 'utf-8', '\n') }).doc
+  ws.update(doc, { content: branchDoc.content, bytes: branchDoc.bytes, saved: branchDoc.saved })
+  assert.equal(ann.forDoc(doc).length, 0)
+  assert.equal(ann.dormantForDoc(doc).length, 2)
+  assert.equal(disk.files['c:\\cn.md'].length, 2)
+
+  // 期间在正文新增一条标注再做普通 syncMapped，不得丢弃 2 条未定位标注
+  const tempMark = ann.addMark(doc, { from: 0, to: 4 }, { note: '分支临时' })
+  ann.syncMapped(doc, [{ ...tempMark, from: 0, to: 4 }])
+  assert.equal(ann.dormantForDoc(doc).length, 2)
+
+  // 切回原分支 -> 原 2 条标注全部恢复，分支临时标注转未定位
+  const restoredDoc = openDocument({ name: 'cn.md', path: 'C:\\cn.md', bytes: utf8Bytes }).doc
+  ws.update(doc, { content: restoredDoc.content, bytes: restoredDoc.bytes, saved: restoredDoc.saved })
+  assert.equal(ann.forDoc(doc).length, 2)
+  assert.equal(ann.dormantForDoc(doc).length, 1)
+  assert.equal(ann.dormantForDoc(doc)[0].id, tempMark.id)
+
+  // 用户主动删除未定位标注与清空全部照常落盘
+  assert.equal(ann.remove(doc, tempMark.id), true)
+  assert.equal(ann.dormantForDoc(doc).length, 0)
+  await ann.flush()
+  assert.equal(disk.files['c:\\cn.md'].length, 2)
+  assert.equal(ann.clearDoc(doc), true)
+  await ann.flush()
+  assert.equal(disk.files['c:\\cn.md'], undefined)
+})
+
+test('#27 未保存编辑删除标注不写坏磁盘、放弃/重载恢复基线、保存后提交删除、采纳更改走单事务接口', async () => {
+  const disk = createSharedAnnotationDisk()
+  const ws = createWorkspace()
+  const ann = createAnnotations({ workspace: ws, platform: disk.platform })
+  await ann.init()
+
+  const text = '第一段保留文字。\n第二段被删文字。'
+  const doc = openDocument({ name: 'edit.md', path: 'C:\\edit.md', bytes: encode(text, 'utf-8', '\n') }).doc
+  ws.add(doc)
+  const m1 = ann.addMark(doc, { from: 0, to: 7 }, { note: '保留' })
+  const m2 = ann.addMark(doc, { from: 9, to: 16 }, { kind: 'replace', replacement: '改后文字' })
+  await ann.flush()
+  assert.equal(disk.files['c:\\edit.md'].length, 2)
+
+  // 1. 删除带标注文字（文档变脏）后 syncMapped -> 内存仅剩 m1，但磁盘仍完整保留 m1+m2
+  ws.update(doc, { content: Text.of(['第一段保留文字。', '']) })
+  ann.syncMapped(doc, [m1])
+  await ann.flush()
+  assert.equal(ann.forDoc(doc).length, 1)
+  assert.equal(disk.files['c:\\edit.md'].length, 2, '未保存编辑期间不得删除磁盘上的标注')
+
+  // 2. 放弃更改并重新加载磁盘 -> 从基线恢复全部 2 条标注
+  const reloaded = openDocument({ name: 'edit.md', path: 'C:\\edit.md', bytes: encode(text, 'utf-8', '\n') }).doc
+  ws.update(doc, { content: reloaded.content, bytes: reloaded.bytes, saved: reloaded.saved })
+  assert.equal(ann.forDoc(doc).length, 2)
+
+  // 3. 删除带标注文字后关闭并选择“不保存” -> 重新打开仍看到全部 2 条标注
+  ws.update(doc, { content: Text.of(['第一段保留文字。', '']) })
+  ann.syncMapped(doc, [m1])
+  ws.remove(doc)
+  await ann.flush()
+  assert.equal(disk.files['c:\\edit.md'].length, 2)
+
+  const doc2 = openDocument({ name: 'edit.md', path: 'C:\\edit.md', bytes: encode(text, 'utf-8', '\n') }).doc
+  ws.add(doc2)
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(ann.forDoc(doc2).length, 2)
+
+  // 4. 采纳更改：将 removeAnnotationId 交给 editor.replaceRange 单事务处理；撤销回原状时恢复标注
+  const replaceCalls = []
+  let removedSeparately = false
+  const origRemove = ann.remove
+  const annProxy = {
+    ...ann,
+    remove: (...args) => {
+      removedSeparately = true
+      return origRemove(...args)
+    },
+  }
+  const controller = createRedPenControllerDirect({
+    workspace: ws,
+    annotations: annProxy,
+    editor: {
+      replaceRange: (from, to, insert, opts) => {
+        replaceCalls.push({ from, to, insert, opts })
+        ws.update(doc2, { content: doc2.content.replace(from, to, Text.of([insert])) })
+        // 模拟单次 CodeMirror 事务中同步移除该标注并触发 onAnnotationsMapped
+        ann.syncMapped(doc2, [m1])
+        return true
+      },
+    },
+  })
+  assert.equal(controller.applyReplacement(doc2, m2), true)
+  assert.equal(replaceCalls[0].opts.removeAnnotationId, m2.id)
+  assert.equal(removedSeparately, false, '单事务已移除标注，不得额外调用 annotations.remove 破坏一次 Ctrl+Z')
+  assert.equal(ann.forDoc(doc2).length, 1)
+  assert.equal(disk.files['c:\\edit.md'].length, 2, '采纳后未保存前磁盘标注仍未删除')
+
+  // 模拟 Ctrl+Z 撤销回原正文与原标注
+  ws.update(doc2, { content: Text.of(['第一段保留文字。', '第二段被删文字。']) })
+  ann.syncMapped(doc2, [m1, m2])
+  assert.equal(ann.forDoc(doc2).length, 2)
+
+  // 5. 阅读模式下采纳更改后，被采纳的标注不得残留为未定位条目
+  ws.update(doc2, { reading: true })
+  assert.equal(controller.applyReplacement(doc2, m2), true)
+  assert.equal(replaceCalls.at(-1).opts.focus, false)
+  assert.equal(ann.forDoc(doc2).length, 1)
+  assert.equal(ann.dormantForDoc(doc2).length, 0, '阅读模式采纳更改不得把已采纳标注残留在未定位列表中')
+  ws.update(doc2, { reading: false })
+
+  // 6. 按 Ctrl+S 保存 -> 磁盘正式删除 m2、保留 m1
+  const snap = snapshot(doc2)
+  ws.update(doc2, savedChange(doc2, snap, { name: 'edit.md', path: 'C:\\edit.md', modTime: 999 }))
+  await ann.flush()
+  assert.deepEqual(disk.files['c:\\edit.md'].map((x) => x.id), [m1.id])
+})
+
+test('#48 字体目录或文件暂时读取失败时保留用户字体偏好，确认文件删除时才回退默认', async () => {
+  const makePrefs = (initial) => {
+    let font = JSON.parse(JSON.stringify(initial))
+    let setCount = 0
+    return {
+      get: (k) => (k === 'font' ? JSON.parse(JSON.stringify(font)) : undefined),
+      set: (k, v) => {
+        if (k === 'font') {
+          font = JSON.parse(JSON.stringify(v))
+          setCount++
+        }
+      },
+      get setCount() { return setCount },
+    }
+  }
+
+  const savedPref = {
+    cjk: { source: 'imported', id: 'imp-kai', family: 'MyKai', label: '自定楷体' },
+    latin: { source: 'managed', id: 'jetbrains-mono', family: 'JetBrains Mono', label: 'JetBrains Mono' },
+  }
+
+  // 1. 字体目录暂时不可读（getFontsState 抛错）-> 不改写偏好；恢复后再次启动自动加载原字体
+  {
+    const prefs = makePrefs(savedPref)
+    const registered = []
+    let dirLocked = true
+    const fonts = createFonts({
+      platform: {
+        getFontsState: async () => {
+          if (dirLocked) throw new Error('EACCES: 字体目录被占用')
+          return {
+            downloadedIds: ['jetbrains-mono'],
+            imported: [{ id: 'imp-kai', label: '自定楷体', family: 'MyKai', format: 'truetype' }],
+          }
+        },
+        loadCachedFont: async (source, id) => {
+          if (dirLocked) throw new Error('EACCES')
+          return { id, family: source === 'imported' ? 'MyKai' : 'JetBrains Mono', base64Data: 'AAAA' }
+        },
+        registerFontFace: async (family) => { registered.push(family); return true },
+      },
+      preferences: prefs,
+      confirm: async () => 'cancel',
+      notify: () => {},
+    })
+
+    await fonts.init()
+    assert.equal(prefs.setCount, 0, '目录读取失败时绝不可把用户字体改回默认')
+    assert.deepEqual(prefs.get('font'), savedPref)
+    assert.equal(registered.length, 0)
+
+    // 恢复正常后再次启动 -> 自动恢复原字体并完成注册
+    dirLocked = false
+    await fonts.init()
+    assert.equal(prefs.setCount, 0)
+    assert.ok(registered.includes(importedFontCssFamily('imp-kai')))
+    assert.ok(registered.includes('JetBrains Mono'))
+  }
+
+  // 2. 目录可读但单个字体文件暂时被占用（loadCachedFont 抛错或返回 null）-> 同样保留偏好
+  {
+    const prefs = makePrefs(savedPref)
+    const registered = []
+    let fileLocked = true
+    const fonts = createFonts({
+      platform: {
+        getFontsState: async () => ({
+          downloadedIds: ['jetbrains-mono'],
+          imported: [{ id: 'imp-kai', label: '自定楷体', family: 'MyKai', format: 'truetype' }],
+        }),
+        loadCachedFont: async (source, id) => {
+          if (fileLocked) {
+            if (source === 'managed') throw new Error('EBUSY')
+            return null
+          }
+          return { id, family: source === 'imported' ? 'MyKai' : 'JetBrains Mono', base64Data: 'BBBB' }
+        },
+        registerFontFace: async (family) => { registered.push(family); return true },
+      },
+      preferences: prefs,
+      confirm: async () => 'cancel',
+      notify: () => {},
+    })
+
+    await fonts.init()
+    assert.equal(prefs.setCount, 0, '字体文件暂时不可读时绝不可清除用户设置')
+    assert.deepEqual(prefs.get('font'), savedPref)
+
+    fileLocked = false
+    await fonts.init()
+    assert.equal(prefs.setCount, 0)
+    assert.ok(registered.includes(importedFontCssFamily('imp-kai')))
+    assert.ok(registered.includes('JetBrains Mono'))
+  }
+
+  // 3. 目录可读且确认某槽位字体文件已被删除 -> 仅将确认缺失的槽位回退默认，保留完好槽位
+  {
+    const prefs = makePrefs(savedPref)
+    const fonts = createFonts({
+      platform: {
+        getFontsState: async () => ({
+          downloadedIds: [],
+          imported: [{ id: 'imp-kai', label: '自定楷体', family: 'MyKai', format: 'truetype' }],
+        }),
+        loadCachedFont: async (_source, id) => ({ id, family: 'MyKai', base64Data: 'CCCC' }),
+        registerFontFace: async () => true,
+      },
+      preferences: prefs,
+      confirm: async () => 'cancel',
+      notify: () => {},
+    })
+
+    await fonts.init()
+    assert.equal(prefs.setCount, 1)
+    assert.equal(prefs.get('font').cjk.id, 'imp-kai')
+    assert.deepEqual(prefs.get('font').latin, DEFAULT_LATIN_SLOT)
+  }
+})
+
+test('#49 同族不同字重本地导入字体按 ID 独立注册与构建字体栈，并兼容升级前旧偏好', async () => {
+  assert.equal(importedFontCssFamily('imp-reg'), '__FoolscapImported_imp-reg')
+  assert.equal(importedFontCssFamily(''), '')
+
+  const registered = []
+  let importSeq = 0
+  const payloads = [
+    { id: 'imp-arial-reg', label: 'Arial', family: 'Arial', format: 'truetype', base64Data: 'UkVH' },
+    { id: 'imp-arial-bold', label: 'Arial Bold', family: 'Arial', format: 'truetype', base64Data: 'Qk9MRA==' },
+  ]
+  let currentFont = DEFAULT_FONT_PREF
+  const fonts = createFonts({
+    platform: {
+      getFontsState: async () => ({ downloadedIds: [], imported: [] }),
+      importLocalFont: async () => payloads[importSeq++] ?? null,
+      registerFontFace: async (family, bin, opts) => {
+        registered.push({ family, bin, unicodeRange: opts?.unicodeRange ?? '' })
+        return true
+      },
+    },
+    preferences: {
+      get: () => currentFont,
+      set: (_k, v) => { currentFont = v },
+    },
+    confirm: async () => 'cancel',
+    notify: () => {},
+  })
+
+  // 1. 依次导入同一族的常规与粗体 -> 两者分别注册到不同 CSS 家族名与不同拉丁隔离名
+  const regMeta = await fonts.importLocalFont()
+  const boldMeta = await fonts.importLocalFont()
+  assert.equal(regMeta.label, 'Arial')
+  assert.equal(boldMeta.label, 'Arial Bold')
+  assert.ok(registered.some((r) => r.family === '__FoolscapImported_imp-arial-reg' && r.unicodeRange === ''))
+  assert.ok(registered.some((r) => r.family === '__FoolscapLatin____FoolscapImported_imp-arial-reg' && r.unicodeRange === LATIN_UNICODE_RANGE))
+  assert.ok(registered.some((r) => r.family === '__FoolscapImported_imp-arial-bold' && r.unicodeRange === ''))
+  assert.ok(registered.some((r) => r.family === '__FoolscapLatin____FoolscapImported_imp-arial-bold' && r.unicodeRange === LATIN_UNICODE_RANGE))
+
+  // 2. 切换常规与粗体生成不同的 CSS --font-text 栈，且两字重混搭自动启用拉丁隔离
+  const prefReg = {
+    cjk: { source: 'imported', id: 'imp-arial-reg', family: 'Arial', label: 'Arial' },
+    latin: { source: 'follow', id: 'follow-cjk', family: '', label: '' },
+  }
+  const prefBold = {
+    cjk: { source: 'imported', id: 'imp-arial-bold', family: 'Arial', label: 'Arial Bold' },
+    latin: { source: 'follow', id: 'follow-cjk', family: '', label: '' },
+  }
+  assert.notEqual(buildFontStack(prefReg), buildFontStack(prefBold))
+  assert.ok(buildFontStack(prefReg).startsWith('"__FoolscapImported_imp-arial-reg",'))
+  assert.ok(buildFontStack(prefBold).startsWith('"__FoolscapImported_imp-arial-bold",'))
+
+  const mixedWeights = {
+    cjk: { source: 'imported', id: 'imp-arial-reg', family: 'Arial', label: 'Arial' },
+    latin: { source: 'imported', id: 'imp-arial-bold', family: 'Arial', label: 'Arial Bold' },
+  }
+  assert.equal(needsLatinIsolation(mixedWeights), true)
+  const mixedStack = buildFontStack(mixedWeights, {
+    isolatedLatinFamily: `__FoolscapLatin__${importedFontCssFamily('imp-arial-bold')}`,
+  })
+  assert.ok(mixedStack.startsWith('"__FoolscapLatin____FoolscapImported_imp-arial-bold", "__FoolscapImported_imp-arial-reg",'))
+
+  // 3. 升级兼容：旧版本仅保存了 { source: 'imported', id, family: 'Arial', label: 'Arial' } 的设置仍可正常解析到唯一族名
+  const legacyPref = { cjk: DEFAULT_CJK_SLOT, latin: { source: 'imported', id: 'imp-legacy01', family: 'Arial', label: 'Arial' } }
+  assert.ok(buildFontStack(legacyPref).startsWith('"__FoolscapImported_imp-legacy01",'))
 })
