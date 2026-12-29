@@ -7,6 +7,7 @@
 中文 | [English](README_en.md) | [更新公告](NOTICE.md)
 
 [![Release](https://img.shields.io/github/v/release/git-yafaya/foolscap)](https://github.com/git-yafaya/foolscap/releases/latest)
+[![CI](https://github.com/git-yafaya/foolscap/actions/workflows/ci.yml/badge.svg)](https://github.com/git-yafaya/foolscap/actions/workflows/ci.yml)
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20%28x64%29-2f7a5c)
 [![License](https://img.shields.io/github/license/git-yafaya/foolscap)](LICENSE)
 

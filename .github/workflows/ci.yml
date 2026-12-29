@@ -40,6 +40,7 @@ jobs:
       - name: Run Go vet & unit tests
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           go vet ./...
           go test -count=1 ./...
 
@@ -47,6 +48,7 @@ jobs:
         shell: pwsh
         working-directory: frontend
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           npm ci
           npm test
           npm run build
@@ -54,6 +56,7 @@ jobs:
       - name: Install Wails v2 CLI
         shell: pwsh
         run: |
+          $PSNativeCommandUseErrorActionPreference = $true
           go install github.com/wailsapp/wails/v2/cmd/wails@v2.17.5
           $goBin = Join-Path (& go env GOPATH).Trim() 'bin'
           Add-Content -Path $env:GITHUB_PATH -Value $goBin

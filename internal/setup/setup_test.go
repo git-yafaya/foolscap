@@ -422,6 +422,18 @@ func TestWebView2Detection(t *testing.T) {
 	}
 }
 
+// canonicalTestPath 展开 Windows 8.3 短路径（如 RUNNER~1）与符号链接，便于与 COM/Win32 返回的长路径比较。
+func canonicalTestPath(p string) string {
+	cleaned := cleanInstallDir(p)
+	if cleaned == "" {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(cleaned); err == nil && resolved != "" {
+		return cleanInstallDir(resolved)
+	}
+	return cleaned
+}
+
 func TestCreateShortcutRoundTrip(t *testing.T) {
 	tmp := t.TempDir()
 	target := filepath.Join(tmp, ExeName)
@@ -446,8 +458,21 @@ func TestCreateShortcutRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("读取快捷方式目标失败：%v", err)
 	}
-	if !samePath(gotTarget, target) {
-		t.Fatalf("快捷方式目标 = %q, want %q", gotTarget, target)
+	gotCanon := canonicalTestPath(gotTarget)
+	wantCanon := canonicalTestPath(target)
+	if !samePath(gotCanon, wantCanon) {
+		t.Fatalf("快捷方式目标 = %q (规范化 %q), want %q (规范化 %q)", gotTarget, gotCanon, target, wantCanon)
+	}
+	gotInfo, err := os.Stat(gotTarget)
+	if err != nil {
+		t.Fatalf("读取快捷方式目标文件信息失败：%v", err)
+	}
+	wantInfo, err := os.Stat(target)
+	if err != nil {
+		t.Fatalf("读取期望目标文件信息失败：%v", err)
+	}
+	if !os.SameFile(gotInfo, wantInfo) {
+		t.Fatalf("快捷方式目标 %q 与期望文件 %q 不指向同一实体文件", gotTarget, target)
 	}
 }
 

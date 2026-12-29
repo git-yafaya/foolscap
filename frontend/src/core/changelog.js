@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.6.0'
+export const CURRENT_VERSION = '0.6.1'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,47 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.6.1',
+    previousVersion: '0.6.0',
+    date: '2026-12-29',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.6.1`,
+    summary: [
+      '稿纸 0.6.1 将项目开源许可证正式切换为 GPL-3.0，并修复 Windows 8.3 短路径临时目录环境下的自动化构建测试，保障 GitHub Actions 持续集成全绿通过。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、偏好与字体缓存自动保留',
+            body: '覆盖安装或应用内更新升级后，未保存草稿、主题配色、双字体搭配及本地字体缓存均原样保留。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'fix',
+        label: '变更与修复',
+        layout: 'cards',
+        items: [
+          {
+            title: '开源许可证切换为 GPL-3.0',
+            body: '项目开源许可证正式由 `MIT` 切换为 `GNU General Public License v3.0`（`GPL-3.0`），同步更新「关于稿纸」弹窗与中英文文档说明。',
+          },
+          {
+            title: 'Windows CI 云端构建修复',
+            body: '兼容 Windows 8.3 短路径临时目录环境下的快捷方式往返测试，并在说明文档顶部接入实时 CI 状态徽章，确保 GitHub Actions 自动化测试与安装包构建流水线全绿通过。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.6.0',
     previousVersion: '0.5.0',

@@ -1,7 +1,7 @@
 // 本模块负责应用自动更新流程：检查新版本、记住跳过版本、落盘草稿并拉起安装程序。
 import { getBuiltInRelease, isNewerVersion } from '../core/changelog.js'
 
-const FALLBACK_VERSION = '0.6.0'
+const FALLBACK_VERSION = '0.6.1'
 const STARTUP_CHECK_DELAY = 2500
 
 const cleanVersion = (version) => String(version ?? '').trim().replace(/^v/i, '')

@@ -21,7 +21,7 @@
 
 ## 当前进度
 
-Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，可执行文件 `build/bin/foolscap.exe` 已在 Windows 11 上构建并通过实测，并已在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布 `v0.1.0`–`v0.6.0` 预编译 Windows x64 安装包；浏览器预览模式继续保留可用。
+Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，可执行文件 `build/bin/foolscap.exe` 已在 Windows 11 上构建并通过实测，并已在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布 `v0.1.0`–`v0.6.1` 预编译 Windows x64 安装包；浏览器预览模式继续保留可用。
 
 - 桌面窗口：Wails v2.17.5 无边框窗口、自定义标题栏（左上角“打开 / 菜单”与标签页合一、右上角“编辑 / 阅读”切换、置顶按钮 `#pin` 与窗口按钮）、标题栏空白处双击最大化 / 三击就近贴靠左或右半屏（还原最大化并按 DWM 扩展边框内缩补偿）、高分屏清单与图标（`build/appicon.png`、`build/windows/icon.ico`）。
 - 文件读写与安全：原始字节读写（编码转换仅在 `core/encoding.js`）、同目录临时文件 + `MoveFileEx` 原子保存、按当前语言自动匹配保存后缀（未命名文档 `Ctrl+S` 与另存为预填规范后缀，已保存文件手动切换语言后保存可一键安全重命名并校验同名覆盖）、切回窗口批量检查外部修改（`StatFiles`，未改动静默热重载、已改动单次询问保留或重载）、外部修改时间冲突提示与强制覆盖、单文件 100 MB 上限。
@@ -206,7 +206,8 @@ frontend/
     - [`v0.3.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.3.0)：`foolscap-0.3.0-amd64-installer.exe`（13,728,768 B / 约 13.09 MiB，新增主菜单自绘主题下拉框、「更新内容」双列卡片视图、窗口置顶与双击最大化/三击半屏贴靠、GitHub Releases 应用内自动更新，以及安装权限与跨账号卸载安全加固）。
     - [`v0.4.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.4.0)：`foolscap-0.4.0-amd64-installer.exe`（13,810,176 B / 约 13.17 MiB，新增类 iA Writer Markdown 静态微渲染与 H1–H6 六级配色、精细代码高亮、国内免代理多镜像按需下载 SIL OFL 1.1 字体与自定义字体弹窗、全局常驻阅读模式、桌面本地文件链接与 `#章节` 跳转、左上角主菜单与「显示」浮层、「关于」弹窗及跨版本升级自动展示更新内容）。
     - [`v0.5.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.5.0)：`foolscap-0.5.0-amd64-installer.exe`（13,814,272 B / 约 13.17 MiB，新增中英双字体自由混搭与 `unicode-range` 隔离、140 余种语言保存后缀自动匹配与安全原子重命名、语言搜索框滚动裁切修复及中英文 README 与 2×2 图集重塑）。
-    - [`v0.6.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.6.0)（最新）：`foolscap-0.6.0-amd64-installer.exe`（13,830,656 B / 约 13.19 MiB，新增智能输入辅助与三层中文输入法防冲突保护、标签页拖拽与右键菜单、`Ctrl+Shift+T` 恢复标签与最近打开、`Ctrl+G` 跳转到行、阅读模式直接勾选任务与 `Ctrl+P` 分页打印、窗口获焦外部修改同步、无损 `Big5` / `Shift_JIS` 编解码及 GitHub Actions Windows CI 流水线）。
+    - [`v0.6.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.6.0)：`foolscap-0.6.0-amd64-installer.exe`（13,830,656 B / 约 13.19 MiB，新增智能输入辅助与三层中文输入法防冲突保护、标签页拖拽与右键菜单、`Ctrl+Shift+T` 恢复标签与最近打开、`Ctrl+G` 跳转到行、阅读模式直接勾选任务与 `Ctrl+P` 分页打印、窗口获焦外部修改同步、无损 `Big5` / `Shift_JIS` 编解码及 GitHub Actions Windows CI 流水线）。
+    - [`v0.6.1`](https://github.com/git-yafaya/foolscap/releases/tag/v0.6.1)（最新）：`foolscap-0.6.1-amd64-installer.exe`（13,831,168 B / 约 13.19 MiB，开源许可证切换为 GNU GPL v3.0，修复 Windows 8.3 短路径临时目录快捷方式测试并接入 CI 状态徽章）。
 - **待人工验证**：
   - 交互 GUI 手测：标题栏鼠标拖动与 Aero Snap 贴边、100% / 150% / 200% 多屏 DPI 跨屏拖动、微软拼音输入法候选框位置、资源管理器直接拖放文件到窗口。
   - 实机运行 `build/bin/foolscap-amd64-installer.exe` 验证安装流程、右键“打开方式”菜单、可选设为默认程序（含系统默认应用设置跳转与卸载恢复）与卸载向导（运行中拦截提示、默认保留草稿与勾选清理 `%AppData%\Foolscap`）；未签名程序可能触发 SmartScreen 警告，发布说明与 README 已写明。
