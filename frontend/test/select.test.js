@@ -367,7 +367,7 @@ test('主菜单收起“显示”二级面板与“关于…”入口：无原�
     assert.equal(displayPanel.style.left, '266px')
     assert.deepEqual(
       displayPanel.querySelectorAll('.menu-row').map((r) => r.children[0].textContent),
-      ['字体', '字号', '外观', '主题'],
+      ['字体', '字号', '外观', '主题', '标签页'],
     )
 
     // 面板内点击主题下拉触发器（第 2 个自绘下拉）与“象牙白”选项：主菜单与显示面板均保持打开
@@ -654,6 +654,9 @@ test('主菜单“最近打开”二级面板、新增命令项及右键坐标�
     assert.ok(labels.includes('自动补全括号'))
     const autoPairBtn = menu.querySelectorAll('.menu-item').find((btn) => btn.querySelector('span')?.textContent === '自动补全括号')
     assert.equal(autoPairBtn.getAttribute('aria-checked'), 'true')
+    assert.ok(labels.includes('恢复上次会话'))
+    const restoreBtn = menu.querySelectorAll('.menu-item').find((btn) => btn.querySelector('span')?.textContent === '恢复上次会话')
+    assert.equal(restoreBtn.getAttribute('aria-checked'), 'true')
 
     const { trigger: recentTrigger, panel: recentPanel } = findSubmenu(menu, '最近打开')
     recentTrigger.click()

@@ -26,10 +26,17 @@ const (
 	gwOwner                  = 4
 	swShowNormal             = 1
 	swRestore                = 9
+	swpNoSize                = 0x0001
+	swpNoMove                = 0x0002
 	swpNoZOrder              = 0x0004
 	swpNoActivate            = 0x0010
 	swpFrameChanged          = 0x0020
+	swpShowWindow            = 0x0040
 	dwmwaExtendedFrameBounds = 9
+
+	hwndTopmost   = ^uintptr(0)
+	hwndNoTopmost = ^uintptr(1)
+	asfwAny       = uintptr(0xFFFFFFFF)
 
 	maxWindowClassBuf   = 256
 	maxDWMInsetPixels   = 32
@@ -59,9 +66,17 @@ var (
 	procGetWindow                  = modUser32.NewProc("GetWindow")
 	procGetWindowRect              = modUser32.NewProc("GetWindowRect")
 	procIsZoomed                   = modUser32.NewProc("IsZoomed")
+	procIsIconic                   = modUser32.NewProc("IsIconic")
 	procShowWindow                 = modUser32.NewProc("ShowWindow")
 	procSetWindowPos               = modUser32.NewProc("SetWindowPos")
+	procGetForegroundWindow        = modUser32.NewProc("GetForegroundWindow")
+	procAttachThreadInput          = modUser32.NewProc("AttachThreadInput")
+	procBringWindowToTop           = modUser32.NewProc("BringWindowToTop")
+	procSetForegroundWindow        = modUser32.NewProc("SetForegroundWindow")
+	procSetActiveWindow            = modUser32.NewProc("SetActiveWindow")
+	procAllowSetForegroundWindow   = modUser32.NewProc("AllowSetForegroundWindow")
 	procMonitorFromWindow          = modUser32.NewProc("MonitorFromWindow")
+	procMonitorFromPoint           = modUser32.NewProc("MonitorFromPoint")
 	procGetMonitorInfoW            = modUser32.NewProc("GetMonitorInfoW")
 	procGetCursorPos               = modUser32.NewProc("GetCursorPos")
 	procDwmGetWindowAttribute      = modDwmapi.NewProc("DwmGetWindowAttribute")
@@ -469,4 +484,178 @@ func openParentFolderFallback(cleanPath string) error {
 		return errors.New("无法在资源管理器中显示该文件。")
 	}
 	return nil
+}
+
+// AllowAnySetForeground 允许任意目标进程将窗口激活至前台，供第二实例唤醒主窗口或父窗口拉起子窗口前调用。
+func AllowAnySetForeground() {
+	_, _, _ = procAllowSetForegroundWindow.Call(asfwAny)
+}
+
+// AcquireRunningInstanceMutex 为当前稿纸进程创建共享运行态互斥体，返回启动前是否已有其他稿纸实例在运行及释放函数。
+func AcquireRunningInstanceMutex() (alreadyRunning bool, release func()) {
+	wasRunning := setup.IsAppRunning()
+	namePtr, err := windows.UTF16PtrFromString(setup.RunningInstanceMutex)
+	if err != nil {
+		return wasRunning, func() {}
+	}
+	handle, createErr := windows.CreateMutex(nil, false, namePtr)
+	if handle == 0 {
+		return wasRunning || errors.Is(createErr, windows.ERROR_ACCESS_DENIED), func() {}
+	}
+	alreadyRunning = wasRunning || errors.Is(createErr, windows.ERROR_ALREADY_EXISTS)
+	return alreadyRunning, func() {
+		_ = windows.CloseHandle(handle)
+	}
+}
+
+// hasOtherAppInstancesOS 检测本机是否存在除当前进程外的其他稿纸主程序进程。
+func hasOtherAppInstancesOS() bool {
+	exePath, err := os.Executable()
+	if err != nil {
+		return false
+	}
+	// 仅在真实稿纸主程序进程内扫描，避免 go test 进程被宿主机已打开的稿纸窗口误伤。
+	if !strings.EqualFold(filepath.Base(exePath), setup.ExeName) {
+		return false
+	}
+	return countOtherProcessesByName(setup.ExeName, uint32(os.Getpid())) > 0
+}
+
+// countOtherProcessesByName 通过进程快照统计除 selfPID 以外同名可执行文件的运行数量。
+func countOtherProcessesByName(targetExe string, selfPID uint32) int {
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return 0
+	}
+	defer windows.CloseHandle(snap)
+
+	var entry windows.ProcessEntry32
+	entry.Size = uint32(unsafe.Sizeof(entry))
+	if err := windows.Process32First(snap, &entry); err != nil {
+		return 0
+	}
+
+	count := 0
+	for {
+		if entry.ProcessID != selfPID && strings.EqualFold(windows.UTF16ToString(entry.ExeFile[:]), targetExe) {
+			count++
+		}
+		if err := windows.Process32Next(snap, &entry); err != nil {
+			break
+		}
+	}
+	return count
+}
+
+// bringMainWindowToFrontOS 将稿纸主窗口从后台或最小化状态弹出至前台并激活输入焦点，同时维持用户原有置顶设置。
+func bringMainWindowToFrontOS(keepAlwaysOnTop bool) {
+	hwnd := findMainWindowHandle(uint32(os.Getpid()))
+	if hwnd == 0 {
+		return
+	}
+
+	// AttachThreadInput 绑定当前 OS 线程，需锁定线程直至函数结束前成对解绑。
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	if iconic, _, _ := procIsIconic.Call(hwnd); iconic != 0 {
+		procShowWindow.Call(hwnd, swRestore)
+	}
+
+	curTID := windows.GetCurrentThreadId()
+	fgHwnd, _, _ := procGetForegroundWindow.Call()
+	if fgHwnd != 0 && fgHwnd != hwnd {
+		fgTID, _, _ := procGetWindowThreadProcessId.Call(fgHwnd, 0)
+		if fgTID != 0 && uint32(fgTID) != curTID {
+			if ok, _, _ := procAttachThreadInput.Call(uintptr(curTID), fgTID, 1); ok != 0 {
+				defer procAttachThreadInput.Call(uintptr(curTID), fgTID, 0)
+			}
+		}
+	}
+	winTID, _, _ := procGetWindowThreadProcessId.Call(hwnd, 0)
+	if winTID != 0 && uint32(winTID) != curTID {
+		if ok, _, _ := procAttachThreadInput.Call(uintptr(curTID), winTID, 1); ok != 0 {
+			defer procAttachThreadInput.Call(uintptr(curTID), winTID, 0)
+		}
+	}
+
+	flags := uintptr(swpNoMove | swpNoSize | swpShowWindow)
+	procSetWindowPos.Call(hwnd, hwndTopmost, 0, 0, 0, 0, flags)
+	if !keepAlwaysOnTop {
+		procSetWindowPos.Call(hwnd, hwndNoTopmost, 0, 0, 0, 0, flags)
+	}
+	procBringWindowToTop.Call(hwnd)
+	procSetForegroundWindow.Call(hwnd)
+	procSetActiveWindow.Call(hwnd)
+}
+
+// positionMainWindowOS 将新拉起的拖出窗口按目标坐标夹紧至对应显示器工作区内，避免超出屏幕边界。
+func positionMainWindowOS(targetX, targetY int) {
+	hwnd := findMainWindowHandle(uint32(os.Getpid()))
+	if hwnd == 0 {
+		return
+	}
+	workRc, ok := getMonitorWorkRectAtPoint(int32(targetX), int32(targetY))
+	if !ok {
+		workRc, ok = getMonitorWorkRect(hwnd)
+		if !ok {
+			return
+		}
+	}
+
+	var rc winRect
+	if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rc))); ok == 0 {
+		return
+	}
+	winW := rc.Right - rc.Left
+	winH := rc.Bottom - rc.Top
+	clampedX, clampedY := clampWindowOrigin(int32(targetX), int32(targetY), winW, winH, workRc)
+	procSetWindowPos.Call(
+		hwnd,
+		0,
+		uintptr(clampedX),
+		uintptr(clampedY),
+		0,
+		0,
+		swpNoSize|swpNoZOrder|swpNoActivate,
+	)
+}
+
+func getMonitorWorkRectAtPoint(x, y int32) (winRect, bool) {
+	// Windows x64 ABI 中 8 字节 POINT 结构按值打包进单个寄存器（低 32 位 X，高 32 位 Y）。
+	ptPacked := uintptr(uint64(uint32(x)) | (uint64(uint32(y)) << 32))
+	monitor, _, _ := procMonitorFromPoint.Call(ptPacked, monitorDefaultToNearest)
+	if monitor == 0 {
+		return winRect{}, false
+	}
+	var info monitorInfo
+	info.CbSize = uint32(unsafe.Sizeof(info))
+	ok, _, _ := procGetMonitorInfoW.Call(monitor, uintptr(unsafe.Pointer(&info)))
+	if ok == 0 {
+		return winRect{}, false
+	}
+	return info.RcWork, true
+}
+
+// clampWindowOrigin 将窗口左上角坐标夹紧到显示器工作区范围，保证完整显示在目标屏幕上。
+func clampWindowOrigin(x, y, winW, winH int32, workRc winRect) (int32, int32) {
+	maxX := workRc.Right - winW
+	if maxX < workRc.Left {
+		maxX = workRc.Left
+	}
+	maxY := workRc.Bottom - winH
+	if maxY < workRc.Top {
+		maxY = workRc.Top
+	}
+	if x < workRc.Left {
+		x = workRc.Left
+	} else if x > maxX {
+		x = maxX
+	}
+	if y < workRc.Top {
+		y = workRc.Top
+	} else if y > maxY {
+		y = maxY
+	}
+	return x, y
 }

@@ -27,8 +27,27 @@ const (
 )
 
 func main() {
+	// 在单实例检测向首实例转发消息前先交出前台激活权，确保已有窗口能弹出到最前。
+	desktop.AllowAnySetForeground()
+
 	wd, _ := os.Getwd()
-	app := desktop.NewApp(desktop.ResolveCLIPaths(os.Args[1:], wd))
+	launch := desktop.ParseLaunchOptions(os.Args[1:], wd)
+	tabMode := desktop.ReadSavedTabMode("")
+	useSingleInstance := !launch.NewWindow && launch.HandoffToken == "" && tabMode != "single"
+
+	alreadyRunning, releaseRunningMutex := desktop.AcquireRunningInstanceMutex()
+	defer releaseRunningMutex()
+
+	isSecondary := launch.NewWindow || launch.HandoffToken != "" || (tabMode == "single" && alreadyRunning)
+	app := desktop.NewAppWithLaunch(launch, isSecondary, alreadyRunning)
+
+	var singleInstanceLock *options.SingleInstanceLock
+	if useSingleInstance {
+		singleInstanceLock = &options.SingleInstanceLock{
+			UniqueId:               singleInstanceUniqueID,
+			OnSecondInstanceLaunch: app.OnSecondInstanceLaunch,
+		}
+	}
 
 	err := wails.Run(&options.App{
 		Title:            appTitle,
@@ -39,19 +58,18 @@ func main() {
 		Frameless:        true,
 		BackgroundColour: options.NewRGB(paperLightR, paperLightG, paperLightB),
 		AssetServer: &assetserver.Options{
-			Assets: frontend.Assets,
+			Assets:  frontend.Assets,
+			Handler: app.BlobHTTPHandler(),
 		},
 		DragAndDrop: &options.DragAndDrop{
 			EnableFileDrop: true,
 			// Windows 下 Wails 的 OnFileDrop 依赖 WebView2 外部拖放事件，不能关闭 WebViewDrop。
 			DisableWebViewDrop: false,
 		},
-		SingleInstanceLock: &options.SingleInstanceLock{
-			UniqueId:               singleInstanceUniqueID,
-			OnSecondInstanceLaunch: app.OnSecondInstanceLaunch,
-		},
-		OnStartup:     app.Startup,
-		OnBeforeClose: app.BeforeClose,
+		SingleInstanceLock: singleInstanceLock,
+		OnStartup:          app.Startup,
+		OnDomReady:         app.DomReady,
+		OnBeforeClose:      app.BeforeClose,
 		Bind: []interface{}{
 			app,
 		},

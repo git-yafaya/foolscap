@@ -532,6 +532,27 @@ func TestDownloadAndApplyUpdateSHA256AndUACAndRedirectBlock(t *testing.T) {
 		}
 	})
 
+	t.Run("blocked_when_other_foolscap_window_open", func(t *testing.T) {
+		app := NewApp(nil)
+		app.allowUpdateURL = allowTestHost
+		app.hasOtherInstancesFn = func() bool { return true }
+
+		launched := false
+		app.launchInstaller = func(_, _, _ string) (bool, error) {
+			launched = true
+			return true, nil
+		}
+
+		started, err := app.DownloadAndApplyUpdate(UpdateInfo{
+			LatestVersion: "0.6.3",
+			AssetURL:      srv.URL + "/download/valid",
+			SHA256:        validHash,
+		})
+		if err != errOtherWindowOpen || started || launched {
+			t.Fatalf("expected errOtherWindowOpen without launch, got started=%v launched=%v err=%v", started, launched, err)
+		}
+	})
+
 	t.Run("invalid_sha256_rejected_before_download", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		app := NewApp(nil)

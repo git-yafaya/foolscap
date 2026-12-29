@@ -113,9 +113,11 @@ test('偏好会存下，字号不超出范围', async () => {
     customColors: { ...DEFAULT_CUSTOM_COLORS },
     font: { ...DEFAULT_FONT_PREF },
     fontSize: 15,
+    tabMode: 'multi',
     wrap: false,
     lineNumbers: true,
     autoPair: true,
+    restoreSession: true,
     autoCheckUpdates: true,
     skippedVersion: '',
     lastSeenVersion: '',
@@ -277,6 +279,11 @@ test('快捷键不重复，查找和跳转到行前会退出阅读模式，打�
   commands.autoPair.run()
   assert.equal(commands.autoPair.checked(), false)
   assert.equal(preferences.get('autoPair'), false)
+
+  assert.equal(commands.restoreSession.checked(), true)
+  commands.restoreSession.run()
+  assert.equal(commands.restoreSession.checked(), false)
+  assert.equal(preferences.get('restoreSession'), false)
 })
 
 test('外部修改冲突时先询问用户：取消则中止，仍然保存则强制覆盖并更新修改时间', async () => {
@@ -608,7 +615,7 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
     clearTimeout(timer)
   }
 
-  // 7. 自定义 promptUpdate 回调优先于 confirm，且缺省当前版本回退到 0.6.2
+  // 7. 自定义 promptUpdate 回调优先于 confirm，且缺省当前版本回退到 0.7.0
   {
     const ctx = setup()
     const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
@@ -650,7 +657,7 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
       notify: fallbackCtx.notify,
     })
     await fallbackUpdater.checkNow({ manual: true })
-    assert.deepEqual(fallbackCtx.notices, ['当前已是最新版本（v0.6.2）。'])
+    assert.deepEqual(fallbackCtx.notices, ['当前已是最新版本（v0.7.0）。'])
   }
 })
 

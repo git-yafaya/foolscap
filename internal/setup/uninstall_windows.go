@@ -11,6 +11,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -21,8 +22,11 @@ const (
 	tempUninstPrefix                = "foolscap-uninst-"
 	uninstRemoveAttempts            = 20
 	uninstRemoveInterval            = 100 * time.Millisecond
+	delayedDeleteWaitSeconds        = 2
 	userDataSkippedCrossAccountNote = "已从本机移除稿纸；当前为跨账号管理员授权，未自动清理原账号数据（位于 %AppData%\\Foolscap）。"
 )
+
+var delayedDeleteSeq atomic.Uint64
 
 // UninstallOutcome 描述卸载执行后的实际清理结果，供完成页如实反馈给用户。
 type UninstallOutcome struct {
@@ -308,11 +312,13 @@ func scheduleDelayedDelete(filePath, emptyDirPath string) error {
 		return fmt.Errorf("路径包含不安全字符，已取消延迟清理。")
 	}
 
+	// 使用 waitfor 而非 ping（VPN/TUN 下环回 ICMP 丢包会拖慢至 ~14s）或 timeout（隐藏无控制台窗口不支持输入重定向）；信号名仅允许字母数字。
+	signal := fmt.Sprintf("FoolscapDel%dx%dx%d", os.Getpid(), time.Now().UnixNano(), delayedDeleteSeq.Add(1))
 	var cmdLine string
 	if cleanDir != "" {
-		cmdLine = fmt.Sprintf(`cmd.exe /d /c "ping -n 3 127.0.0.1 >nul & del /f /q "%s" & rmdir "%s""`, cleanFile, cleanDir)
+		cmdLine = fmt.Sprintf(`cmd.exe /d /c "waitfor /t %d %s >nul 2>&1 & del /f /q "%s" & rmdir "%s""`, delayedDeleteWaitSeconds, signal, cleanFile, cleanDir)
 	} else {
-		cmdLine = fmt.Sprintf(`cmd.exe /d /c "ping -n 3 127.0.0.1 >nul & del /f /q "%s""`, cleanFile)
+		cmdLine = fmt.Sprintf(`cmd.exe /d /c "waitfor /t %d %s >nul 2>&1 & del /f /q "%s""`, delayedDeleteWaitSeconds, signal, cleanFile)
 	}
 
 	cmdPath := filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")

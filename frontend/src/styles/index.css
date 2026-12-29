@@ -8,6 +8,8 @@
 @import './release-notes.css';
 @import './titlebar.css';
 @import './editor.css';
+@import './red-pen.css';
 @import './reader.css';
+@import './annotations.css';
 @import './statusbar.css';
 @import './print.css';

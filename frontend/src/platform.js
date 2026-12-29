@@ -1,15 +1,18 @@
 // 本模块是页面与系统之间唯一的接口：在 Wails 桌面壳中调用 Go，在浏览器预览时回退到网页接口。
 
-// 分块大小取 3 和 4 的对应倍数，避免单块编码产生中间填充符，同时防止 50 MB 大文件爆栈。
+// 分块大小取 3 和 4 的对应倍数，避免单块编码产生中间填充符，同时防止大文件爆栈。
 const B64_BYTES_CHUNK = 32766
 const B64_CHARS_CHUNK = 43688
+// 超过 256 KB 的文件在桌面端走二进制 HTTP 通道，绕开 Wails JSON + Base64 膨胀开销。
+const BLOB_TRANSFER_THRESHOLD = 256 * 1024
 
 const goApp = () => (typeof window !== 'undefined' ? (window.go?.desktop?.App ?? window.go?.main?.App) : undefined)
 const wailsRuntime = () => (typeof window !== 'undefined' ? window.runtime : undefined)
 
-/** 字节数组转 Base64 字符串，分块处理以支持大文件。 */
+/** 字节数组转 Base64 字符串；优先使用运行时原生实现，旧环境回退分块编码。 */
 export function bytesToBase64(bytes) {
   if (!bytes?.length) return ''
+  if (typeof bytes.toBase64 === 'function') return bytes.toBase64()
   const parts = []
   for (let i = 0; i < bytes.length; i += B64_BYTES_CHUNK) {
     const chunk = bytes.subarray(i, i + B64_BYTES_CHUNK)
@@ -18,11 +21,12 @@ export function bytesToBase64(bytes) {
   return parts.join('')
 }
 
-/** Base64 字符串转字节数组，分块解码避免长字符串占满内存。 */
+/** Base64 字符串转字节数组；优先使用运行时原生实现，旧环境回退分块解码。 */
 export function base64ToBytes(base64) {
   if (!base64) return new Uint8Array(0)
   const clean = /\s/.test(base64) ? base64.replace(/\s+/g, '') : base64
   if (!clean) return new Uint8Array(0)
+  if (typeof Uint8Array.fromBase64 === 'function') return Uint8Array.fromBase64(clean)
   const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0
   const bytes = new Uint8Array((clean.length * 3) / 4 - padding)
   let offset = 0
@@ -33,13 +37,24 @@ export function base64ToBytes(base64) {
   return bytes
 }
 
-const decodeFile = (file) =>
-  file && {
+/** 将 Go 返回的文件载荷解为 Uint8Array；大文件通过一次性二进制 blobToken 通道拉取原始字节。 */
+async function decodeFile(file) {
+  if (!file) return null
+  let bytes
+  if (file.blobToken) {
+    const response = await fetch(`/__foolscap_blob/${encodeURIComponent(file.blobToken)}`)
+    if (!response.ok) throw new Error(`读取大文件内容失败（HTTP ${response.status}）。`)
+    bytes = new Uint8Array(await response.arrayBuffer())
+  } else {
+    bytes = base64ToBytes(file.bytes)
+  }
+  return {
     name: file.name,
     path: file.path,
-    bytes: base64ToBytes(file.bytes),
+    bytes,
     modTime: file.modTime ?? null,
   }
+}
 
 /** 当前是否具备按真实路径读取磁盘文件的能力。 */
 export const canReadPaths = () => Boolean(goApp())
@@ -47,7 +62,7 @@ export const canReadPaths = () => Boolean(goApp())
 /** 弹出选择框并读取文件，返回 [{ name, path, bytes, modTime }]；取消时返回空数组。 */
 export async function openFiles() {
   const app = goApp()
-  if (app) return ((await app.OpenFiles()) ?? []).map(decodeFile)
+  if (app) return Promise.all(((await app.OpenFiles()) ?? []).map(decodeFile))
   return new Promise((resolve, reject) => {
     const input = Object.assign(document.createElement('input'), { type: 'file', multiple: true })
     input.addEventListener('change', () => readFiles(input.files).then(resolve, reject))
@@ -80,7 +95,7 @@ export async function readFileByPath(path) {
 export async function readFilesByPaths(paths) {
   const app = goApp()
   if (!app || !paths?.length) return []
-  return ((await app.ReadFiles(paths)) ?? []).map(decodeFile)
+  return Promise.all(((await app.ReadFiles(paths)) ?? []).map(decodeFile))
 }
 
 /** 保存文件，返回最终的 { name, path, modTime, conflict, destExists }；用户取消时返回 null。 */
@@ -96,6 +111,28 @@ export async function saveFile({
 }) {
   const app = goApp()
   if (app) {
+    if (bytes?.length > BLOB_TRANSFER_THRESHOLD && typeof app.PrepareUploadBlob === 'function' && typeof fetch === 'function') {
+      const uploadToken = await app.PrepareUploadBlob()
+      if (uploadToken) {
+        const response = await fetch(`/__foolscap_upload/${encodeURIComponent(uploadToken)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/octet-stream' },
+          body: bytes,
+        })
+        if (!response.ok) throw new Error(`上传大文件保存内容失败（HTTP ${response.status}）。`)
+        return app.SaveFile({
+          name,
+          path: path ?? '',
+          bytes: '',
+          blobToken: uploadToken,
+          saveAs: Boolean(saveAs),
+          expectedModTime: expectedModTime ?? 0,
+          force: Boolean(force),
+          renameTo: renameTo || '',
+          overwriteDest: Boolean(overwriteDest),
+        })
+      }
+    }
     return app.SaveFile({
       name,
       path: path ?? '',
@@ -183,11 +220,69 @@ export async function store(key, value) {
   else localStorage.setItem(key, raw)
 }
 
+/** 删除软件持久化键值（用于独立窗口正常关闭后清理临时草稿）。 */
+export async function removeStore(key) {
+  if (!key) return
+  const app = goApp()
+  if (app?.RemoveStore) await app.RemoveStore(key)
+  else if (typeof localStorage !== 'undefined') localStorage.removeItem(key)
+}
+
+/** 当前是否支持拉起新的独立桌面窗口（多标签拖出与单标签一窗一档）。 */
+export const canSpawnWindow = () => Boolean(goApp()?.SpawnNewWindow && goApp()?.SpawnWindowWithDraft)
+
+/** 获取当前窗口会话信息（主窗口/独立窗口、会话标识与单次交接草稿）。 */
+export async function getWindowSession() {
+  const app = goApp()
+  if (!app?.GetWindowSession) return { isSecondary: false, sessionId: '', handoffDraft: '' }
+  const info = await app.GetWindowSession()
+  return {
+    isSecondary: Boolean(info?.isSecondary),
+    sessionId: typeof info?.sessionId === 'string' ? info.sessionId.trim() : '',
+    handoffDraft: typeof info?.handoffDraft === 'string' ? info.handoffDraft : '',
+  }
+}
+
+/** 取出并清理崩溃遗留的独立窗口临时草稿列表（仅在无其他实例运行时返回）。 */
+export async function consumeOrphanDrafts() {
+  const app = goApp()
+  if (!app?.ConsumeOrphanDrafts) return []
+  const list = await app.ConsumeOrphanDrafts()
+  return Array.isArray(list) ? list.filter((item) => typeof item === 'string' && item.trim()) : []
+}
+
+/** 拉起新的独立前景窗口并可选打开指定本地文件路径。 */
+export async function spawnNewWindow(paths = []) {
+  const app = goApp()
+  if (!app?.SpawnNewWindow) return false
+  const clean = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && p.trim()) : []
+  await app.SpawnNewWindow(clean)
+  return true
+}
+
+/** 通过原子交接文件拉起新独立窗口并转移完整文档草稿，支持指定屏幕位置。 */
+export async function spawnWindowWithDraft({ draftJson, screenX = 0, screenY = 0, hasPos = false } = {}) {
+  const app = goApp()
+  if (!app?.SpawnWindowWithDraft || !draftJson) return false
+  await app.SpawnWindowWithDraft({
+    draftJson: String(draftJson),
+    screenX: Math.round(Number(screenX) || 0),
+    screenY: Math.round(Number(screenY) || 0),
+    hasPos: Boolean(hasPos),
+  })
+  return true
+}
+
+/** 将当前窗口激活至系统前台（保留置顶状态）。 */
+export async function bringWindowToFront() {
+  await goApp()?.BringWindowToFront?.()
+}
+
 /** 取出启动时通过命令行传入的文件列表；浏览器预览返回空数组。 */
 export async function consumeStartupFiles() {
   const app = goApp()
   if (!app) return []
-  return ((await app.ConsumeStartupFiles()) ?? []).map(decodeFile)
+  return Promise.all(((await app.ConsumeStartupFiles()) ?? []).map(decodeFile))
 }
 
 /** 订阅第二个实例发来的命令行文件路径。 */
@@ -255,7 +350,7 @@ export async function snapNearestHalf() {
   return (await goApp()?.SnapNearestHalf?.()) ?? null
 }
 
-const FALLBACK_APP_VERSION = '0.6.2'
+const FALLBACK_APP_VERSION = '0.7.0'
 
 /** 获取桌面端内嵌的当前版本号；浏览器预览回退到内置版本。 */
 export async function getAppVersion() {

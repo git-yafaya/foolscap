@@ -11,9 +11,10 @@ import { openPaletteDialog } from './palette.js'
 import { shortcutText } from './shortcuts.js'
 import { applyFontPreference } from './window.js'
 
-const FIND_COMMANDS = ['find', 'replace', 'goToLine']
-const VIEW_COMMANDS = ['reading', 'wrap', 'lineNumbers', 'autoPair']
+const FIND_COMMANDS = ['find', 'replace', 'goToLine', 'redPenMark', 'redPenList']
+const VIEW_COMMANDS = ['reading', 'wrap', 'lineNumbers', 'autoPair', 'restoreSession']
 const THEMES = [{ id: 'system', label: '跟随系统' }, { id: 'light', label: '浅色' }, { id: 'dark', label: '深色' }]
+const TAB_MODES = [{ id: 'multi', label: '多标签' }, { id: 'single', label: '单标签' }]
 
 const row = (label, control) => el('div', { className: 'menu-row' }, el('span', { textContent: label }), control)
 
@@ -57,7 +58,7 @@ function fontSelectValue(pref) {
   return 'custom'
 }
 
-export function createMainMenu({ commands, preferences, fonts, onOpenRecent, onClearRecent, onOpenAbout }) {
+export function createMainMenu({ commands, preferences, fonts, onOpenRecent, onClearRecent, onChangeTabMode, onOpenAbout }) {
   const itemOf = (id) => {
     const command = commands[id]
     if (!command) return null
@@ -227,6 +228,12 @@ export function createMainMenu({ commands, preferences, fonts, onOpenRecent, onC
       onChange: (theme) => preferences.set('theme', theme),
     })
     const palette = paletteSelect()
+    const tabMode = segmented({
+      label: '标签页',
+      value: preferences.get('tabMode') || 'multi',
+      options: TAB_MODES,
+      onChange: (mode) => (onChangeTabMode ? onChangeTabMode(mode) : preferences.set('tabMode', mode)),
+    })
     return submenu({
       label: '显示',
       content: [
@@ -234,6 +241,7 @@ export function createMainMenu({ commands, preferences, fonts, onOpenRecent, onC
         row('字号', fontSize.node),
         row('外观', appearance),
         row('主题', palette),
+        row('标签页', tabMode),
       ],
       onOpen: () => {
         const currentFont = sanitizeFontPreference(preferences.get('font'))
@@ -241,6 +249,7 @@ export function createMainMenu({ commands, preferences, fonts, onOpenRecent, onC
         fontSize.sync()
         appearance.setValue(preferences.get('theme'))
         palette.setValue(preferences.get('palette') || 'foolscap')
+        tabMode.setValue(preferences.get('tabMode') || 'multi')
       },
     })
   }
@@ -266,6 +275,6 @@ export function createMainMenu({ commands, preferences, fonts, onOpenRecent, onC
       displaySubmenu(),
     ]
     if (onOpenAbout) items.push('separator', { label: '关于…', run: onOpenAbout })
-    openMenu(currentTarget, items, { maxHeight: 580 })
+    openMenu(currentTarget, items, { maxHeight: 680 })
   }
 }

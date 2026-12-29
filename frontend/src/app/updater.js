@@ -1,7 +1,7 @@
 // 本模块负责应用自动更新流程：检查新版本、记住跳过版本、落盘草稿并拉起安装程序。
 import { getBuiltInRelease, isNewerVersion } from '../core/changelog.js'
 
-const FALLBACK_VERSION = '0.6.2'
+const FALLBACK_VERSION = '0.7.0'
 const STARTUP_CHECK_DELAY = 2500
 
 const cleanVersion = (version) => String(version ?? '').trim().replace(/^v/i, '')
@@ -72,16 +72,19 @@ export function createUpdater({ platform, preferences, drafts, confirm, promptUp
       if (choice !== 'update') return false
 
       notify(`正在下载更新 v${latest}…`)
-      await drafts.flush()
+      // 即使关闭了“恢复上次会话”，应用内更新重启期间也强制保存一次性快照以防内容丢失。
+      await drafts.flush({ forceOnce: true })
       try {
         const started = await platform.downloadAndApplyUpdate(info)
         if (started) {
           await platform.confirmClose()
           return true
         }
+        if (preferences.get('restoreSession') === false) await drafts.cleanup?.()
         notify('已取消安装更新。')
         return false
       } catch (error) {
+        if (preferences.get('restoreSession') === false) await drafts.cleanup?.()
         if (manual) throw error
         notify(error?.message || '下载更新失败，请稍后重试。')
         return false

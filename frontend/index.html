@@ -13,6 +13,7 @@
       <button class="icon-button" id="menu" data-icon="menu" aria-label="菜单" aria-haspopup="menu"></button>
       <nav class="tabs" id="tabs" aria-label="已打开的文件"><span class="indicator"></span></nav>
       <button class="icon-button" id="new" data-icon="plus" aria-label="新建标签页"></button>
+      <div class="doc-title" id="doc-title" hidden><span class="doc-title-name"></span><span class="doc-title-dot" aria-hidden="true"></span></div>
       <div class="spacer"></div>
       <div id="mode"></div>
       <button class="icon-button" id="pin" data-icon="pin" aria-label="窗口置顶" aria-pressed="false" title="窗口置顶" hidden></button>
@@ -29,6 +30,7 @@
     <footer class="statusbar">
       <button id="position" type="button" title="跳转到行 (Ctrl+G)"></button>
       <span id="count"></span>
+      <button id="annotations" type="button" title="查看红笔标注列表" hidden></button>
       <div class="spacer"></div>
       <button id="language" aria-haspopup="menu"></button>
       <button id="encoding" aria-haspopup="menu"></button>

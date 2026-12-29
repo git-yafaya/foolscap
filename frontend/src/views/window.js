@@ -1,4 +1,5 @@
 // 本模块负责整个窗口的事：主题与字号、窗口按钮、拖入文件和退出前的保护。
+import { isDirty } from '../core/document.js'
 import { LATIN_UNICODE_RANGE, buildFontStack, needsLatinIsolation, sanitizeFontPreference } from '../core/fonts.js'
 import { isDarkColor, sanitizeCustomColors } from '../core/themes.js'
 import { byId, icon } from '../ui/dom.js'
@@ -184,14 +185,41 @@ export function bindFileDrop({ platform, onDropFiles, onDropPaths }) {
   }, true)
 }
 
-/** 退出前存一次草稿；草稿存不下时询问用户，确认后才真正关闭。 */
-export function protectOnExit({ drafts, platform, confirm }) {
+/** 退出前保护未保存内容：开启会话恢复的主窗口自动留存草稿；独立窗口或关闭会话恢复时逐个询问保存/不保存并清理草稿。 */
+export function protectOnExit({ drafts, platform, confirm, workspace, files, preferences, isSecondary = false }) {
   let closing = false
+  const shouldPromptOnClose = () => isSecondary || preferences?.get?.('restoreSession') === false
+
   const handledByDesktop = Boolean(
     platform?.onBeforeClose?.(async () => {
       if (closing) return
       closing = true
       try {
+        if (shouldPromptOnClose()) {
+          const dirtyDocs = (workspace?.docs ?? []).filter(isDirty)
+          for (const doc of dirtyDocs) {
+            workspace.activate(doc)
+            const choice = await confirm({
+              title: `保存对“${doc.name}”的更改？`,
+              message: '不保存的话，这些更改会丢失。',
+              actions: [
+                { id: 'discard', label: '不保存', kind: 'danger' },
+                { id: 'cancel', label: '取消' },
+                { id: 'save', label: '保存', kind: 'primary' },
+              ],
+            })
+            if (choice === 'save') {
+              const saved = await files?.save?.(doc)
+              if (!saved) return
+            } else if (choice !== 'discard') {
+              return
+            }
+          }
+          await drafts.cleanup?.()
+          await platform.confirmClose()
+          return
+        }
+
         await drafts.flush()
         if (drafts.atRisk) {
           const choice = await confirm({
@@ -211,8 +239,16 @@ export function protectOnExit({ drafts, platform, confirm }) {
     }),
   )
   if (handledByDesktop) return
-  window.addEventListener('pagehide', drafts.flush)
+  window.addEventListener('pagehide', () => {
+    if (shouldPromptOnClose()) void drafts.cleanup?.()
+    else void drafts.flush()
+  })
   window.addEventListener('beforeunload', (event) => {
+    if (shouldPromptOnClose()) {
+      if ((workspace?.docs ?? []).some(isDirty)) event.preventDefault()
+      else void drafts.cleanup?.()
+      return
+    }
     drafts.flush()
     if (drafts.atRisk) event.preventDefault()
   })

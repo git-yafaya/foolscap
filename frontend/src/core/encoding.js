@@ -25,6 +25,9 @@ const BOMS = {
   'utf-16be': [0xfe, 0xff],
 }
 
+const PREFLIGHT_THRESHOLD = 131_072
+const PREFLIGHT_BYTES = 65_536
+
 const startsWith = (bytes, prefix) => prefix.every((byte, i) => bytes[i] === byte)
 
 const isSingleCodePoint = (text) => text.length === 1 || (text.length === 2 && text.codePointAt(0) > 0xffff)
@@ -41,26 +44,84 @@ export function decode(bytes, encoding) {
   }
 }
 
-/** 识别编码并解码：先看 BOM，再依次尝试 UTF-8、GBK、Big5 与 Shift_JIS。 */
+/** 严格解码候选旧编码；超大缓冲先流式抽检前 64 KB，失败时毫秒内淘汰避免浪费百兆内存。 */
+function tryFatalDecode(bytes, encoding) {
+  try {
+    if (bytes.length > PREFLIGHT_THRESHOLD) {
+      new TextDecoder(encoding, { fatal: true }).decode(bytes.subarray(0, PREFLIGHT_BYTES), { stream: true })
+    }
+    const text = new TextDecoder(encoding, { fatal: true }).decode(bytes)
+    return { text, encoding, lossy: false }
+  } catch {
+    return null
+  }
+}
+
+/** 识别编码并解码：先看 BOM，再用原生 NUL 检出与快速淘汰依次尝试 UTF-8、GBK、Big5 与 Shift_JIS。 */
 export function detectAndDecode(bytes) {
   const marked = Object.keys(BOMS).find((id) => startsWith(bytes, BOMS[id]))
   if (marked) return decode(bytes, marked)
-  const utf8 = decode(bytes, 'utf-8')
-  if (!utf8.lossy || utf8.text.includes('\0')) return utf8
-  for (const encoding of ['gbk', 'big5', 'shift_jis']) {
-    const candidate = decode(bytes, encoding)
-    if (!candidate.lossy) return candidate
+  // 直接在 Uint8Array 上扫描 0x00（C++ memchr，零分配），避免对二进制或无 BOM UTF-16 做多余尝试。
+  if (bytes.includes(0)) {
+    return { text: new TextDecoder('utf-8').decode(bytes), encoding: 'utf-8', lossy: true }
   }
-  return utf8
+  try {
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+    return { text, encoding: 'utf-8', lossy: false }
+  } catch {
+    // 非法 UTF-8 继续探测东亚旧编码。
+  }
+  for (const encoding of ['gbk', 'big5', 'shift_jis']) {
+    const candidate = tryFatalDecode(bytes, encoding)
+    if (candidate) return candidate
+  }
+  return { text: new TextDecoder('utf-8').decode(bytes), encoding: 'utf-8', lossy: true }
 }
 
-/** 找出占多数的换行符；没有换行时用 Windows 默认的 CRLF。 */
+/** 找出占多数的换行符；基于 indexOf 零正则零分配扫描，百兆文件毫秒级完成，没有换行时默认 CRLF。 */
 export function detectLineEnding(text) {
-  const counts = { '\r\n': 0, '\n': 0, '\r': 0 }
-  for (const [ending] of text.matchAll(/\r\n|\n|\r/g)) counts[ending]++
-  const used = Object.keys(counts).filter((id) => counts[id] > 0)
-  used.sort((a, b) => counts[b] - counts[a])
-  return { eol: used[0] ?? '\r\n', mixed: used.length > 1 }
+  let nextCR = text.indexOf('\r')
+  let nextLF = text.indexOf('\n')
+  if (nextCR === -1) {
+    return { eol: nextLF === -1 ? '\r\n' : '\n', mixed: false }
+  }
+  if (nextLF === -1) {
+    return { eol: '\r', mixed: false }
+  }
+  let crlf = 0
+  let lf = 0
+  let cr = 0
+  while (nextCR !== -1 && nextLF !== -1) {
+    if (nextCR < nextLF) {
+      if (nextCR + 1 === nextLF) {
+        crlf++
+        const pos = nextLF + 1
+        nextCR = text.indexOf('\r', pos)
+        nextLF = text.indexOf('\n', pos)
+      } else {
+        cr++
+        nextCR = text.indexOf('\r', nextCR + 1)
+      }
+    } else {
+      lf++
+      nextLF = text.indexOf('\n', nextLF + 1)
+    }
+  }
+  while (nextCR !== -1) {
+    cr++
+    nextCR = text.indexOf('\r', nextCR + 1)
+  }
+  while (nextLF !== -1) {
+    lf++
+    nextLF = text.indexOf('\n', nextLF + 1)
+  }
+  const used = [
+    ['\r\n', crlf],
+    ['\n', lf],
+    ['\r', cr],
+  ].filter(([, count]) => count > 0)
+  used.sort((a, b) => b[1] - a[1])
+  return { eol: used[0]?.[0] ?? '\r\n', mixed: used.length > 1 }
 }
 
 const LEGACY_SPECS = {
@@ -89,60 +150,101 @@ const LEGACY_SPECS = {
   },
 }
 
+const MAX_MISSING_PREVIEW = 5
 const legacyTables = new Map()
 
-/** 浏览器只内置旧版东亚编码的解码器，这里按需反推出编码表并缓存。 */
+/** 浏览器只内置旧版东亚编码的解码器，这里按需反推出编码表并缓存（BMP 走定长数组，星面字符走 Map）。 */
 function getLegacyTable(encoding) {
   let table = legacyTables.get(encoding)
   if (table) return table
   const { singleRanges, leadRanges, trailRanges, extras } = LEGACY_SPECS[encoding]
-  table = new Map(extras)
+  const bmp = new Uint16Array(0x10000)
+  const astral = new Map()
   const decoder = new TextDecoder(encoding)
 
-  for (const [start, end] of singleRanges) {
-    for (let byte = start; byte <= end; byte++) {
-      const char = decoder.decode(Uint8Array.of(byte))
-      if (isSingleCodePoint(char) && char !== '\ufffd' && !table.has(char)) table.set(char, [byte])
+  const register = (char, bytes) => {
+    const code = char.codePointAt(0)
+    if (code < 0x10000) {
+      if (bmp[code]) return
+      bmp[code] = bytes.length === 1 ? bytes[0] : (bytes[0] << 8) | bytes[1]
+    } else if (!astral.has(code)) {
+      astral.set(code, bytes)
     }
   }
+
+  for (const [char, bytes] of extras) register(char, bytes)
+
+  const singleBuf = new Uint8Array(1)
+  for (const [start, end] of singleRanges) {
+    for (let byte = start; byte <= end; byte++) {
+      singleBuf[0] = byte
+      const char = decoder.decode(singleBuf)
+      if (isSingleCodePoint(char) && char !== '\ufffd') register(char, [byte])
+    }
+  }
+  const pairBuf = new Uint8Array(2)
   for (const [leadStart, leadEnd] of leadRanges) {
     for (let lead = leadStart; lead <= leadEnd; lead++) {
+      pairBuf[0] = lead
       for (const [trailStart, trailEnd] of trailRanges) {
         for (let trail = trailStart; trail <= trailEnd; trail++) {
-          const char = decoder.decode(Uint8Array.of(lead, trail))
-          if (isSingleCodePoint(char) && char !== '\ufffd' && !table.has(char)) table.set(char, [lead, trail])
+          pairBuf[1] = trail
+          const char = decoder.decode(pairBuf)
+          if (isSingleCodePoint(char) && char !== '\ufffd') register(char, [lead, trail])
         }
       }
     }
   }
 
+  table = { bmp, astral }
   legacyTables.set(encoding, table)
   return table
 }
 
 /** 按反推码表编码单/双字节旧编码，遇到无法表示的字符立即中止并报错。 */
 function encodeLegacy(text, encoding) {
-  const table = getLegacyTable(encoding)
+  const { bmp, astral } = getLegacyTable(encoding)
   const bytes = new Uint8Array(text.length * 2)
   const missing = new Set()
   let length = 0
-  for (const char of text) {
-    const code = char.codePointAt(0)
-    if (code < 0x80) {
-      bytes[length++] = code
+  for (let i = 0, len = text.length; i < len; i++) {
+    const unit = text.charCodeAt(i)
+    if (unit < 0x80) {
+      bytes[length++] = unit
       continue
     }
-    const mapped = table.get(char)
-    if (!mapped) {
-      missing.add(char)
+    if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < len) {
+      const low = text.charCodeAt(i + 1)
+      if (low >= 0xdc00 && low <= 0xdfff) {
+        const cp = ((unit - 0xd800) << 10) + (low - 0xdc00) + 0x10000
+        const mapped = astral.get(cp)
+        if (mapped) {
+          for (const byte of mapped) bytes[length++] = byte
+        } else {
+          missing.add(text.slice(i, i + 2))
+          if (missing.size >= MAX_MISSING_PREVIEW) break
+        }
+        i++
+        continue
+      }
+    }
+    const packed = bmp[unit]
+    if (!packed) {
+      missing.add(text[i])
+      if (missing.size >= MAX_MISSING_PREVIEW) break
       continue
     }
-    for (const byte of mapped) bytes[length++] = byte
+    if (packed > 0xff) {
+      bytes[length++] = packed >> 8
+      bytes[length++] = packed & 0xff
+    } else {
+      bytes[length++] = packed
+    }
   }
   if (missing.size) {
-    throw new Error(`${labelOf(ENCODINGS, encoding)} 无法表示「${[...missing].slice(0, 5).join('')}」，请改用 UTF-8 保存。`)
+    throw new Error(`${labelOf(ENCODINGS, encoding)} 无法表示「${[...missing].join('')}」，请改用 UTF-8 保存。`)
   }
-  return bytes.slice(0, length)
+  return length === bytes.length ? bytes : bytes.slice(0, length)
 }
 
 function encodeUtf16(text, littleEndian) {
@@ -159,6 +261,7 @@ export function encode(text, encoding, eol) {
   else if (encoding.startsWith('utf-16')) body = encodeUtf16(content, encoding === 'utf-16le')
   else body = new TextEncoder().encode(content)
   const bom = BOMS[encoding] ?? []
+  if (!bom.length) return body
   const bytes = new Uint8Array(bom.length + body.length)
   bytes.set(bom)
   bytes.set(body, bom.length)

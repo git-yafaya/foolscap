@@ -3,7 +3,66 @@ import { Text } from '@codemirror/state'
 import { decode, detectAndDecode, detectLineEnding, encode } from './encoding.js'
 import { MARKDOWN, matchLanguage } from './languages.js'
 
-const toText = (string) => Text.of(string.split(/\r\n?|\n/))
+const SMALL_LF_SPLIT_LIMIT = 1_000_000
+const TEXT_BATCH_LINES = 32_768
+
+/**
+ * 零正则分块构造 CodeMirror Text 树，兼容 LF / CRLF / CR 与百兆大文件。
+ * Text.append 不会在两批之间自动插换行，因此每批在消费掉换行后补一个空串以保留换行边界。
+ */
+export function toText(string, batchSize = TEXT_BATCH_LINES) {
+  if (!string) return Text.empty
+  const hasCR = string.indexOf('\r') !== -1
+  if (!hasCR && string.length <= SMALL_LF_SPLIT_LIMIT && batchSize >= TEXT_BATCH_LINES) {
+    return Text.of(string.split('\n'))
+  }
+
+  let doc = null
+  let batch = []
+  let pos = 0
+
+  const flushWithNewline = () => {
+    batch.push('')
+    const chunk = Text.of(batch)
+    doc = doc ? doc.append(chunk) : chunk
+    batch = []
+  }
+
+  if (!hasCR) {
+    for (;;) {
+      const nl = string.indexOf('\n', pos)
+      if (nl === -1) break
+      batch.push(string.slice(pos, nl))
+      pos = nl + 1
+      if (batch.length >= batchSize) flushWithNewline()
+    }
+  } else {
+    let nextCR = string.indexOf('\r', pos)
+    let nextLF = string.indexOf('\n', pos)
+    while (nextCR !== -1 || nextLF !== -1) {
+      if (nextCR !== -1 && (nextLF === -1 || nextCR < nextLF)) {
+        batch.push(string.slice(pos, nextCR))
+        if (nextCR + 1 === nextLF) {
+          pos = nextCR + 2
+          nextCR = string.indexOf('\r', pos)
+          nextLF = string.indexOf('\n', pos)
+        } else {
+          pos = nextCR + 1
+          nextCR = string.indexOf('\r', pos)
+        }
+      } else {
+        batch.push(string.slice(pos, nextLF))
+        pos = nextLF + 1
+        nextLF = string.indexOf('\n', pos)
+      }
+      if (batch.length >= batchSize) flushWithNewline()
+    }
+  }
+
+  batch.push(string.slice(pos))
+  const tail = Text.of(batch)
+  return doc ? doc.append(tail) : tail
+}
 
 /** saved 记录磁盘上的样子，为 null 表示这份草稿从未存盘或已被改过。 */
 function createDocument({ name, path = null, bytes = null, modTime = null, content, encoding, eol, lossy = false, language }) {

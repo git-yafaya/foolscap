@@ -29,11 +29,12 @@ Download the installer from **[GitHub Releases (latest)](https://github.com/git-
 ## Features
 
 - **Static Markdown micro-rendering & smart input**: Syntax marks softly recede while `H1`–`H6` step cleanly across 6 colors and sizes without cursor jumping; includes IME-safe bracket/backtick auto-pairing & selection wrapping (with a menu toggle), triple-backtick fence auto-close, paste-URL-over-text links with 2-step undo, and task-list `Enter` continuation.
-- **Universal reading, task toggling & print**: Press `Ctrl+E` to read any file—formatted Markdown with tables, local images, clickable task checkboxes synced back to source, local file links, and `#heading` jumps, or centered read-only code and plain text; press `Ctrl+P` for clean black-on-white multi-page printing or PDF export.
+- **Universal reading, task toggling & print**: Press `Ctrl+E` to read any file—formatted Markdown with tables, local images, clickable task checkboxes synced back to source, local file links, and `#heading` jumps, or centered read-only code and plain text, with instant paginated loading for files over 300 KB; press `Ctrl+P` for clean black-on-white multi-page printing or PDF export.
+- **Non-destructive red-pen highlights & notes**: Select text and press `Ctrl+Shift+M` to underline in vermilion or `Ctrl+Alt+M` to add a note, and jump or edit via context menu or the status bar (`红笔 N`); synced across edit and reading modes while stored separately in local app data so original `.txt` / `.md` files are never touched.
 - **Dual Chinese/English font pairing & on-demand fonts**: Pair separate Chinese and English/code fonts from installed system fonts or imported `.ttf` / `.otf` / `.woff2` files in **Custom Font…**; curated `SIL OFL 1.1` fonts (LXGW WenKai, LXGW Neo ZhiSong, JetBrains Mono, IBM Plex Mono) download on demand over fast multi-mirror CDNs and cache offline, keeping the installer slim.
 - **Five paper-and-ink themes & 3-color palette**: Switch Foolscap, Ivory, Rice Paper, Moonlight, and Snow (light/dark) live from the top-left menu's **Display** submenu via custom-drawn dropdowns, or craft a custom paper/ink/accent palette with live WCAG contrast checks.
-- **~140 languages & multi-encoding safety**: Fine-grained highlighting separates functions, properties, control flow, regexes, and decorators (skipping files > 2 MB), with language-matched extensions on save; convert or reopen `UTF-8`, `UTF-16`, `GBK`, `Big5`, `Shift_JIS`, and line endings from the status bar, with read-only protection so files are never corrupted.
-- **Thoughtful desktop & tab workflow**: Unsaved drafts persist across restarts and external edits sync cleanly on window focus; includes `Ctrl+Shift+T` reopen closed tab, Recent Files history, `Ctrl+G` Go to Line, tab drag-reordering & right-click context menu (copy path / reveal in Explorer), always-on-top pin, and double/triple-click half-screen snap.
+- **~140 languages, fast 100 MiB files & multi-encoding safety**: Fine-grained highlighting with language-matched save extensions, plus sub-second loading, OOM-free `Ctrl+F` search, and saving for files up to 100 MiB via a binary blob bridge, zero-RegExp detection, and chunked document trees (skipping highlighting above 2 MB); convert or reopen `UTF-8`, `UTF-16`, `GBK`, `Big5`, `Shift_JIS`, and line endings from the status bar with read-only protection so files are never corrupted.
+- **Thoughtful desktop & multi-window workflow**: External file opens bring Foolscap straight to the foreground; switch **Multi-Tab** or **Single-Tab** (full filename in title bar, one window per document) under **Display → Tabs**, tear off tabs or right-click **Open in New Window**, toggle **Restore previous session** in the main menu (when off, closing prompts to save/discard and next launch starts fresh), plus `Ctrl+Shift+T`, `Ctrl+G`, focus-sync, always-on-top pin, and half-screen snap.
 
 | Ivory · Reading View & Display Submenu | Dark Mode · Fine-Grained Code Highlighting |
 | :---: | :---: |
@@ -47,12 +48,13 @@ Download the installer from **[GitHub Releases (latest)](https://github.com/git-
 
 | Action | Shortcut / Gesture |
 | --- | --- |
-| New tab | `Ctrl+N` / `Ctrl+T` |
+| New tab / new window | `Ctrl+N` / `Ctrl+T` (`Ctrl+N` opens a new window in Single-Tab mode) |
 | Open file | `Ctrl+O` or drag & drop files onto the window |
 | Save / Save as | `Ctrl+S` / `Ctrl+Shift+S` |
 | Close / reopen closed tab | `Ctrl+W` / `Ctrl+Shift+T` (or **middle-click** a tab to close) |
-| Switch & organize tabs | `Ctrl+Tab` / `Ctrl+Shift+Tab`, **drag to reorder**, wheel scroll, **right-click menu** |
+| Switch, reorder & detach tabs | `Ctrl+Tab` / `Ctrl+Shift+Tab`, **drag horizontally to reorder**, **drag out of title bar** or **right-click → Open in New Window**, wheel scroll |
 | Toggle edit / reading mode (all files) | `Ctrl+E` (Markdown checkboxes toggle live in reading mode) |
+| Red-pen highlight / add note | `Ctrl+Shift+M` / `Ctrl+Alt+M` (also via selection right-click in edit & reading modes; click **red-pen count (`红笔 N`)** in the status bar to jump) |
 | Print / export to PDF | `Ctrl+P` |
 | Find / Replace | `Ctrl+F` / `Ctrl+H` (`Esc` closes the panel) |
 | Find next / previous | `F3` / `Shift+F3` (`Enter` / `Shift+Enter` inside find box) |

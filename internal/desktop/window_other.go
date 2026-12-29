@@ -27,3 +27,19 @@ func readInstalledPreviousVersion() string {
 func revealFileInExplorerOS(_ string) error {
 	return errors.New("当前系统暂不支持在资源管理器中显示文件。")
 }
+
+// AllowAnySetForeground 在非 Windows 平台上不执行任何操作。
+func AllowAnySetForeground() {}
+
+// AcquireRunningInstanceMutex 在非 Windows 平台上返回占位结果。
+func AcquireRunningInstanceMutex() (alreadyRunning bool, release func()) {
+	return false, func() {}
+}
+
+func hasOtherAppInstancesOS() bool {
+	return false
+}
+
+func bringMainWindowToFrontOS(_ bool) {}
+
+func positionMainWindowOS(_, _ int) {}

@@ -5,7 +5,16 @@ import { canRead } from '../core/document.js'
  * 每个命令：run 执行；label 菜单文字；keys 快捷键（默认带 Ctrl）；
  * checked、disabled 返回当前状态，可省略。
  */
-export function createCommands({ workspace, files, preferences, openSearch, openGoToLine, printPage, alwaysOnTop }) {
+export function createCommands({
+  workspace,
+  files,
+  preferences,
+  openSearch,
+  openGoToLine,
+  printPage,
+  alwaysOnTop,
+  redPen,
+}) {
   /** 查找与行号跳转在原文里进行，阅读时先切回编辑。 */
   const search = (withReplace) => {
     workspace.update(workspace.active, { reading: false })
@@ -13,7 +22,7 @@ export function createCommands({ workspace, files, preferences, openSearch, open
   }
 
   return {
-    new: { label: '新建', keys: ['n', 't'], run: () => workspace.addBlank() },
+    new: { label: '新建', keys: ['n', 't'], run: () => (files.newDocument ? files.newDocument() : workspace.addBlank()) },
     open: { label: '打开…', keys: ['o'], run: () => files.openFromDialog() },
     reopenClosed: {
       label: '恢复关闭的标签页',
@@ -37,6 +46,20 @@ export function createCommands({ workspace, files, preferences, openSearch, open
         openGoToLine?.()
       },
     },
+    redPenMark: {
+      label: '红笔标注',
+      keys: ['shift+m'],
+      run: () => redPen?.mark?.(),
+    },
+    redPenNote: {
+      label: '红笔批注…',
+      keys: ['alt+m'],
+      run: () => redPen?.note?.(),
+    },
+    redPenList: {
+      label: '红笔标注列表…',
+      run: () => redPen?.list?.(),
+    },
     reading: {
       label: '阅读模式',
       keys: ['e'],
@@ -47,6 +70,7 @@ export function createCommands({ workspace, files, preferences, openSearch, open
     wrap: { label: '自动换行', checked: () => preferences.get('wrap'), run: () => preferences.toggle('wrap') },
     lineNumbers: { label: '显示行号', checked: () => preferences.get('lineNumbers'), run: () => preferences.toggle('lineNumbers') },
     autoPair: { label: '自动补全括号', checked: () => preferences.get('autoPair'), run: () => preferences.toggle('autoPair') },
+    restoreSession: { label: '恢复上次会话', checked: () => preferences.get('restoreSession'), run: () => preferences.toggle('restoreSession') },
     alwaysOnTop: {
       label: '窗口置顶',
       checked: () => Boolean(alwaysOnTop?.isPinned?.()),

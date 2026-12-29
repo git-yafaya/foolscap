@@ -1,0 +1,658 @@
+import assert from 'node:assert/strict'
+import { test } from 'node:test'
+import { Text } from '@codemirror/state'
+import { createCommands } from '../src/app/commands.js'
+import { createDrafts } from '../src/app/drafts.js'
+import { createFiles } from '../src/app/files.js'
+import { loadPreferences } from '../src/app/preferences.js'
+import { isDirty, toDraft } from '../src/core/document.js'
+import { encode } from '../src/core/encoding.js'
+import { createWorkspace } from '../src/core/workspace.js'
+import { closeMenu } from '../src/ui/menu.js'
+import { createMainMenu } from '../src/views/main-menu.js'
+import { createTabs } from '../src/views/tabs.js'
+import { protectOnExit } from '../src/views/window.js'
+
+const makeFile = (name, text, path = `C:\\docs\\${name}`, modTime = 100) => ({
+  name,
+  path,
+  bytes: encode(text, 'utf-8', '\n'),
+  modTime,
+})
+
+function createDesktopMock({ diskFiles = [], orphanDrafts = [] } = {}) {
+  const storage = new Map()
+  const disk = new Map(diskFiles.map((file) => [file.path.toLowerCase(), file]))
+  const spawnedPaths = []
+  const spawnedDrafts = []
+  const removedKeys = []
+  const notices = []
+  const events = []
+
+  const platform = {
+    canReadPaths: () => true,
+    canSpawnWindow: () => true,
+    load: async (key) => (storage.has(key) ? JSON.parse(storage.get(key)) : null),
+    store: async (key, value) => {
+      events.push(`store:${key}`)
+      storage.set(key, JSON.stringify(value))
+    },
+    removeStore: async (key) => {
+      removedKeys.push(key)
+      storage.delete(key)
+    },
+    consumeOrphanDrafts: async () => orphanDrafts,
+    readFiles: async (files) => files,
+    readFileByPath: async (filePath) => disk.get(String(filePath).toLowerCase()) ?? null,
+    readFilesByPaths: async (paths) => paths.map((p) => disk.get(String(p).toLowerCase())).filter(Boolean),
+    statFiles: async (paths) => paths.map((p) => {
+      const f = disk.get(String(p).toLowerCase())
+      return { path: p, exists: Boolean(f), modTime: f?.modTime ?? 0, size: f?.bytes?.length ?? 0 }
+    }),
+    saveFile: async (req) => ({ name: req.name, path: req.path || `C:\\docs\\${req.name}`, modTime: 999, conflict: false }),
+    spawnNewWindow: async (paths) => {
+      events.push(`spawnNew:${paths.join(',')}`)
+      spawnedPaths.push(paths)
+      return true
+    },
+    spawnWindowWithDraft: async (req) => {
+      events.push('spawnDraft')
+      spawnedDrafts.push(req)
+      return true
+    },
+  }
+
+  return { storage, disk, spawnedPaths, spawnedDrafts, removedKeys, notices, events, platform }
+}
+
+test('createDrafts：主/独立窗口草稿键隔离、交接草稿恢复、崩溃孤儿接管与正常关闭清理', async () => {
+  const fileA = makeFile('a.md', '# 原文 A')
+  const fileB = makeFile('b.md', '# 崩溃遗留 B')
+  const orphanPayload = JSON.stringify({
+    docs: [
+      { name: '未命名', path: null, encoding: 'utf-8', eol: '\r\n', language: 'Markdown', languagePinned: false, reading: false, text: '', dirty: false },
+      { name: '未保存草稿', path: null, encoding: 'utf-8', eol: '\n', language: 'Lua', languagePinned: true, reading: false, text: 'print(42)', dirty: true },
+      { name: 'b.md', path: fileB.path, encoding: 'utf-8', eol: '\n', language: 'Markdown', languagePinned: false, reading: true, text: '', dirty: false },
+    ],
+    active: 1,
+  })
+
+  // 1. 主窗口恢复 drafts + 接管崩溃孤儿草稿（跳过空草稿并提示数量）
+  const primaryMock = createDesktopMock({ diskFiles: [fileA, fileB], orphanDrafts: [orphanPayload] })
+  primaryMock.storage.set('drafts', JSON.stringify({
+    docs: [{ name: 'a.md', path: fileA.path, encoding: 'utf-8', eol: '\n', language: 'Markdown', languagePinned: false, reading: false, text: '', dirty: false }],
+    active: 0,
+  }))
+  const primaryWs = createWorkspace()
+  const primaryDrafts = createDrafts({
+    workspace: primaryWs,
+    platform: primaryMock.platform,
+    notify: (msg) => primaryMock.notices.push(msg),
+    session: { isSecondary: false, sessionId: '', handoffDraft: '' },
+  })
+  await primaryDrafts.restore()
+  assert.deepEqual(primaryWs.docs.map((d) => d.name), ['a.md', '未保存草稿', 'b.md'])
+  assert.equal(primaryWs.active.name, 'a.md')
+  assert.equal(primaryWs.docs[1].content.toString(), 'print(42)')
+  assert.equal(isDirty(primaryWs.docs[1]), true)
+  assert.equal(primaryWs.docs[2].reading, true)
+  assert.ok(primaryMock.notices.some((msg) => msg.includes('2 份文档')))
+
+  // 2. 独立窗口带 handoffDraft 启动：只恢复交接草稿，写入 drafts_<sessionId>，正常关闭 cleanup 删除该键
+  const handoffDraft = JSON.stringify({
+    name: 'dirty.md',
+    path: fileA.path,
+    modTime: 100,
+    encoding: 'utf-8',
+    eol: '\n',
+    language: 'Markdown',
+    languagePinned: true,
+    reading: true,
+    text: '# 拖出时未保存的编辑',
+    dirty: true,
+  })
+  const secMock = createDesktopMock({ diskFiles: [fileA] })
+  secMock.storage.set('drafts', JSON.stringify({ docs: [{ name: 'main-only.txt', text: '不应该被独立窗口读取', dirty: true }], active: 0 }))
+  const secWs = createWorkspace()
+  const secDrafts = createDrafts({
+    workspace: secWs,
+    platform: secMock.platform,
+    notify: (msg) => secMock.notices.push(msg),
+    session: { isSecondary: true, sessionId: 'abc123', handoffDraft },
+  })
+  assert.equal(secDrafts.storeKey, 'drafts_abc123')
+  await secDrafts.restore()
+  assert.deepEqual(secWs.docs.map((d) => d.name), ['dirty.md'])
+  assert.equal(secWs.active.content.toString(), '# 拖出时未保存的编辑')
+  assert.equal(isDirty(secWs.active), true)
+  assert.equal(secWs.active.reading, true)
+  await secDrafts.flush()
+  assert.ok(secMock.storage.has('drafts_abc123'))
+  await secDrafts.cleanup()
+  assert.deepEqual(secMock.removedKeys, ['drafts_abc123'])
+  assert.equal(secMock.storage.has('drafts_abc123'), false)
+
+  // 3. 独立空白窗口（无 handoffDraft）不继承主窗口 drafts，只开 1 个空白文档
+  const blankSecWs = createWorkspace()
+  const blankSecDrafts = createDrafts({
+    workspace: blankSecWs,
+    platform: secMock.platform,
+    notify: () => {},
+    session: { isSecondary: true, sessionId: 'blank99', handoffDraft: '' },
+  })
+  await blankSecDrafts.restore()
+  assert.deepEqual(blankSecWs.docs.map((d) => d.name), ['未命名'])
+})
+
+test('单标签一窗一档路由、标签拖出 detachTab 与多标签->单标签实时拆分', async () => {
+  const fileA = makeFile('a.md', '# A')
+  const fileB = makeFile('b.md', '# B')
+  const fileC = makeFile('c.lua', 'print(1)')
+  const mock = createDesktopMock({ diskFiles: [fileA, fileB, fileC] })
+  const preferences = await loadPreferences({ platform: mock.platform, onError: assert.fail })
+  const workspace = createWorkspace()
+  const files = createFiles({
+    workspace,
+    platform: mock.platform,
+    preferences,
+    confirm: async () => 'discard',
+    notify: (msg) => mock.notices.push(msg),
+  })
+  const commands = createCommands({ workspace, files, preferences, openSearch: () => {} })
+
+  // 1. 多标签模式：打开 3 个文档 + 1 个空白页，拖出 c.lua 到指定坐标
+  workspace.addBlank()
+  files.openLoaded([fileA, fileB, fileC])
+  workspace.addBlank()
+  const docC = workspace.docs.find((d) => d.name === 'c.lua')
+  workspace.update(docC, { content: Text.of(['print("unsaved")']) })
+
+  assert.equal(await files.detachTab(docC, { screenX: 420, screenY: 260, hasPos: true }), true)
+  assert.equal(mock.spawnedDrafts.length, 1)
+  assert.equal(mock.spawnedDrafts[0].screenX, 420)
+  assert.equal(mock.spawnedDrafts[0].screenY, 260)
+  assert.equal(mock.spawnedDrafts[0].hasPos, true)
+  const detachedDraft = JSON.parse(mock.spawnedDrafts[0].draftJson)
+  assert.equal(detachedDraft.name, 'c.lua')
+  assert.equal(detachedDraft.text, 'print("unsaved")')
+  assert.equal(detachedDraft.dirty, true)
+  assert.equal(workspace.docs.includes(docC), false, '拖出成功后从源窗口移除')
+  assert.equal(files.canReopenClosed(), false, '拖出不算关闭，不压入 Ctrl+Shift+T 栈')
+
+  // 2. 实时从多标签切为单标签：先落盘 preferences 再静默移除多余空白页、将其余非当前页拆入独立窗口
+  mock.events.length = 0
+  mock.spawnedDrafts.length = 0
+  workspace.activate(workspace.docs.find((d) => d.name === 'a.md'))
+  await files.setTabMode('single')
+  assert.equal(preferences.get('tabMode'), 'single')
+  assert.deepEqual(workspace.docs.map((d) => d.name), ['a.md'])
+  assert.equal(mock.spawnedDrafts.length, 1, 'b.md 拆出独立窗口，未碰过的空白页静默移除')
+  assert.equal(JSON.parse(mock.spawnedDrafts[0].draftJson).name, 'b.md')
+  assert.equal(mock.events[0], 'store:preferences', '先持久化 tabMode=single 再拉起子窗口')
+
+  // 3. 单标签模式下新建（Ctrl+N）与打开其他文件（openPaths / openRecent）均新开前景窗口，当前窗口保持不动
+  await commands.new.run()
+  assert.deepEqual(mock.spawnedPaths.at(-1), [])
+  assert.deepEqual(workspace.docs.map((d) => d.name), ['a.md'])
+
+  await files.openPaths([fileB.path, fileA.path])
+  assert.deepEqual(mock.spawnedPaths.at(-1), [fileB.path], '同路径 a.md 不重开，b.md 在新窗口打开')
+  assert.deepEqual(workspace.docs.map((d) => d.name), ['a.md'])
+
+  assert.equal(await files.openRecent(fileC.path), true)
+  assert.deepEqual(mock.spawnedPaths.at(-1), [fileC.path])
+
+  // 4. 单标签模式下若当前为空白页：第 1 个文件在当前窗口打开，第 2 个起新开窗口
+  mock.spawnedPaths.length = 0
+  await files.close(workspace.active)
+  assert.deepEqual(workspace.docs.map((d) => d.name), ['未命名'])
+  await files.openPaths([fileA.path, fileB.path])
+  assert.deepEqual(workspace.docs.map((d) => d.name), ['a.md'])
+  assert.deepEqual(mock.spawnedPaths, [[fileB.path]])
+
+  // 5. 仅剩 1 个标签时拒绝拖出；spawnWindowWithDraft 返回 false 时保留原标签不丢数据
+  assert.equal(await files.detachTab(workspace.active), false)
+})
+
+test('独立窗口退出保护 protectOnExit：未保存文档询问取消/不保存/保存，干净或确认后清理临时草稿再关窗', async () => {
+  let beforeCloseHandler = null
+  let confirmedCloses = 0
+  let cleanedUp = 0
+  let promptChoice = 'cancel'
+  let saveResult = true
+  const prompts = []
+  const workspace = createWorkspace()
+  workspace.addBlank()
+  workspace.update(workspace.active, { content: Text.of(['独立窗口未保存内容']) })
+
+  protectOnExit({
+    drafts: { flush: async () => {}, cleanup: async () => { cleanedUp++ }, atRisk: false },
+    platform: {
+      onBeforeClose: (cb) => { beforeCloseHandler = cb; return true },
+      confirmClose: async () => { confirmedCloses++ },
+    },
+    confirm: async (dialog) => { prompts.push(dialog); return promptChoice },
+    workspace,
+    files: { save: async () => saveResult },
+    isSecondary: true,
+  })
+
+  // 取消：不清理草稿也不关闭窗口
+  promptChoice = 'cancel'
+  await beforeCloseHandler()
+  assert.equal(prompts.length, 1)
+  assert.equal(cleanedUp, 0)
+  assert.equal(confirmedCloses, 0)
+
+  // 保存但用户取消保存框：中止关闭
+  promptChoice = 'save'
+  saveResult = false
+  await beforeCloseHandler()
+  assert.equal(cleanedUp, 0)
+  assert.equal(confirmedCloses, 0)
+
+  // 保存成功：清理临时草稿并关闭窗口
+  saveResult = true
+  await beforeCloseHandler()
+  assert.equal(cleanedUp, 1)
+  assert.equal(confirmedCloses, 1)
+
+  // 选不保存：清理临时草稿并关闭窗口
+  promptChoice = 'discard'
+  await beforeCloseHandler()
+  assert.equal(cleanedUp, 2)
+  assert.equal(confirmedCloses, 2)
+})
+
+test('createTabs：拖出标题栏触发 detaching 与分离回调、右键“在新窗口中打开”及单标签完整文件名标题栏', async () => {
+  const prevWin = globalThis.window
+  const prevDoc = globalThis.document
+  const prevEl = globalThis.Element
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevW = globalThis.innerWidth
+  const prevH = globalThis.innerHeight
+
+  class FakeNode {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase()
+      this.id = ''
+      this.className = ''
+      this.textContent = ''
+      this.innerHTML = ''
+      this.title = ''
+      this.hidden = false
+      this.disabled = false
+      this.children = []
+      this.parentElement = null
+      this.dataset = {}
+      this.attrs = new Map()
+      this.style = {
+        _props: new Map(),
+        setProperty(k, v) { this._props.set(k, String(v)) },
+        getPropertyValue(k) { return this._props.get(k) ?? '' },
+      }
+      this._rect = { left: 0, top: 0, right: 120, bottom: 42, width: 120, height: 42 }
+      this.offsetLeft = 0
+      this.offsetWidth = 100
+      this.offsetHeight = 36
+      this.scrollWidth = 300
+      this.clientWidth = 300
+      this.scrollLeft = 0
+      this.classList = {
+        add: (...names) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean))
+          names.forEach((n) => set.add(n))
+          this.className = [...set].join(' ')
+        },
+        remove: (...names) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean))
+          names.forEach((n) => set.delete(n))
+          this.className = [...set].join(' ')
+        },
+        toggle: (name, force) => {
+          const has = this.className.split(/\s+/).includes(name)
+          const next = force === undefined ? !has : Boolean(force)
+          if (next) this.classList.add(name)
+          else this.classList.remove(name)
+          return next
+        },
+        contains: (name) => this.className.split(/\s+/).includes(name),
+      }
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)) }
+    getAttribute(k) { return this.attrs.get(k) ?? null }
+    removeAttribute(k) { this.attrs.delete(k) }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (typeof n === 'string') continue
+        n.parentElement?.removeChild(n)
+        n.parentElement = this
+        this.children.push(n)
+      }
+    }
+    insertBefore(node, ref) {
+      node.parentElement?.removeChild(node)
+      node.parentElement = this
+      const idx = ref ? this.children.indexOf(ref) : -1
+      if (idx < 0) this.children.push(node)
+      else this.children.splice(idx, 0, node)
+    }
+    removeChild(node) {
+      const i = this.children.indexOf(node)
+      if (i >= 0) this.children.splice(i, 1)
+      node.parentElement = null
+    }
+    remove() { this.parentElement?.removeChild(this) }
+    contains(target) {
+      if (target === this) return true
+      return this.children.some((c) => c.contains?.(target))
+    }
+    matches(sel) {
+      return sel.split(',').some((part) => {
+        const s = part.trim()
+        if (s.startsWith('.')) return this.classList.contains(s.slice(1))
+        if (s.startsWith('#')) return this.id === s.slice(1)
+        return this.tagName === s.toUpperCase()
+      })
+    }
+    closest(sel) {
+      for (let cur = this; cur; cur = cur.parentElement) if (cur.matches(sel)) return cur
+      return null
+    }
+    querySelectorAll(sel) {
+      const out = []
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (c.matches(sel)) out.push(c)
+          walk(c)
+        }
+      }
+      walk(this)
+      return out
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
+    getBoundingClientRect() { return this._rect }
+    scrollIntoView() {}
+    focus() {}
+    addEventListener(type, fn) { (this._listeners ??= new Map()).set(type, [...(this._listeners.get(type) ?? []), fn]) }
+    removeEventListener(type, fn) { if (this._listeners?.has(type)) this._listeners.set(type, this._listeners.get(type).filter((f) => f !== fn)) }
+    dispatchEvent(event) { for (const fn of [...(this._listeners?.get(event.type) ?? [])]) fn(event) }
+    click() { if (!this.disabled) this.onclick?.({ currentTarget: this, target: this }) }
+  }
+
+  const winListeners = new Map()
+  const docListeners = new Map()
+  const byIdMap = new Map()
+  const body = new FakeNode('body')
+  const titlebar = new FakeNode('header')
+  titlebar.className = 'titlebar'
+  titlebar._rect = { left: 0, top: 0, right: 1200, bottom: 42, width: 1200, height: 42 }
+  const tabsBar = new FakeNode('nav')
+  tabsBar.id = 'tabs'
+  tabsBar.className = 'tabs'
+  const indicator = new FakeNode('span')
+  indicator.className = 'indicator'
+  tabsBar.append(indicator)
+  const newBtn = new FakeNode('button')
+  newBtn.id = 'new'
+  const docTitle = new FakeNode('div')
+  docTitle.id = 'doc-title'
+  docTitle.className = 'doc-title'
+  docTitle.hidden = true
+  const docTitleName = new FakeNode('span')
+  docTitleName.className = 'doc-title-name'
+  docTitle.append(docTitleName)
+  titlebar.append(tabsBar, newBtn, docTitle)
+  body.append(titlebar)
+  for (const node of [tabsBar, newBtn, docTitle]) byIdMap.set(node.id, node)
+
+  const doc = {
+    body,
+    title: '',
+    activeElement: null,
+    documentElement: { clientWidth: 1200, clientHeight: 800 },
+    createElement: (tag) => new FakeNode(tag),
+    getElementById: (id) => byIdMap.get(id) ?? null,
+    querySelector: (sel) => body.querySelector(sel),
+    querySelectorAll: (sel) => body.querySelectorAll(sel),
+    addEventListener: (type, fn) => { (docListeners.get(type) ?? docListeners.set(type, new Set()).get(type)).add(fn) },
+    removeEventListener: (type, fn) => { docListeners.get(type)?.delete(fn) },
+  }
+  const win = {
+    innerWidth: 1200,
+    innerHeight: 800,
+    addEventListener: (type, fn) => { (winListeners.get(type) ?? winListeners.set(type, new Set()).get(type)).add(fn) },
+    removeEventListener: (type, fn) => { winListeners.get(type)?.delete(fn) },
+  }
+  const emitWin = (type, event) => { for (const fn of [...(winListeners.get(type) ?? [])]) fn(event) }
+
+  globalThis.window = win
+  globalThis.document = doc
+  globalThis.Element = FakeNode
+  globalThis.requestAnimationFrame = (cb) => cb()
+  globalThis.innerWidth = 1200
+  globalThis.innerHeight = 800
+
+  try {
+    const workspace = createWorkspace()
+    const detached = []
+    const copied = []
+    const revealed = []
+    const tabs = createTabs({
+      workspace,
+      onClose: () => {},
+      onCopyPath: (p) => copied.push(p),
+      onRevealInExplorer: (p) => revealed.push(p),
+      canRevealInExplorer: () => true,
+      onDetachTab: (d, pos) => detached.push({ name: d.name, pos }),
+      canSpawnWindow: () => true,
+    })
+
+    const doc1 = {
+      ...toDraft({ name: '2026-超长文档名称-架构评审.md', path: 'D:\\work\\2026-超长文档名称-架构评审.md', encoding: 'utf-8', eol: '\n', language: 'Markdown', languagePinned: false, reading: false, content: Text.of(['a']), saved: { content: Text.of(['a']), encoding: 'utf-8', eol: '\n' } }),
+      content: Text.of(['a']),
+      saved: { content: Text.of(['a']), encoding: 'utf-8', eol: '\n' },
+    }
+    const doc2 = {
+      ...doc1,
+      name: 'second.lua',
+      path: 'D:\\work\\second.lua',
+    }
+    workspace.add(doc1)
+    workspace.add(doc2)
+    workspace.activate(doc1)
+
+    // 1. 拖拽标签垂向移出标题栏 > 36px 进入 detaching，移回标题栏取消，再次拖出松手触发 onDetachTab
+    const tab2 = tabsBar.querySelectorAll('.tab')[1]
+    tab2.onpointerdown({ button: 0, clientX: 150, clientY: 20, pointerId: 1, target: tab2 })
+    emitWin('pointermove', { clientX: 150, clientY: 95, screenX: 500, screenY: 300 })
+    assert.equal(tab2.classList.contains('detaching'), true)
+    emitWin('pointermove', { clientX: 150, clientY: 25, screenX: 500, screenY: 230 })
+    assert.equal(tab2.classList.contains('detaching'), false)
+    emitWin('pointermove', { clientX: 150, clientY: 110, screenX: 600, screenY: 318 })
+    assert.equal(tab2.classList.contains('detaching'), true)
+    emitWin('pointerup', { type: 'pointerup', clientX: 150, clientY: 110, screenX: 600, screenY: 318 })
+    assert.deepEqual(detached, [{ name: 'second.lua', pos: { screenX: 520, screenY: 300, hasPos: true } }])
+
+    // 2. 标签右键菜单包含“在新窗口中打开”
+    tab2.oncontextmenu({ preventDefault() {}, clientX: 140, clientY: 24 })
+    const tabMenu = doc.querySelector('.menu')
+    const menuLabels = tabMenu.querySelectorAll('.menu-item').map((b) => b.querySelector('span')?.textContent)
+    assert.ok(menuLabels.includes('在新窗口中打开'))
+    closeMenu()
+
+    // 3. 单标签模式：隐藏 #tabs 与 #new，显示完整文件名 #doc-title 与脏圆点，右键支持复制路径与定位
+    tabs.setTabMode('single')
+    assert.equal(tabsBar.hidden, true)
+    assert.equal(newBtn.hidden, true)
+    assert.equal(docTitle.hidden, false)
+    assert.equal(docTitleName.textContent, '2026-超长文档名称-架构评审.md')
+    assert.equal(docTitle.title, 'D:\\work\\2026-超长文档名称-架构评审.md')
+    assert.equal(docTitle.classList.contains('dirty'), false)
+
+    workspace.update(doc1, { content: Text.of(['已修改']) })
+    assert.equal(docTitle.classList.contains('dirty'), true)
+
+    docTitle.oncontextmenu({ preventDefault() {}, clientX: 200, clientY: 20 })
+    const titleMenu = doc.querySelector('.menu')
+    const titleItems = titleMenu.querySelectorAll('.menu-item')
+    assert.deepEqual(titleItems.map((b) => b.querySelector('span')?.textContent), ['复制文件路径', '在资源管理器中显示'])
+    titleItems[0].click()
+    assert.deepEqual(copied, ['D:\\work\\2026-超长文档名称-架构评审.md'])
+    docTitle.oncontextmenu({ preventDefault() {}, clientX: 200, clientY: 20 })
+    doc.querySelector('.menu').querySelectorAll('.menu-item')[1].click()
+    assert.deepEqual(revealed, ['D:\\work\\2026-超长文档名称-架构评审.md'])
+
+    // 4. 主菜单“显示 ›”中的“标签页”切换回调接通
+    const menuBtn = new FakeNode('button')
+    menuBtn.id = 'menu'
+    byIdMap.set('menu', menuBtn)
+    body.append(menuBtn)
+    const prefs = await loadPreferences({ platform: { load: async () => null, store: async () => {} }, onError: assert.fail })
+    const modeCalls = []
+    createMainMenu({
+      commands: createCommands({ workspace, files: {}, preferences: prefs, openSearch: () => {} }),
+      preferences: prefs,
+      onChangeTabMode: (m) => modeCalls.push(m),
+    })
+    menuBtn.click()
+    const displaySub = doc.querySelector('.menu').querySelectorAll('.menu-submenu').find((s) => s.querySelector('.menu-submenu-trigger')?.querySelector('span')?.textContent === '显示')
+    displaySub.querySelector('.menu-submenu-trigger').click()
+    const tabModeRow = displaySub.querySelector('.submenu-panel').querySelectorAll('.menu-row').find((r) => r.children[0].textContent === '标签页')
+    const singleBtn = tabModeRow.querySelectorAll('button').find((b) => b.textContent === '单标签')
+    singleBtn.click()
+    assert.deepEqual(modeCalls, ['single'])
+    closeMenu()
+  } finally {
+    closeMenu()
+    globalThis.window = prevWin
+    globalThis.document = prevDoc
+    globalThis.Element = prevEl
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.innerWidth = prevW
+    globalThis.innerHeight = prevH
+  }
+})
+
+test('恢复上次会话（restoreSession）开关：关闭时退出询问保存并清理 drafts，冷启动新建空白，更新重启一次性保活', async () => {
+  const fileA = makeFile('work.md', '# 已保存正文')
+  const mock = createDesktopMock({ diskFiles: [fileA] })
+  const preferences = await loadPreferences({ platform: mock.platform, onError: assert.fail })
+  assert.equal(preferences.get('restoreSession'), true)
+
+  // 1. 默认开启时写入 drafts；实时切为关闭后立即清理 drafts 且不再写入
+  const ws = createWorkspace()
+  const drafts = createDrafts({ workspace: ws, platform: mock.platform, preferences, notify: () => {} })
+  await drafts.restore()
+  ws.update(ws.active, { content: Text.of(['临时内容']) })
+  await drafts.flush()
+  assert.ok(mock.storage.has('drafts'))
+
+  await preferences.set('restoreSession', false)
+  await new Promise((r) => setTimeout(r, 0))
+  assert.equal(mock.storage.has('drafts'), false, '关闭恢复上次会话应立即清理旧 drafts')
+  await drafts.flush()
+  assert.equal(mock.storage.has('drafts'), false, '关闭状态下的普通 flush 不得重新写入 drafts')
+
+  // 2. 主窗口关闭（protectOnExit）在 restoreSession=false 下与独立窗口一致：
+  //    有脏文档询问 [不保存 / 取消 / 保存]，干净文档直接清理 drafts 并关闭
+  let beforeCloseHandler = null
+  let confirmedCloses = 0
+  let promptChoice = 'cancel'
+  let saveOk = true
+  const prompts = []
+  const exitWs = createWorkspace()
+  const exitFiles = createFiles({
+    workspace: exitWs,
+    platform: mock.platform,
+    preferences,
+    confirm: async () => promptChoice,
+    notify: () => {},
+  })
+  exitFiles.openLoaded([fileA])
+  const exitDrafts = createDrafts({ workspace: exitWs, platform: mock.platform, preferences, notify: () => {} })
+
+  protectOnExit({
+    drafts: exitDrafts,
+    platform: {
+      onBeforeClose: (cb) => { beforeCloseHandler = cb; return true },
+      confirmClose: async () => { confirmedCloses++ },
+    },
+    confirm: async (dialog) => { prompts.push(dialog); return promptChoice },
+    workspace: exitWs,
+    files: { save: async (doc) => (saveOk ? exitFiles.save(doc) : false) },
+    preferences,
+    isSecondary: false,
+  })
+
+  // 2a. 干净的已打开文件：不弹窗，清理 drafts 并直接关闭
+  mock.storage.set('drafts', JSON.stringify({ docs: [{ name: 'stale.md', text: '旧', dirty: false }], active: 0 }))
+  await beforeCloseHandler()
+  assert.equal(prompts.length, 0)
+  assert.equal(confirmedCloses, 1)
+  assert.equal(mock.storage.has('drafts'), false)
+
+  // 2b. 有未保存修改：点取消中止关闭；点保存但取消保存框中止；点不保存则清理 drafts 并关闭
+  exitWs.update(exitWs.active, { content: Text.of(['未保存修改']) })
+  promptChoice = 'cancel'
+  await beforeCloseHandler()
+  assert.equal(prompts.length, 1)
+  assert.equal(confirmedCloses, 1)
+
+  promptChoice = 'save'
+  saveOk = false
+  await beforeCloseHandler()
+  assert.equal(confirmedCloses, 1)
+
+  saveOk = true
+  await beforeCloseHandler()
+  assert.equal(confirmedCloses, 2)
+  assert.equal(isDirty(exitWs.active), false)
+  assert.equal(mock.storage.has('drafts'), false)
+
+  exitWs.update(exitWs.active, { content: Text.of(['丢弃这次改动']) })
+  promptChoice = 'discard'
+  await beforeCloseHandler()
+  assert.equal(confirmedCloses, 3)
+  assert.equal(mock.storage.has('drafts'), false)
+
+  // 3. 下次冷启动（restoreSession=false）：忽略并清除普通旧 drafts，始终打开干净空白页
+  mock.storage.set('drafts', JSON.stringify({
+    docs: [{ name: 'old.md', path: fileA.path, encoding: 'utf-8', eol: '\n', language: 'Markdown', languagePinned: false, reading: false, text: '', dirty: false }],
+    active: 0,
+  }))
+  const coldWs = createWorkspace()
+  const coldDrafts = createDrafts({ workspace: coldWs, platform: mock.platform, preferences, notify: () => {} })
+  await coldDrafts.restore()
+  assert.deepEqual(coldWs.docs.map((d) => d.name), ['未命名'])
+  assert.equal(mock.storage.has('drafts'), false, '冷启动应顺带清除过期普通 drafts')
+
+  // 4. 应用内更新前 flush({ forceOnce: true })：即使 restoreSession=false 也能跨重启恢复一次，并随即清除 drafts
+  coldWs.update(coldWs.active, { content: Text.of(['更新重启不能丢的草稿']) })
+  await coldDrafts.flush({ forceOnce: true })
+  assert.equal(JSON.parse(mock.storage.get('drafts')).preserveOnce, true)
+
+  const afterUpdateWs = createWorkspace()
+  const afterUpdateDrafts = createDrafts({ workspace: afterUpdateWs, platform: mock.platform, preferences, notify: () => {} })
+  await afterUpdateDrafts.restore()
+  assert.equal(afterUpdateWs.active.content.toString(), '更新重启不能丢的草稿')
+  assert.equal(isDirty(afterUpdateWs.active), true)
+  assert.equal(mock.storage.has('drafts'), false, '一次性更新快照恢复完毕后立即清除')
+
+  // 5. 即使 restoreSession=false，拖出标签的 handoffDraft 仍正常恢复
+  const handoffWs = createWorkspace()
+  const handoffDrafts = createDrafts({
+    workspace: handoffWs,
+    platform: mock.platform,
+    preferences,
+    notify: () => {},
+    session: {
+      isSecondary: true,
+      sessionId: 'tearoff1',
+      handoffDraft: JSON.stringify({ name: 'torn.md', path: null, encoding: 'utf-8', eol: '\n', language: 'Markdown', text: '拖出内容', dirty: true }),
+    },
+  })
+  await handoffDrafts.restore()
+  assert.equal(handoffWs.active.name, 'torn.md')
+  assert.equal(handoffWs.active.content.toString(), '拖出内容')
+})

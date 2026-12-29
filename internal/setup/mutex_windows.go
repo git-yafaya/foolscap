@@ -9,9 +9,18 @@ import (
 	"golang.org/x/sys/windows"
 )
 
-// IsAppRunning 检测稿纸主程序当前是否正在运行。
+// IsAppRunning 检测稿纸主程序（含多标签主窗口、单标签窗口与拖出副窗口）当前是否正在运行。
 func IsAppRunning() bool {
-	return isMutexHeld(SingleInstanceMutex)
+	return isAnyMutexHeld(SingleInstanceMutex, RunningInstanceMutex)
+}
+
+func isAnyMutexHeld(names ...string) bool {
+	for _, name := range names {
+		if isMutexHeld(name) {
+			return true
+		}
+	}
+	return false
 }
 
 // isMutexHeld 尝试以最小权限打开指定命名互斥体并立即释放句柄，防止检测逻辑自身占用互斥体。

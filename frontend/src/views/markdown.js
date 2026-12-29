@@ -9,6 +9,122 @@ import { el } from '../ui/dom.js'
 
 // 与编辑区保持一致的 2 MB 语法高亮上限，避免大文件切进阅读模式卡顿。
 export const MAX_READER_HIGHLIGHT_LENGTH = 2_000_000
+// 超过 300 KB 的大文档在阅读模式启用 O(log N) 按页切片渲染，确保百兆文档切入阅读模式 < 20 ms 且不卡死。
+export const LARGE_READER_THRESHOLD = 300_000
+export const READER_PAGE_CHARS = 120_000
+
+/** 计算分页阅读器第 index 个边界的精确字符偏移（就近吸附到换行符，保证相邻页严丝合缝）。 */
+function readerPageBoundary(content, index, totalPages) {
+  const len = content.length
+  if (index <= 0) return 0
+  if (index >= totalPages) return len
+  const raw = index * READER_PAGE_CHARS
+  if (raw >= len) return len
+  if (typeof content.lineAt === 'function') {
+    const line = content.lineAt(raw)
+    if (line.length <= READER_PAGE_CHARS / 2) {
+      const nextStart = line.to < len ? line.to + 1 : len
+      if (nextStart > (index - 1) * READER_PAGE_CHARS && nextStart < (index + 1) * READER_PAGE_CHARS) {
+        return nextStart
+      }
+    }
+  }
+  return raw
+}
+
+/** 计算文档当前阅读页的偏移与行号区间；完全 O(log N)，绝不调用整篇 toString()。 */
+export function getReaderPageRange(content, pageIndex = 0) {
+  const len = content?.length ?? 0
+  if (len <= LARGE_READER_THRESHOLD) {
+    return {
+      paginated: false,
+      page: 0,
+      totalPages: 1,
+      from: 0,
+      to: len,
+      startLine: 1,
+      endLine: content?.lines ?? 1,
+    }
+  }
+  const totalPages = Math.max(1, Math.ceil(len / READER_PAGE_CHARS))
+  const page = Math.max(0, Math.min(totalPages - 1, Math.trunc(pageIndex) || 0))
+  const from = readerPageBoundary(content, page, totalPages)
+  const to = readerPageBoundary(content, page + 1, totalPages)
+  const startLine = typeof content.lineAt === 'function' ? content.lineAt(Math.min(from, len)).number : 1
+  const endPos = to > from ? to - 1 : from
+  const endLine = typeof content.lineAt === 'function' ? content.lineAt(Math.min(endPos, len)).number : startLine
+  return { paginated: true, page, totalPages, from, to, startLine, endLine }
+}
+
+/** 根据字符偏移定位该偏移所在的大文档阅读页码。 */
+export function pageIndexForOffset(content, offset) {
+  const len = content?.length ?? 0
+  if (len <= LARGE_READER_THRESHOLD) return 0
+  const totalPages = Math.max(1, Math.ceil(len / READER_PAGE_CHARS))
+  const pos = Math.max(0, Math.min(len, Math.trunc(offset) || 0))
+  let page = Math.min(totalPages - 1, Math.floor(pos / READER_PAGE_CHARS))
+  while (page > 0 && pos < readerPageBoundary(content, page, totalPages)) page--
+  while (page + 1 < totalPages && pos >= readerPageBoundary(content, page + 1, totalPages)) page++
+  return page
+}
+
+/** 构建大文档阅读模式的顶部/底部分页栏，支持上一页、下一页与输入页码跳转。 */
+function createPagerBar(pageInfo, onPageChange) {
+  const { page, totalPages, startLine, endLine } = pageInfo
+  const prevBtn = el('button', {
+    type: 'button',
+    className: 'reader-pager-btn',
+    textContent: '上一页',
+    disabled: page <= 0,
+    onclick: () => onPageChange?.(page - 1),
+  })
+  const nextBtn = el('button', {
+    type: 'button',
+    className: 'reader-pager-btn',
+    textContent: '下一页',
+    disabled: page >= totalPages - 1,
+    onclick: () => onPageChange?.(page + 1),
+  })
+  const jumpInput = el('input', {
+    type: 'number',
+    className: 'reader-pager-input',
+    min: 1,
+    max: totalPages,
+    value: String(page + 1),
+    aria: { label: `跳转到页码（1 到 ${totalPages}）` },
+  })
+  const commitJump = () => {
+    const parsed = Number.parseInt(jumpInput.value, 10)
+    if (!Number.isFinite(parsed)) {
+      jumpInput.value = String(page + 1)
+      return
+    }
+    const target = Math.max(0, Math.min(totalPages - 1, parsed - 1))
+    if (target !== page) onPageChange?.(target)
+    else jumpInput.value = String(page + 1)
+  }
+  jumpInput.onkeydown = (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault()
+      commitJump()
+    }
+  }
+  jumpInput.onchange = commitJump
+
+  const info = el('span', {
+    className: 'reader-pager-info',
+    textContent: `第 ${page + 1} / ${totalPages} 页（第 ${startLine}–${endLine} 行）`,
+  })
+  const controls = el(
+    'div',
+    { className: 'reader-pager-controls' },
+    prevBtn,
+    jumpInput,
+    el('span', { className: 'reader-pager-total', textContent: `/ ${totalPages}` }),
+    nextBtn,
+  )
+  return el('nav', { className: 'reader-pager', aria: { label: '大文档分页阅读' } }, info, controls)
+}
 
 const escapeHtml = (text) =>
   text.replace(/[&<>"]/g, (char) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[char])
@@ -127,19 +243,34 @@ export function renderPlainText(container, source) {
   container.replaceChildren(el('div', { className: 'reader-plain', textContent: text }))
 }
 
-/** 按文档语言分派阅读模式渲染：Markdown 排版、代码高亮或纯文本居中阅读。 */
-export function renderDocument(container, doc, copy, { loadImage } = {}) {
-  const source = doc.content.toString()
+/** 按文档语言分派阅读模式渲染：Markdown 排版、代码高亮或纯文本居中阅读；大文档自动分页切片。 */
+export function renderDocument(container, doc, copy, { loadImage, page = 0, onPageChange } = {}) {
+  const pageInfo = getReaderPageRange(doc.content, page)
+  const source = pageInfo.paginated
+    ? (typeof doc.content.sliceString === 'function'
+        ? doc.content.sliceString(pageInfo.from, pageInfo.to)
+        : String(doc.content).slice(pageInfo.from, pageInfo.to))
+    : doc.content.toString()
+
   container.dataset.mode = doc.language === MARKDOWN ? 'markdown' : doc.language ? 'code' : 'plain'
+  const renderTarget = pageInfo.paginated ? el('div', { className: 'reader-page-body' }) : container
+
   if (doc.language === MARKDOWN) {
-    renderMarkdown(container, source, copy, { loadImage })
-    return
+    renderMarkdown(renderTarget, source, copy, { loadImage })
+  } else if (doc.language) {
+    renderCodeDocument(renderTarget, source, doc.language, copy)
+  } else {
+    renderPlainText(renderTarget, source)
   }
-  if (doc.language) {
-    renderCodeDocument(container, source, doc.language, copy)
-    return
+
+  if (pageInfo.paginated) {
+    container.replaceChildren(
+      createPagerBar(pageInfo, onPageChange),
+      renderTarget,
+      createPagerBar(pageInfo, onPageChange),
+    )
   }
-  renderPlainText(container, source)
+  return pageInfo
 }
 
 const safeDecode = (value) => {

@@ -1,0 +1,69 @@
+/* 非侵入式红笔标注样式：底色与下划线一律半透明，确保 CodeMirror 下层选区清晰透出。 */
+
+:root {
+  --redpen: color-mix(in oklab, #c93b2b 78%, var(--ink));
+}
+
+.cm-editor .cm-redpen {
+  background: color-mix(in oklab, transparent, var(--redpen) 12%);
+  text-decoration: underline 1.75px solid color-mix(in oklab, transparent, var(--redpen) 82%);
+  text-underline-offset: 3px;
+  border-radius: 2px;
+}
+
+.cm-editor .cm-redpen-has-note {
+  background: color-mix(in oklab, transparent, var(--redpen) 16%);
+  text-decoration-thickness: 2px;
+}
+
+.cm-editor .cm-redpen-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-left: 2px;
+  padding: 0 4px;
+  border: 1px solid color-mix(in oklab, transparent, var(--redpen) 40%);
+  border-radius: 999px;
+  background: color-mix(in oklab, transparent, var(--redpen) 14%);
+  color: var(--redpen);
+  font: 600 0.72em/1.35 var(--font-ui);
+  vertical-align: 0.15em;
+  cursor: pointer;
+  user-select: none;
+}
+
+.cm-editor .cm-redpen-badge:hover {
+  background: color-mix(in oklab, transparent, var(--redpen) 24%);
+}
+
+/* 阅读模式红笔高亮与批注角标 */
+#reader mark.redpen-mark {
+  padding: 0 1px;
+  border-radius: 2px;
+  background: color-mix(in oklab, transparent, var(--redpen) 14%);
+  color: inherit;
+  text-decoration: underline 1.75px solid color-mix(in oklab, transparent, var(--redpen) 82%);
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+#reader mark.redpen-mark:hover {
+  background: color-mix(in oklab, transparent, var(--redpen) 22%);
+}
+
+#reader mark.redpen-mark[data-has-note='true']::after {
+  content: '✎';
+  display: inline-block;
+  margin-left: 2px;
+  color: var(--redpen);
+  font-size: 0.78em;
+  vertical-align: 0.12em;
+}
+
+@media (forced-colors: active) {
+  .cm-editor .cm-redpen,
+  #reader mark.redpen-mark {
+    outline: 1px solid Highlight;
+    text-decoration: underline 2px solid Highlight;
+  }
+}

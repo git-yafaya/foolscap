@@ -167,10 +167,11 @@ var (
 
 // FilePayload 表示从磁盘读取的单个文件原始字节与元数据。
 type FilePayload struct {
-	Name    string `json:"name"`
-	Path    string `json:"path"`
-	Bytes   []byte `json:"bytes"`
-	ModTime int64  `json:"modTime"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Bytes     []byte `json:"bytes"`
+	BlobToken string `json:"blobToken,omitempty"`
+	ModTime   int64  `json:"modTime"`
 }
 
 // FileStatInfo 表示单个本地文件的存在性与修改元数据，用于窗口获焦时快速检测外部修改。
@@ -186,6 +187,7 @@ type SaveRequest struct {
 	Name            string `json:"name"`
 	Path            string `json:"path"`
 	Bytes           []byte `json:"bytes"`
+	BlobToken       string `json:"blobToken,omitempty"`
 	SaveAs          bool   `json:"saveAs"`
 	ExpectedModTime int64  `json:"expectedModTime"`
 	Force           bool   `json:"force"`
@@ -202,18 +204,38 @@ type SaveResult struct {
 	DestExists bool   `json:"destExists,omitempty"`
 }
 
-// App 持有窗口上下文、启动参数队列、窗口状态、更新与字体配置。
+// App 持有窗口上下文、启动参数队列、多窗口会话、窗口状态、更新与字体配置。
 type App struct {
 	mu                  sync.Mutex
 	storeMu             sync.Mutex
 	fontMu              sync.Mutex
+	blobMu              sync.Mutex
 	ctx                 context.Context
+	enableBlobBridge    bool
+	pendingBlobs        map[string]pendingBlob
+	uploadedBlobs       map[string]*uploadBlobSlot
+	blobNowFn           func() time.Time
+	maxBlobUploadBytes  int64
+	blobReleaseTimer    *time.Timer
+	blobReleaseDelay    time.Duration
+	blobReleaseMemoryFn func()
 	startupPaths        []string
 	frontendReady       bool
 	allowClose          bool
 	alwaysOnTop         bool
 	lastNearRight       bool
 	hasRememberedSide   bool
+	isSecondary         bool
+	alreadyRunning      bool
+	sessionID           string
+	handoffToken        string
+	handoffConsumed     bool
+	handoffDraft        string
+	orphanConsumed      bool
+	hasInitialWinPos    bool
+	initialWinX         int
+	initialWinY         int
+	bringFrontOnStart   bool
 	dataDir             string
 	updateAPIURL        string
 	currentVersion      string
@@ -231,6 +253,10 @@ type App struct {
 	saveFileDialogFn    func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error)
 	writeFileAtomicFn   func(targetPath string, data []byte) (os.FileInfo, error)
 	revealInExplorerFn  func(cleanPath string) error
+	bringFrontFn        func(keepAlwaysOnTop bool)
+	hasOtherInstancesFn func() bool
+	selfExecutableFn    func() (string, error)
+	spawnProcessFn      func(exePath string, args []string) error
 }
 
 // NewApp 创建 App 实例并登记启动时的命令行文件路径。
@@ -283,6 +309,7 @@ func (a *App) OnSecondInstanceLaunch(data options.SecondInstanceData) {
 		runtime.WindowUnminimise(ctx)
 	}
 	runtime.WindowShow(ctx)
+	a.BringWindowToFront()
 	if ready && len(paths) > 0 {
 		runtime.EventsEmit(ctx, eventOpenPaths, paths)
 	}
@@ -323,7 +350,7 @@ func (a *App) ReadFile(path string) (*FilePayload, error) {
 	if info.IsDir() {
 		return nil, fmt.Errorf("“%s”是文件夹，无法打开。", filepath.Base(cleanPath))
 	}
-	return readFileWithInfo(cleanPath, info)
+	return a.readFileWithInfo(cleanPath, info)
 }
 
 // ReadFiles 批量读取多个路径的原始字节，自动跳过文件夹。
@@ -336,6 +363,7 @@ func (a *App) ReadFiles(paths []string) ([]FilePayload, error) {
 		cleanPath := filepath.Clean(rawPath)
 		info, err := os.Stat(cleanPath)
 		if err != nil {
+			a.discardPendingBlobs(results)
 			if os.IsNotExist(err) {
 				return nil, fmt.Errorf("找不到“%s”，文件可能已被移动或删除。", filepath.Base(cleanPath))
 			}
@@ -344,8 +372,9 @@ func (a *App) ReadFiles(paths []string) ([]FilePayload, error) {
 		if info.IsDir() {
 			continue
 		}
-		payload, err := readFileWithInfo(cleanPath, info)
+		payload, err := a.readFileWithInfo(cleanPath, info)
 		if err != nil {
+			a.discardPendingBlobs(results)
 			return nil, err
 		}
 		results = append(results, *payload)
@@ -431,6 +460,21 @@ func validateLocalRevealPath(rawPath string) (string, error) {
 
 // SaveFile 原子写入原始字节到目标路径；支持按语言后缀设置保存框过滤器、外部修改冲突检测以及零数据丢失的同目录重命名保存。
 func (a *App) SaveFile(req SaveRequest) (*SaveResult, error) {
+	rawBytes := req.Bytes
+	if req.BlobToken != "" {
+		// 在弹出保存框前即取出已上传字节，既防止用户在对话框停留超时，也确保取消或冲突时立即释放内存。
+		var err error
+		rawBytes, err = a.popUploadedBlob(req.BlobToken)
+		if err != nil {
+			return nil, err
+		}
+		uploadedLen := int64(len(rawBytes))
+		defer func() {
+			rawBytes = nil
+			a.scheduleLargeBlobMemoryRelease(uploadedLen)
+		}()
+	}
+
 	targetPath := strings.TrimSpace(req.Path)
 	chosenByDialog := false
 
@@ -524,7 +568,7 @@ func (a *App) SaveFile(req SaveRequest) (*SaveResult, error) {
 
 		if samePhysicalFile {
 			// Windows 下仅改大小写（如 note.TXT -> note.txt）指向同一物理文件：先原子写入内容，再显式 MoveFileEx 更新目录项大小写，绝不可删除原路径。
-			finalStat, err := writeAtomic(cleanOldPath, req.Bytes)
+			finalStat, err := writeAtomic(cleanOldPath, rawBytes)
 			if err != nil {
 				return nil, formatSaveWriteError(newPath, err)
 			}
@@ -544,7 +588,7 @@ func (a *App) SaveFile(req SaveRequest) (*SaveResult, error) {
 			}, nil
 		}
 
-		finalStat, err := writeAtomic(newPath, req.Bytes)
+		finalStat, err := writeAtomic(newPath, rawBytes)
 		if err != nil {
 			return nil, formatSaveWriteError(newPath, err)
 		}
@@ -559,7 +603,7 @@ func (a *App) SaveFile(req SaveRequest) (*SaveResult, error) {
 		}, nil
 	}
 
-	finalStat, err := writeAtomic(cleanOldPath, req.Bytes)
+	finalStat, err := writeAtomic(cleanOldPath, rawBytes)
 	if err != nil {
 		return nil, formatSaveWriteError(cleanOldPath, err)
 	}
@@ -791,10 +835,7 @@ func (a *App) currentContext() context.Context {
 	return a.ctx
 }
 
-func (a *App) resolveStorePath(key string) (string, error) {
-	if !validStoreKeyPattern.MatchString(key) {
-		return "", errors.New(errInvalidKey)
-	}
+func (a *App) resolveDataBaseDir() (string, error) {
 	baseDir := a.dataDir
 	if baseDir == "" {
 		cfgDir, err := os.UserConfigDir()
@@ -803,13 +844,48 @@ func (a *App) resolveStorePath(key string) (string, error) {
 		}
 		baseDir = filepath.Join(cfgDir, appDataDirName)
 	}
+	return baseDir, nil
+}
+
+func (a *App) resolveStorePath(key string) (string, error) {
+	if !validStoreKeyPattern.MatchString(key) {
+		return "", errors.New(errInvalidKey)
+	}
+	baseDir, err := a.resolveDataBaseDir()
+	if err != nil {
+		return "", err
+	}
 	return filepath.Join(baseDir, key+".json"), nil
 }
 
-// readFileWithInfo 读取受大小上限保护的原始字节，并确保空文件返回非 nil 字节切片。
-func readFileWithInfo(cleanPath string, info os.FileInfo) (*FilePayload, error) {
+// readFileWithInfo 读取受大小上限保护的原始字节；启用二进制桥接且超过阈值时仅登记文件路径流式下发，避免在 Go 堆中整块读入大文件。
+func (a *App) readFileWithInfo(cleanPath string, info os.FileInfo) (*FilePayload, error) {
 	if info.Size() > maxFileBytes {
 		return nil, errors.New(errFileTooLarge)
+	}
+
+	if a.isBlobBridgeEnabled() && info.Size() > blobTransferThreshold {
+		if !info.Mode().IsRegular() {
+			return nil, fmt.Errorf("无法读取“%s”。", filepath.Base(cleanPath))
+		}
+		// 仅做 O(1) 句柄打开校验读权限，不向 Go 堆中预读大文件字节。
+		f, err := os.Open(cleanPath)
+		if err != nil {
+			return nil, fmt.Errorf("无法读取“%s”，请检查文件权限。", filepath.Base(cleanPath))
+		}
+		_ = f.Close()
+
+		token, err := a.registerFileBlob(cleanPath, info.Size())
+		if err != nil {
+			return nil, fmt.Errorf("无法读取“%s”。", filepath.Base(cleanPath))
+		}
+		return &FilePayload{
+			Name:      info.Name(),
+			Path:      cleanPath,
+			Bytes:     nil,
+			BlobToken: token,
+			ModTime:   info.ModTime().UnixMilli(),
+		}, nil
 	}
 
 	f, err := os.Open(cleanPath)
@@ -828,6 +904,20 @@ func readFileWithInfo(cleanPath string, info os.FileInfo) (*FilePayload, error) 
 	}
 	if data == nil {
 		data = []byte{}
+	}
+
+	if a.isBlobBridgeEnabled() && len(data) > blobTransferThreshold {
+		token, err := a.registerFileBlob(cleanPath, int64(len(data)))
+		if err != nil {
+			return nil, fmt.Errorf("无法读取“%s”。", filepath.Base(cleanPath))
+		}
+		return &FilePayload{
+			Name:      info.Name(),
+			Path:      cleanPath,
+			Bytes:     nil,
+			BlobToken: token,
+			ModTime:   info.ModTime().UnixMilli(),
+		}, nil
 	}
 
 	return &FilePayload{

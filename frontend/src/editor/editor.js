@@ -3,7 +3,7 @@ import { closeBrackets, closeBracketsKeymap } from '@codemirror/autocomplete'
 import { defaultKeymap, history, historyKeymap, indentLess, indentMore } from '@codemirror/commands'
 import { bracketMatching, indentOnInput, indentUnit, syntaxHighlighting } from '@codemirror/language'
 import { closeSearchPanel, findNext, findPrevious, highlightSelectionMatches, selectNextOccurrence } from '@codemirror/search'
-import { Compartment, EditorState } from '@codemirror/state'
+import { Compartment, EditorSelection, EditorState } from '@codemirror/state'
 import {
   EditorView, drawSelection, dropCursor, highlightActiveLine, highlightActiveLineGutter, keymap, lineNumbers,
   rectangularSelection,
@@ -12,14 +12,21 @@ import { highlightStyle } from '../core/highlight.js'
 import { findLanguage } from '../core/languages.js'
 import { fencedCode } from './fences.js'
 import { markdownDecorations } from './markdown-decorations.js'
+import { redPenExtension, redPenState, setAnnotationsEffect } from './red-pen.js'
 import { openSearch, searchPanel } from './search.js'
 import { smartInput, smartPairing } from './smart-input.js'
 
 const MAX_INDENT_SCAN_LINES = 200
 export const MAX_HIGHLIGHT_LENGTH = 2_000_000
+const MEGA_WRAP_LENGTH = 5_000_000
+const MEGA_WRAP_AVG_LINE = 20_000
 
-/** 超过 2 MB 的大文件关闭语法解析，避免打开 10 MB / 50 MB 文件时卡住界面。 */
+/** 超过 2 MB 的大文件关闭语法解析与重型装饰，避免打开 10 MB / 100 MB 文件时卡住界面。 */
 export const shouldHighlight = (doc) => Boolean(doc.language) && doc.content.length <= MAX_HIGHLIGHT_LENGTH
+
+/** 极端单行超长巨文件（> 5 MB 且平均行长 > 2 万字）临时关闭软折行以防排版卡顿。 */
+const isMegaSingleLine = (doc) =>
+  Boolean(doc) && doc.content.length > MEGA_WRAP_LENGTH && doc.content.length / Math.max(1, doc.content.lines) > MEGA_WRAP_AVG_LINE
 
 const phrases = {
   'current match': '当前匹配',
@@ -42,7 +49,7 @@ function detectIndent(content) {
   let scanned = 0
   for (const line of content.iterLines()) {
     if (++scanned > MAX_INDENT_SCAN_LINES) break
-    const indent = /^(\t| {2,8})\S/.exec(line)
+    const indent = /^(\t| {2,8})\S/.exec(line.slice(0, 16))
     if (indent) return indent[1]
   }
   return '    '
@@ -52,8 +59,9 @@ function detectIndent(content) {
  * 编辑状态（光标、撤销记录、滚动位置）都留在本模块里，文档数据里不放。
  * copy(text) 写入剪贴板；onCursor 在光标或内容变化后收到位置和字数。
  */
-export function createEditor(parent, { workspace, copy, onCursor, onError }) {
+export function createEditor(parent, { workspace, copy, onCursor, onError, onAnnotationAction, onAnnotationsMapped }) {
   const languageSlot = new Compartment()
+  const heavySlot = new Compartment()
   const wrapSlot = new Compartment()
   const gutterSlot = new Compartment()
   const pairSlot = new Compartment()
@@ -61,8 +69,16 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
   let current = null
   let preferences = {}
 
+  const heavyExtensions = [
+    bracketMatching(),
+    highlightSelectionMatches(),
+    fencedCode(copy),
+    markdownDecorations(),
+  ]
+
   const extensions = [
     languageSlot.of([]),
+    heavySlot.of([]),
     wrapSlot.of([]),
     gutterSlot.of([]),
     pairSlot.of([]),
@@ -73,14 +89,11 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
     EditorState.allowMultipleSelections.of(true),
     EditorState.phrases.of(phrases),
     indentOnInput(),
-    bracketMatching(),
     smartInput(),
     highlightActiveLine(),
-    highlightSelectionMatches(),
     syntaxHighlighting(highlightStyle),
     searchPanel(),
-    fencedCode(copy),
-    markdownDecorations(),
+    redPenExtension({ copy, onAnnotationAction }),
     EditorView.contentAttributes.of({ 'aria-label': '正文' }),
     keymap.of([
       { key: 'Tab', run: insertIndent, shift: indentLess },
@@ -91,16 +104,27 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
       ...defaultKeymap,
     ]),
     EditorView.updateListener.of((update) => {
-      sessions.get(current).state = update.state
-      if (update.docChanged) workspace.update(current, { content: update.state.doc })
+      const session = sessions.get(current)
+      if (!session) return
+      session.state = update.state
+      if (update.docChanged) {
+        workspace.update(current, { content: update.state.doc })
+        const prevAnnotations = update.startState.field(redPenState, false)
+        const nextAnnotations = update.state.field(redPenState, false)
+        if (prevAnnotations !== nextAnnotations && nextAnnotations) {
+          session.annotations = nextAnnotations
+          onAnnotationsMapped?.(current, nextAnnotations)
+        }
+      }
       if (update.docChanged || update.selectionSet) reportCursor()
     }),
   ]
 
   const view = new EditorView({ parent })
 
-  const preferenceEffects = () => [
-    wrapSlot.reconfigure(preferences.wrap ? EditorView.lineWrapping : []),
+  const preferenceEffects = (doc = current) => [
+    heavySlot.reconfigure(doc && doc.content.length <= MAX_HIGHLIGHT_LENGTH ? heavyExtensions : []),
+    wrapSlot.reconfigure(preferences.wrap && !isMegaSingleLine(doc) ? EditorView.lineWrapping : []),
     gutterSlot.reconfigure(preferences.lineNumbers ? [lineNumbers(), highlightActiveLineGutter()] : []),
     pairSlot.reconfigure(preferences.autoPair !== false ? [smartPairing(), closeBrackets(), keymap.of(closeBracketsKeymap)] : []),
   ]
@@ -115,19 +139,26 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
 
   /** 按文档现有内容新建编辑状态，撤销记录从这里开始。 */
   function openSession(doc) {
-    const state = EditorState.create({
+    const prevAnnotations = sessions.get(doc)?.annotations ?? []
+    let state = EditorState.create({
       doc: doc.content,
       extensions: [extensions, indentUnit.of(detectIndent(doc.content)), EditorState.readOnly.of(doc.lossy)],
     })
-    sessions.set(doc, { state, scroll: null })
+    if (prevAnnotations.length) {
+      state = state.update({ effects: setAnnotationsEffect.of(prevAnnotations) }).state
+    }
+    sessions.set(doc, { state, scroll: null, annotations: state.field(redPenState, false) ?? [] })
   }
 
   function show(doc) {
-    if (current && current !== doc) sessions.get(current).scroll = view.scrollSnapshot()
+    if (current && current !== doc) {
+      const prev = sessions.get(current)
+      if (prev) prev.scroll = view.scrollSnapshot()
+    }
     current = doc
     const { state, scroll } = sessions.get(doc)
     view.setState(state)
-    view.dispatch({ effects: [...preferenceEffects(), ...(scroll ? [scroll] : [])] })
+    view.dispatch({ effects: [...preferenceEffects(doc), ...(scroll ? [scroll] : [])] })
     reportCursor()
   }
 
@@ -151,7 +182,20 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
     loadLanguage(doc)
   })
   workspace.on('activate', show)
-  workspace.on('remove', (doc) => sessions.delete(doc))
+  workspace.on('remove', (doc) => {
+    const removed = sessions.get(doc)
+    if (removed) {
+      removed.state = null
+      removed.scroll = null
+      removed.annotations = null
+    }
+    sessions.delete(doc)
+    // 立即清空 EditorView 当前引用，避免关闭百兆大文档后旧 EditorState 与撤销历史滞留内存。
+    if (current === doc) {
+      current = null
+      view.setState(EditorState.create())
+    }
+  })
   workspace.on('change', (doc, changed) => {
     // 内容不是从编辑区改的（如换编码重新读取），需要重建编辑状态。
     if (changed.content && changed.content !== sessions.get(doc).state.doc) {
@@ -183,6 +227,51 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
       view.focus()
     },
 
+    /** 设置指定文档的红笔标注列表，活动文档立即刷新装饰。 */
+    setAnnotations(doc, list) {
+      const target = doc ?? current
+      const session = sessions.get(target)
+      if (!session) return
+      const effects = setAnnotationsEffect.of(Array.isArray(list) ? list : [])
+      if (target === current) {
+        view.dispatch({ effects })
+        session.annotations = view.state.field(redPenState, false) ?? []
+      } else {
+        session.state = session.state.update({ effects }).state
+        session.annotations = session.state.field(redPenState, false) ?? []
+      }
+    },
+
+    /** 读取指定文档（默认当前文档）的红笔标注列表。 */
+    getAnnotations(doc = current) {
+      const session = sessions.get(doc)
+      if (!session) return []
+      return session.state.field(redPenState, false) ?? session.annotations ?? []
+    },
+
+    /** 获取当前主选区范围与选中文本。 */
+    getSelection() {
+      const { main } = view.state.selection
+      return {
+        from: main.from,
+        to: main.to,
+        text: main.empty ? '' : view.state.sliceDoc(main.from, main.to),
+        empty: main.empty,
+      }
+    },
+
+    /** 选中并居中滚动到指定字符区间，用于红笔标注列表跳转。 */
+    selectRange(from, to) {
+      const len = view.state.doc.length
+      const start = Math.max(0, Math.min(len, Math.trunc(Number(from) || 0)))
+      const end = Math.max(start, Math.min(len, Math.trunc(Number(to) || start)))
+      view.dispatch({
+        selection: EditorSelection.range(start, end),
+        effects: EditorView.scrollIntoView(start, { y: 'center' }),
+      })
+      view.focus()
+    },
+
     /** 当前滚动到了全文的几成，取值 0 到 1。 */
     scrollProgress() {
       const { scrollTop, scrollHeight, clientHeight } = view.scrollDOM
@@ -191,7 +280,7 @@ export function createEditor(parent, { workspace, copy, onCursor, onError }) {
 
     setPreferences(next) {
       preferences = next
-      if (current) view.dispatch({ effects: preferenceEffects() })
+      if (current) view.dispatch({ effects: preferenceEffects(current) })
       view.requestMeasure()
     },
   }

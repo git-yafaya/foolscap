@@ -1,0 +1,158 @@
+/* 非侵入式红笔标注的状态栏计数入口与批注/列表弹窗样式（--redpen 与正文高亮定义在 red-pen.css）。 */
+
+/* 状态栏红笔计数入口 */
+.statusbar #annotations {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--redpen);
+  font-weight: 500;
+}
+.statusbar #annotations::before {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--redpen);
+  content: '';
+}
+.statusbar #annotations:hover {
+  background: color-mix(in oklab, transparent, var(--redpen) 12%);
+  color: var(--redpen);
+}
+
+/* 批注编辑弹窗 */
+.annotation-dialog {
+  width: min(440px, calc(100vw - 32px));
+}
+.annotation-quote {
+  margin: 10px 0 12px;
+  padding: 8px 12px;
+  border-left: 3px solid color-mix(in oklab, transparent, var(--redpen) 82%);
+  border-radius: 0 var(--radius) var(--radius) 0;
+  background: color-mix(in oklab, transparent, var(--redpen) 9%);
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+.annotation-textarea {
+  display: block;
+  width: 100%;
+  min-height: 88px;
+  padding: 9px 11px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--paper);
+  color: var(--ink);
+  font: 13px/1.6 var(--font-ui);
+  resize: vertical;
+  user-select: text;
+}
+.annotation-textarea:focus {
+  outline: none;
+  border-color: var(--line-strong);
+}
+
+/* 红笔标注列表弹窗 */
+.annotations-list-dialog {
+  width: min(520px, calc(100vw - 32px));
+}
+.annotations-header {
+  margin-bottom: 12px;
+}
+.annotations-subtitle {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.annotations-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: min(380px, 52vh);
+  overflow-y: auto;
+  padding-right: 2px;
+}
+.annotations-empty {
+  padding: 28px 12px;
+  color: var(--muted);
+  font-size: 13px;
+  text-align: center;
+}
+.annotation-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+}
+.annotation-row:hover {
+  border-color: var(--line-strong);
+}
+.annotation-row-main {
+  flex: 1;
+  min-width: 0;
+  padding: 2px;
+  border: 0;
+  background: none;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.annotation-row-main:focus-visible {
+  outline: 1.5px solid color-mix(in oklab, transparent, var(--ink) 50%);
+  outline-offset: 2px;
+  border-radius: 4px;
+}
+.annotation-row-head {
+  margin-bottom: 4px;
+}
+.annotation-line-pill {
+  display: inline-block;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: color-mix(in oklab, transparent, var(--redpen) 13%);
+  color: var(--redpen);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.annotation-row-quote {
+  margin: 0;
+  color: var(--ink);
+  font-size: 13px;
+  line-height: 1.5;
+  text-decoration: underline 1.5px solid color-mix(in oklab, transparent, var(--redpen) 72%);
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+.annotation-row-note {
+  margin: 5px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.annotation-row-actions {
+  display: flex;
+  flex: none;
+  gap: 4px;
+}
+.annotation-row-btn {
+  height: 26px;
+  padding: 0 8px;
+  border: 1px solid transparent;
+  border-radius: var(--radius);
+  background: transparent;
+  color: var(--muted);
+  font-size: 12px;
+}
+.annotation-row-btn:hover {
+  background: var(--hover);
+  color: var(--ink);
+}
+.annotation-row-btn.danger:hover {
+  color: var(--danger);
+}

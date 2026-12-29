@@ -45,6 +45,7 @@ var (
 	errUntrustedUpdateURL  = errors.New("更新安装包来源不受信任，已拒绝下载。")
 	errTooManyUpdateRedirs = errors.New("更新下载重定向次数过多。")
 	errDownloadIdleTimeout = errors.New("下载长时间无响应，请检查网络后重试。")
+	errOtherWindowOpen     = errors.New("请先关闭其他已打开的稿纸窗口，再执行更新。")
 )
 
 // UpdateInfo 表示 GitHub Releases 最新版本的检查结果与安装包下载信息。
@@ -158,6 +159,9 @@ func (a *App) CheckForUpdate() (*UpdateInfo, error) {
 
 // DownloadAndApplyUpdate 校验下载地址白名单、流式下载并核验 SHA-256 后提权启动静默更新安装程序。
 func (a *App) DownloadAndApplyUpdate(info UpdateInfo) (bool, error) {
+	if a.hasOtherInstances() {
+		return false, errOtherWindowOpen
+	}
 	if _, err := validateUpdateURL(info.AssetURL, a.allowUpdateURL); err != nil {
 		return false, err
 	}
@@ -260,6 +264,12 @@ func (a *App) DownloadAndApplyUpdate(info UpdateInfo) (bool, error) {
 	}
 	completed = true
 
+	// 下载期间若用户又打开了其他稿纸窗口，在拉起静默更新前再次校验，避免覆盖安装被运行锁拦截。
+	if a.hasOtherInstances() {
+		_ = os.Remove(installerPath)
+		return false, errOtherWindowOpen
+	}
+
 	args := fmt.Sprintf("/S --wait-pid=%d --relaunch", os.Getpid())
 	launcher := a.launchInstaller
 	if launcher == nil {
@@ -284,6 +294,13 @@ func (a *App) effectiveDownloadIdleTimeout() time.Duration {
 		return a.downloadIdleTimeout
 	}
 	return defaultDownloadIdleTimeout
+}
+
+func (a *App) hasOtherInstances() bool {
+	if a.hasOtherInstancesFn != nil {
+		return a.hasOtherInstancesFn()
+	}
+	return hasOtherAppInstancesOS()
 }
 
 // idleTimeoutReader 监控响应体读取期间的连续无数据空闲时长；有数据即重置计时，持续停滞时取消请求上下文以解除阻塞。

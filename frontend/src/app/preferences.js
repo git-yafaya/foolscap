@@ -5,15 +5,18 @@ import { DEFAULT_CUSTOM_COLORS, isValidPaletteId, sanitizeCustomColors } from '.
 const FONT = { min: 10, max: 32, default: 15 }
 const MAX_RECENT_FILES = 10
 const THEMES = new Set(['system', 'light', 'dark'])
+const TAB_MODES = new Set(['multi', 'single'])
 const DEFAULTS = {
   theme: 'system',
   palette: 'foolscap',
   customColors: { ...DEFAULT_CUSTOM_COLORS },
   font: cloneFontPreference(DEFAULT_FONT_PREF),
   fontSize: FONT.default,
+  tabMode: 'multi',
   wrap: true,
   lineNumbers: true,
   autoPair: true,
+  restoreSession: true,
   autoCheckUpdates: true,
   skippedVersion: '',
   lastSeenVersion: '',
@@ -57,9 +60,11 @@ function sanitizePreferences(saved) {
     customColors: sanitizeCustomColors(raw.customColors, DEFAULT_CUSTOM_COLORS),
     font: sanitizeFontPreference(raw.font),
     fontSize: typeof raw.fontSize === 'number' && Number.isFinite(raw.fontSize) ? clampFont(raw.fontSize) : DEFAULTS.fontSize,
+    tabMode: TAB_MODES.has(raw.tabMode) ? raw.tabMode : DEFAULTS.tabMode,
     wrap: typeof raw.wrap === 'boolean' ? raw.wrap : DEFAULTS.wrap,
     lineNumbers: typeof raw.lineNumbers === 'boolean' ? raw.lineNumbers : DEFAULTS.lineNumbers,
     autoPair: typeof raw.autoPair === 'boolean' ? raw.autoPair : DEFAULTS.autoPair,
+    restoreSession: typeof raw.restoreSession === 'boolean' ? raw.restoreSession : DEFAULTS.restoreSession,
     autoCheckUpdates: typeof raw.autoCheckUpdates === 'boolean' ? raw.autoCheckUpdates : DEFAULTS.autoCheckUpdates,
     skippedVersion: typeof raw.skippedVersion === 'string' ? raw.skippedVersion.trim() : DEFAULTS.skippedVersion,
     lastSeenVersion: typeof raw.lastSeenVersion === 'string' ? raw.lastSeenVersion.trim() : DEFAULTS.lastSeenVersion,
@@ -82,9 +87,12 @@ function normalizeEntry(key, value, current) {
       return value && typeof value === 'object' && !Array.isArray(value) ? sanitizeFontPreference(value) : undefined
     case 'fontSize':
       return typeof value === 'number' && Number.isFinite(value) ? clampFont(value) : undefined
+    case 'tabMode':
+      return TAB_MODES.has(value) ? value : undefined
     case 'wrap':
     case 'lineNumbers':
     case 'autoPair':
+    case 'restoreSession':
     case 'autoCheckUpdates':
       return typeof value === 'boolean' ? value : undefined
     case 'skippedVersion':
@@ -111,9 +119,9 @@ export async function loadPreferences({ platform, onError }) {
   const values = sanitizePreferences(saved)
   const listeners = []
 
-  /** 批量更新多个偏好，只通知界面并写入存储一次。 */
+  /** 批量更新多个偏好，只通知界面并写入存储一次，返回落盘 Promise。 */
   function update(patch) {
-    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return
+    if (!patch || typeof patch !== 'object' || Array.isArray(patch)) return Promise.resolve()
     let applied = false
     for (const [key, value] of Object.entries(patch)) {
       const next = normalizeEntry(key, value, values)
@@ -121,14 +129,14 @@ export async function loadPreferences({ platform, onError }) {
       values[key] = next
       applied = true
     }
-    if (!applied) return
+    if (!applied) return Promise.resolve()
     const snapshot = cloneValues(values)
     listeners.forEach((listener) => listener(snapshot))
-    platform.store('preferences', snapshot).catch(onError)
+    return Promise.resolve(platform.store('preferences', snapshot)).catch(onError)
   }
 
   function set(key, value) {
-    update({ [key]: value })
+    return update({ [key]: value })
   }
 
   return {

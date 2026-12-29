@@ -7,8 +7,8 @@ import { openMenu } from '../ui/menu.js'
 
 const PLAIN_TEXT = '纯文本'
 
-/** onReopen(doc, encoding) 用另一种编码重新读取文件；onGoToLine() 弹出跳转到行对话框。 */
-export function createStatusbar({ workspace, onReopen, onGoToLine }) {
+/** onReopen(doc, encoding) 用另一种编码重新读取文件；onGoToLine / onOpenAnnotations 打开对应弹窗。 */
+export function createStatusbar({ workspace, onReopen, onGoToLine, onOpenAnnotations }) {
   let currentLine = 1
 
   function setButton(id, label, value) {
@@ -28,6 +28,8 @@ export function createStatusbar({ workspace, onReopen, onGoToLine }) {
   workspace.on('change', render)
 
   byId('position').onclick = () => onGoToLine?.()
+  const annotationsButton = byId('annotations')
+  if (annotationsButton) annotationsButton.onclick = () => onOpenAnnotations?.()
 
   byId('language').onclick = ({ currentTarget }) => {
     const doc = workspace.active
@@ -48,7 +50,7 @@ export function createStatusbar({ workspace, onReopen, onGoToLine }) {
         items.push({ label, checked: doc.encoding === id, run: () => workspace.update(doc, { encoding: id }) })
       }
     }
-    if (doc.bytes && !isDirty(doc)) {
+    if ((doc.bytes || (doc.path && doc.canReopenFromDisk)) && !isDirty(doc)) {
       items.push({ heading: '显示乱码时，重新读取为' })
       for (const { id, label } of ENCODINGS) {
         items.push({ label, checked: false, disabled: doc.encoding === id, run: () => onReopen(doc, id) })
@@ -72,6 +74,15 @@ export function createStatusbar({ workspace, onReopen, onGoToLine }) {
       position.textContent = `第 ${line} 行，第 ${column} 列`
       position.setAttribute('aria-label', `第 ${line} 行，第 ${column} 列，点击跳转到行`)
       byId('count').textContent = selected ? `已选 ${selected} 个字符` : `${total} 个字符`
+    },
+    showAnnotations(count) {
+      if (!annotationsButton) return
+      const n = Math.max(0, Number(count) || 0)
+      annotationsButton.hidden = n === 0
+      if (n > 0) {
+        annotationsButton.textContent = `红笔 ${n}`
+        annotationsButton.setAttribute('aria-label', `当前文档有 ${n} 条红笔标注，点击查看列表`)
+      }
     },
   }
 }

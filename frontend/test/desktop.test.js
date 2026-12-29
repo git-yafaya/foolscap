@@ -50,7 +50,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   assert.equal(platform.canReadPaths(), false)
   assert.equal(platform.canControlWindow(), false)
   assert.equal(platform.canUpdate(), false)
-  assert.equal(await platform.getAppVersion(), '0.6.2')
+  assert.equal(await platform.getAppVersion(), '0.7.0')
   assert.equal(await platform.getPreviousVersion(), '')
   assert.equal(await platform.setAlwaysOnTop(true), false)
   assert.equal(await platform.snapNearestHalf(), null)
@@ -63,6 +63,11 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   assert.equal(platform.canRevealInExplorer(), false)
   assert.equal(await platform.revealInExplorer('C:\\a.txt'), false)
   assert.deepEqual(await platform.statFiles(['C:\\a.txt']), [])
+  assert.equal(platform.canSpawnWindow(), false)
+  assert.deepEqual(await platform.getWindowSession(), { isSecondary: false, sessionId: '', handoffDraft: '' })
+  assert.deepEqual(await platform.consumeOrphanDrafts(), [])
+  assert.equal(await platform.spawnNewWindow(['C:\\a.txt']), false)
+  assert.equal(await platform.spawnWindowWithDraft({ draftJson: '{}' }), false)
   assert.deepEqual(await platform.listSystemFonts(), [])
   assert.deepEqual(await platform.getFontsState(), { downloadedIds: [], imported: [] })
   assert.equal(await platform.loadCachedFont('managed', 'jetbrains-mono'), null)
@@ -83,6 +88,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   let maximisedCalls = 0
   let runtimeAlwaysOnTop = null
   const openedLinks = []
+  const windowOps = []
   const stored = new Map()
   const sampleBytes = Uint8Array.of(0xe7, 0xa8, 0xbf, 0xe7, 0xba, 0xb8)
   const sampleB64 = platform.bytesToBase64(sampleBytes)
@@ -100,6 +106,12 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     SaveFile: async (req) => ({ name: req.name, path: req.path || `C:\\${req.name}`, modTime: 999, conflict: false, echoed: req }),
     Load: async (key) => stored.get(key) ?? '',
     Store: async (key, raw) => { stored.set(key, raw) },
+    RemoveStore: async (key) => { stored.delete(key) },
+    GetWindowSession: async () => ({ isSecondary: true, sessionId: 'win-1', handoffDraft: '{"name":"x.md"}' }),
+    ConsumeOrphanDrafts: async () => ['{"docs":[]}'],
+    SpawnNewWindow: async (paths) => { windowOps.push(`spawn:${paths.join(',')}`) },
+    SpawnWindowWithDraft: async (req) => { windowOps.push(`handoff:${req.hasPos}:${req.screenX}:${req.screenY}`) },
+    BringWindowToFront: async () => { windowOps.push('front') },
     OpenLink: async (url) => { openedLinks.push(`go:${url}`) },
     ReadLocalImage: async (_doc, src) => (src.endsWith('.png') ? 'data:image/png;base64,AAAA' : 'javascript:bad'),
     ResolveLocalLink: async (_doc, href) => `C:\\resolved\\${href}`,
@@ -113,7 +125,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     },
     RememberWindowSide: async () => { rememberedSides++ },
     SnapNearestHalf: async () => 'right',
-    GetAppVersion: async () => 'v0.6.2',
+    GetAppVersion: async () => 'v0.7.0',
     GetPreviousVersion: async () => 'v0.2.0',
     ListSystemFonts: async () => ['Cascadia Mono', 'Microsoft YaHei UI'],
     GetFontsState: async () => ({ downloadedIds: ['jetbrains-mono'], imported: [{ id: 'imp-1', label: '楷体', family: 'KaiTi', format: 'truetype' }] }),
@@ -162,7 +174,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     await platform.rememberWindowSide()
     assert.equal(rememberedSides, 1)
     assert.equal(await platform.snapNearestHalf(), 'right')
-    assert.equal(await platform.getAppVersion(), '0.6.2')
+    assert.equal(await platform.getAppVersion(), '0.7.0')
     assert.equal(await platform.getPreviousVersion(), '0.2.0')
 
     assert.deepEqual(await platform.checkForUpdate(), sampleUpdate)
@@ -198,6 +210,16 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     assert.equal(await platform.load('prefs'), null)
     await platform.store('prefs', { fontSize: 16 })
     assert.deepEqual(await platform.load('prefs'), { fontSize: 16 })
+    await platform.removeStore('prefs')
+    assert.equal(await platform.load('prefs'), null)
+
+    assert.equal(platform.canSpawnWindow(), true)
+    assert.deepEqual(await platform.getWindowSession(), { isSecondary: true, sessionId: 'win-1', handoffDraft: '{"name":"x.md"}' })
+    assert.deepEqual(await platform.consumeOrphanDrafts(), ['{"docs":[]}'])
+    assert.equal(await platform.spawnNewWindow(['C:\\1.md', '  ']), true)
+    assert.equal(await platform.spawnWindowWithDraft({ draftJson: '{}', screenX: 120.4, screenY: 88.6, hasPos: true }), true)
+    await platform.bringWindowToFront()
+    assert.deepEqual(windowOps, ['spawn:C:\\1.md', 'handoff:true:120:89', 'front'])
 
     await platform.openLink('https://example.com')
     await platform.openLink('mailto:test@example.com')
@@ -541,7 +563,7 @@ test('标题栏按钮顺序：菜单按钮紧跟在打开文件按钮之后、�
   const titlebarMatch = html.match(/<header class="titlebar">([\s\S]*?)<\/header>/)
   assert.ok(titlebarMatch, '应存在标题栏结构')
   const ids = [...titlebarMatch[1].matchAll(/id="([^"]+)"/g)].map(([, id]) => id)
-  assert.deepEqual(ids, ['open', 'menu', 'tabs', 'new', 'mode', 'pin', 'window-controls'])
+  assert.deepEqual(ids, ['open', 'menu', 'tabs', 'new', 'doc-title', 'mode', 'pin', 'window-controls'])
   assert.doesNotMatch(titlebarMatch[1], /id="mode"\s+hidden/, '编辑/阅读切换按钮应始终可见')
 })
 

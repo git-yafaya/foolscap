@@ -154,3 +154,37 @@ func TestILCreateFromPathWRoundTrip(t *testing.T) {
 	}
 	procILFree.Call(pidl)
 }
+
+func TestClampWindowOriginMonitorAndProcessCount(t *testing.T) {
+	work := winRect{Left: 0, Top: 0, Right: 1920, Bottom: 1040}
+	if x, y := clampWindowOrigin(200, 150, 1040, 720, work); x != 200 || y != 150 {
+		t.Fatalf("in-bounds origin changed: (%d,%d)", x, y)
+	}
+	if x, y := clampWindowOrigin(-50, -30, 1040, 720, work); x != 0 || y != 0 {
+		t.Fatalf("top-left clamp failed: (%d,%d)", x, y)
+	}
+	if x, y := clampWindowOrigin(1600, 900, 1040, 720, work); x != 880 || y != 320 {
+		t.Fatalf("bottom-right clamp failed: (%d,%d), want (880,320)", x, y)
+	}
+
+	// 左侧副屏负坐标夹紧
+	leftMon := winRect{Left: -1920, Top: 0, Right: 0, Bottom: 1040}
+	if x, y := clampWindowOrigin(-200, 100, 1040, 720, leftMon); x != -1040 || y != 100 {
+		t.Fatalf("negative monitor clamp failed: (%d,%d), want (-1040,100)", x, y)
+	}
+
+	// 真实 Win32 MonitorFromPoint(100, 100) 应返回有效工作区。
+	if rc, ok := getMonitorWorkRectAtPoint(100, 100); !ok || rc.Right <= rc.Left || rc.Bottom <= rc.Top {
+		t.Fatalf("getMonitorWorkRectAtPoint(100, 100) failed: ok=%v rc=%+v", ok, rc)
+	}
+
+	// 真实 CreateToolhelp32Snapshot 排除自身 PID 计数验证：不存在的进程名应为 0；传入 PID=0 时至少能找到当前测试进程。
+	if n := countOtherProcessesByName("foolscap-never-exists-xyz.exe", uint32(os.Getpid())); n != 0 {
+		t.Fatalf("expected 0 for nonexistent process name, got %d", n)
+	}
+	if exe, err := os.Executable(); err == nil {
+		if n := countOtherProcessesByName(filepath.Base(exe), 0); n < 1 {
+			t.Fatalf("expected snapshot to find current process %q when selfPID=0, got %d", filepath.Base(exe), n)
+		}
+	}
+}

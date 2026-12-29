@@ -10,9 +10,10 @@ export function bindShortcuts(commands) {
   const byKey = new Map(Object.values(commands).flatMap((command) => (command.keys ?? []).map((key) => [key, command])))
 
   window.addEventListener('keydown', (event) => {
-    // 带 Alt 的组合留给输入法和 AltGr 键盘。
-    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.isComposing) return
-    const command = byKey.get(`${event.shiftKey ? 'shift+' : ''}${event.key.toLowerCase()}`)
+    // 排除输入法组字与欧式 AltGr 键盘，仅放行明确登记了 alt+ 的命令（如 Ctrl+Alt+M）。
+    if (!(event.ctrlKey || event.metaKey) || event.isComposing || event.getModifierState?.('AltGraph')) return
+    const prefix = `${event.altKey ? 'alt+' : ''}${event.shiftKey ? 'shift+' : ''}`
+    const command = byKey.get(`${prefix}${event.key.toLowerCase()}`)
     if (!command) return
     event.preventDefault()
     event.stopPropagation()

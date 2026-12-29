@@ -545,6 +545,28 @@ func TestMutexRunningDetection(t *testing.T) {
 	if isMutexHeld(testMutexName) {
 		t.Fatalf("原互斥体句柄释放后仍被判定为运行中，说明检测逻辑泄漏了句柄")
 	}
+
+	// 验证 isAnyMutexHeld 在任一互斥体存在时返回 true，全部释放后返回 false（模拟无 SingleInstanceMutex 的单标签/副窗口）。
+	secondaryName := fmt.Sprintf("foolscap-unit-test-running-%d-%d", os.Getpid(), time.Now().UnixNano())
+	if isAnyMutexHeld(testMutexName, secondaryName) {
+		t.Fatalf("两个互斥体均不存在时不应判定为运行中")
+	}
+	secPtr, err := windows.UTF16PtrFromString(secondaryName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	secHandle, err := windows.CreateMutex(nil, false, secPtr)
+	if err != nil {
+		t.Fatalf("CreateMutex(secondary) 失败：%v", err)
+	}
+	if !isAnyMutexHeld(testMutexName, secondaryName) {
+		_ = windows.CloseHandle(secHandle)
+		t.Fatalf("仅副窗口互斥体存在时应判定为运行中")
+	}
+	_ = windows.CloseHandle(secHandle)
+	if isAnyMutexHeld(testMutexName, secondaryName) {
+		t.Fatalf("全部互斥体释放后仍判定为运行中")
+	}
 }
 
 func TestWebView2Detection(t *testing.T) {

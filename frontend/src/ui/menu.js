@@ -224,7 +224,15 @@ export function submenu({ label, content, onOpen, panelClass = '' }) {
   }
 
   const onScroll = ({ target }) => {
-    if (target !== panel && !panel.contains(target)) close({ restoreFocus: false })
+    // 仅在宿主主菜单自身滚动（触发项位置变化）时收起二级面板，忽略编辑区/阅读区背景滚动与面板内部滚动。
+    if (
+      hostMenu &&
+      (target === hostMenu || hostMenu.contains(target)) &&
+      target !== panel &&
+      !panel.contains(target)
+    ) {
+      close({ restoreFocus: false })
+    }
   }
 
   const onResize = () => close({ restoreFocus: false })

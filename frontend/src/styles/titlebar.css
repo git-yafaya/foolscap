@@ -16,6 +16,7 @@
 .tab { position: relative; display: flex; flex: 0 0 auto; align-items: center; height: 36px; max-width: 220px; padding-right: 6px; color: var(--muted); }
 .tab:hover, .tab:has([aria-current]) { color: var(--ink); }
 .tab.dragging { z-index: 2; border-radius: 8px 8px 0 0; background: color-mix(in oklab, var(--paper), var(--ink) 6%); opacity: 0.92; cursor: grabbing; }
+.tab.detaching { z-index: 3; border: 1px dashed color-mix(in oklab, transparent, var(--accent) 70%); border-radius: 8px; background: color-mix(in oklab, var(--paper), var(--accent) 12%); color: var(--accent); box-shadow: 0 6px 18px rgb(0 0 0 / 0.16); opacity: 0.96; transform: translateY(-2px); cursor: copy; }
 .tabs.reordering .tab-label { cursor: grabbing; }
 .tab-label { height: 100%; min-width: 64px; overflow: hidden; padding: 0 6px 0 14px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .tab-close { position: relative; display: grid; flex: none; place-items: center; width: 22px; height: 22px; }
@@ -26,6 +27,13 @@
 .tab.dirty .tab-close::after { position: absolute; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); content: ''; }
 .tab.dirty .tab-close:not(:hover, :focus-visible) svg { opacity: 0; }
 .tab.dirty .tab-close:is(:hover, :focus-visible)::after { display: none; }
+
+/* 单标签模式标题区：铺满标题栏中段以显示完整文件名与扩展名，保持窗口可拖动。 */
+.doc-title { display: flex; flex: 1 1 auto; align-items: center; gap: 8px; min-width: 0; height: 36px; margin-top: 6px; padding: 0 12px 0 8px; color: var(--ink); font-size: 13px; font-weight: 500; --wails-draggable: drag; }
+.doc-title-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.doc-title-dot { display: none; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); }
+.doc-title.dirty .doc-title-dot { display: inline-block; }
+#doc-title:not([hidden]) + .spacer { flex: none; min-width: 12px; }
 
 .window-controls { display: flex; align-self: stretch; margin-left: 4px; }
 /* 保持按钮顶到窗口上沿以方便最大化时点击右上角，同时让图标中轴与标签对齐。 */

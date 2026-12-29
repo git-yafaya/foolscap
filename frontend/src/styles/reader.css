@@ -48,3 +48,18 @@
 /* 纯文本居中阅读视图 */
 #reader .reader-plain { font-family: var(--font-text); line-height: 1.85; white-space: pre-wrap; overflow-wrap: anywhere; tab-size: 4; }
 #reader .reader-empty { margin: 48px 0 0; color: var(--muted); text-align: center; }
+
+/* 大文档分页阅读栏（> 300 KB 自动启用，纸墨风格，打印时自动隐藏） */
+#reader .reader-pager { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 20px; padding: 8px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--muted); font: 12px/1.4 var(--font-ui); font-variant-numeric: tabular-nums; }
+#reader .reader-page-body + .reader-pager { margin: 24px 0 0; }
+#reader .reader-pager-controls { display: inline-flex; align-items: center; gap: 6px; }
+#reader .reader-pager-btn { height: 26px; padding: 0 10px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); color: var(--ink); font-size: 12px; }
+#reader .reader-pager-btn:hover:not(:disabled) { background: var(--hover); }
+#reader .reader-pager-btn:disabled { opacity: 0.45; cursor: default; }
+#reader .reader-pager-input { width: 58px; height: 26px; padding: 0 6px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--paper); color: var(--ink); font: 12px var(--font-ui); text-align: center; font-variant-numeric: tabular-nums; }
+#reader .reader-pager-input:focus { outline: none; border-color: var(--line-strong); }
+#reader .reader-pager-total { color: var(--muted); font-size: 12px; }
+
+@media print {
+  #reader .reader-pager { display: none !important; }
+}
