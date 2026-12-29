@@ -79,7 +79,7 @@ try {
     $env:GOOS = 'windows'
     $env:GOARCH = 'amd64'
 
-    $version = '0.1.0'
+    $version = '0.2.0'
     if (Test-Path -LiteralPath $wailsJsonPath) {
         $wailsCfg = Get-Content -LiteralPath $wailsJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($wailsCfg.info -and $wailsCfg.info.productVersion) {
