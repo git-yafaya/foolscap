@@ -15,22 +15,27 @@ VIAddVersionKey "ProductName"     "${INFO_PRODUCTNAME}"
 
 ManifestDPIAware true
 
-!include "MUI.nsh"
+!include "MUI2.nsh"
+!include "uninstall_pages.nsh"
 
 !define MUI_ICON "..\icon.ico"
 !define MUI_UNICON "..\icon.ico"
 !define MUI_FINISHPAGE_NOAUTOCLOSE
+!define MUI_UNFINISHPAGE_NOAUTOCLOSE
 !define MUI_ABORTWARNING
+!define MUI_UNABORTWARNING
 
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 
-!insertmacro MUI_UNPAGE_INSTFILES
+!insertmacro FOOLSCAP_UNPAGES
 
 !insertmacro MUI_LANGUAGE "SimpChinese"
 !insertmacro MUI_LANGUAGE "English"
+
+!insertmacro FOOLSCAP_UNINSTALL_SUPPORT
 
 Name "${INFO_PRODUCTNAME}"
 OutFile "..\..\bin\${INFO_PROJECTNAME}-${ARCH}-installer.exe"
@@ -44,6 +49,7 @@ OutFile "..\..\bin\${INFO_PROJECTNAME}-${ARCH}-installer.exe"
   InstallDir "$PROGRAMFILES64\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
 !endif
 ShowInstDetails show
+ShowUnInstDetails show
 
 # 注册到资源管理器“打开方式”候选列表，不修改用户的默认程序关联
 !define FOOLSCAP_APP_KEY "Software\Classes\Applications\${PRODUCT_EXECUTABLE}"
@@ -159,14 +165,11 @@ Section
     !insertmacro FOOLSCAP_INSTALL_OPENWITH
 
     !insertmacro wails.writeUninstaller
+    !insertmacro FOOLSCAP_WRITE_UNINSTALL_METADATA
 SectionEnd
 
 Section "uninstall"
     !insertmacro wails.setShellContext
-
-    RMDir /r "$AppData\${PRODUCT_EXECUTABLE}"
-
-    RMDir /r $INSTDIR
 
     Delete "$SMPROGRAMS\${INFO_PRODUCTNAME}.lnk"
     Delete "$DESKTOP\${INFO_PRODUCTNAME}.lnk"
@@ -174,6 +177,12 @@ Section "uninstall"
     !insertmacro wails.unassociateFiles
     !insertmacro wails.unassociateCustomProtocols
     !insertmacro FOOLSCAP_UNINSTALL_OPENWITH
+    !insertmacro FOOLSCAP_UNINSTALL_USERDATA
 
+    Delete "$INSTDIR\${PRODUCT_EXECUTABLE}"
     !insertmacro wails.deleteUninstaller
+    RMDir "$INSTDIR"
+    ${If} $INSTDIR == "$PROGRAMFILES64\${INFO_COMPANYNAME}\${INFO_PRODUCTNAME}"
+        RMDir "$INSTDIR\.."
+    ${EndIf}
 SectionEnd
