@@ -1,8 +1,8 @@
 /* 标题栏与标签页；空白处可拖动窗口（Wails 识别 --wails-draggable） */
 .titlebar { display: flex; flex: none; align-items: center; gap: 4px; height: 42px; padding-left: 6px; background: var(--chrome); --wails-draggable: drag; }
 .titlebar button { --wails-draggable: no-drag; }
-/* 与标签文字对齐：标签贴着底边，图标跟着下移。 */
-.titlebar > .icon-button { margin-top: 6px; }
+/* 与标签文字对齐：标签贴着底边，图标和模式切换跟着下移。 */
+.titlebar > :is(.icon-button, #mode) { margin-top: 6px; }
 .titlebar .spacer { min-width: 24px; }
 
 .tabs { position: relative; display: flex; align-self: stretch; align-items: flex-end; min-width: 0; overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(to right, transparent, #000 var(--fade-left, 0px), #000 calc(100% - var(--fade-right, 0px)), transparent); }
@@ -23,6 +23,7 @@
 .tab.dirty .tab-close:is(:hover, :focus-visible)::after { display: none; }
 
 .window-controls { display: flex; align-self: stretch; margin-left: 4px; }
-.window-controls button { display: grid; place-items: center; width: 46px; border-radius: 0; }
+/* 保持按钮顶到窗口上沿以方便最大化时点击右上角，同时让图标中轴与标签对齐。 */
+.window-controls button { display: grid; place-items: center; width: 46px; padding-top: 6px; border-radius: 0; }
 .window-controls button:hover { background: var(--hover); }
 .window-controls [data-action='close']:hover { background: #b5402f; color: #fbf4f1; }

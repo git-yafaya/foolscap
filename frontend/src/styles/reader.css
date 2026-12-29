@@ -1,5 +1,5 @@
 /* Markdown 阅读模式；盖在编辑区上，字号跟随编辑区 */
-#mode { flex: none; margin-top: 6px; }
+#mode { flex: none; }
 #mode .segmented { --wails-draggable: no-drag; }
 #mode .segmented button { height: 26px; }
 #reader { position: absolute; inset: 0; overflow-y: auto; padding: 28px max(28px, calc(50% - 360px)) 96px; background: var(--paper); font-size: var(--font-size); line-height: 1.75; overflow-wrap: break-word; user-select: text; }
