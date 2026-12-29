@@ -5,8 +5,8 @@ frontend/dist/
 frontend/wailsjs/
 frontend/package.json.md5
 build/bin/
-build/windows/installer/wails_tools.nsh
-build/windows/installer/tmp/
+cmd/installer/payload/
+cmd/*/*.syso
 *-res.syso
 .env
 .DS_Store

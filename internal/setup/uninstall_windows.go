@@ -1,0 +1,290 @@
+//go:build windows
+
+// 本文件实现稿纸卸载流程、%TEMP% 临时副本重拉起防目录锁定机制、按需清理用户数据与非递归目录移除。
+package setup
+
+import (
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"golang.org/x/sys/windows"
+)
+
+const (
+	tempUninstPrefix     = "foolscap-uninst-"
+	uninstRemoveAttempts = 20
+	uninstRemoveInterval = 100 * time.Millisecond
+)
+
+type uninstallDeps struct {
+	isAppRunning         func() bool
+	reg                  regStore
+	notifyShell          func()
+	shortcutPaths        func() []string
+	userConfigDir        func() (string, error)
+	currentExePath       func() (string, error)
+	chdirToTemp          func() error
+	scheduleDelayedClean func(filePath, emptyDirPath string) error
+}
+
+// MaybeRelaunchUninstallerFromTemp 在交互式卸载且未从临时副本启动时，复制自身到 %TEMP% 并重拉起，以释放原安装目录文件锁。
+// 在 /S 静默模式下不重拉起，仅将工作目录切至 %TEMP%，由 PerformUninstall 在末尾安排进程退出后延迟删自身与空目录。
+func MaybeRelaunchUninstallerFromTemp() (relaunched bool, exitCode int, err error) {
+	cli := ParseUninstallArgs(os.Args[1:])
+	if cli.RunFromTemp || cli.Silent {
+		_ = os.Chdir(os.TempDir())
+		return false, 0, nil
+	}
+
+	exePath, err := os.Executable()
+	if err != nil {
+		return false, 1, fmt.Errorf("无法定位当前卸载程序路径：%w", err)
+	}
+	exePath = cleanInstallDir(exePath)
+	origDir := cleanInstallDir(filepath.Dir(exePath))
+
+	tempDir := cleanInstallDir(os.TempDir())
+	tempExe := filepath.Join(tempDir, fmt.Sprintf("%s%d.exe", tempUninstPrefix, os.Getpid()))
+	if err := copyFileTo(exePath, tempExe); err != nil {
+		return false, 1, fmt.Errorf("无法复制卸载程序到临时目录：%w", err)
+	}
+
+	childArgs := make([]string, 0, len(os.Args))
+	childArgs = append(childArgs, flagRunFromTemp+origDir)
+	childArgs = append(childArgs, os.Args[1:]...)
+
+	cmd := exec.Command(tempExe, childArgs...)
+	cmd.Dir = tempDir
+	if err := cmd.Start(); err != nil {
+		_ = os.Remove(tempExe)
+		return false, 1, fmt.Errorf("无法启动临时卸载副本：%w", err)
+	}
+	return true, 0, nil
+}
+
+// ScheduleSelfDeleteIfTemp 在当前进程作为 %TEMP% 临时卸载副本运行时，安排进程退出后静默删除该副本。
+func ScheduleSelfDeleteIfTemp() error {
+	if !ParseUninstallArgs(os.Args[1:]).RunFromTemp {
+		return nil
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		return err
+	}
+	exePath = cleanInstallDir(exePath)
+	tempDir := cleanInstallDir(os.TempDir())
+	// 仅允许清理位于 %TEMP% 内且以约定前缀命名的副本，防止误删非临时路径文件。
+	if !isInsideOrEqualDir(exePath, tempDir) || !strings.HasPrefix(strings.ToLower(filepath.Base(exePath)), tempUninstPrefix) {
+		return nil
+	}
+	_ = os.Chdir(tempDir)
+	return scheduleDelayedDelete(exePath, "")
+}
+
+// PerformUninstall 按序执行卸载；仅删除稿纸自身写入的文件与注册表项，非递归移除安装目录，并默认保留用户草稿。
+func PerformUninstall(opts UninstallOptions, report func(float64, string)) error {
+	return performUninstallWith(opts, report, defaultUninstallDeps())
+}
+
+func performUninstallWith(opts UninstallOptions, report func(float64, string), deps uninstallDeps) error {
+	emit := func(progress float64, status string) {
+		if report != nil {
+			report(progress, status)
+		}
+	}
+
+	installDir := cleanInstallDir(opts.InstallDir)
+	if installDir == "" || !filepath.IsAbs(installDir) {
+		return fmt.Errorf("卸载目录无效。")
+	}
+
+	emit(0.05, "正在检查运行状态…")
+	if deps.isAppRunning() {
+		return fmt.Errorf("%w", ErrAppRunning)
+	}
+
+	// 优先移除主程序；若文件仍被占用，则在改动注册表与用户数据前提前中止，保持系统状态一致。
+	emit(0.18, "正在移除程序文件…")
+	exePath := filepath.Join(installDir, ExeName)
+	if err := removeFileIgnoreNotExist(exePath); err != nil {
+		return fmt.Errorf("移除程序文件失败，请确认稿纸未在运行：%w", err)
+	}
+
+	emit(0.34, "正在移除快捷方式…")
+	for _, lnkPath := range deps.shortcutPaths() {
+		if err := os.Remove(lnkPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+			// 快捷方式移除失败不阻断后续卸载，避免已缺失权限或单用户场景中断清理。
+			_ = err
+		}
+	}
+
+	emit(0.52, "正在清理“打开方式”菜单…")
+	if err := unregisterOpenWith(deps.reg); err != nil {
+		return fmt.Errorf("清理“打开方式”注册表失败：%w", err)
+	}
+	deps.notifyShell()
+
+	emit(0.68, "正在清理卸载信息…")
+	if err := deleteUninstallRegistry(deps.reg); err != nil {
+		return fmt.Errorf("清理卸载注册表信息失败：%w", err)
+	}
+
+	if opts.PurgeUserData {
+		emit(0.80, "正在删除草稿、偏好与缓存数据…")
+		if err := purgeCurrentUserData(deps.userConfigDir); err != nil {
+			return err
+		}
+	}
+
+	emit(0.90, "正在清理卸载程序与安装目录…")
+	uninstPath := filepath.Join(installDir, UninstallExeName)
+	curExe, _ := deps.currentExePath()
+	if samePath(curExe, uninstPath) {
+		// 静默卸载等直接从安装目录运行的场景，切出目录并交由隐藏 cmd.exe 在本进程退出后删除 uninstall.exe 与空目录。
+		_ = deps.chdirToTemp()
+		if err := deps.scheduleDelayedClean(uninstPath, installDir); err != nil {
+			return fmt.Errorf("安排延迟清理卸载程序失败：%w", err)
+		}
+	} else {
+		if err := removeFileWithRetry(uninstPath); err != nil {
+			return fmt.Errorf("移除卸载程序失败：%w", err)
+		}
+		// 严禁使用 os.RemoveAll：仅当安装目录为空时非递归移除，保留用户自行放入的其他文件。
+		_ = os.Remove(installDir)
+	}
+
+	emit(1.0, "卸载完成。")
+	return nil
+}
+
+func defaultUninstallDeps() uninstallDeps {
+	return uninstallDeps{
+		isAppRunning: IsAppRunning,
+		reg:          winRegStore{},
+		notifyShell:  notifyShellAssocChanged,
+		shortcutPaths: func() []string {
+			all := append([]string{}, startMenuShortcutCandidates()...)
+			for _, p := range desktopShortcutCandidates() {
+				all = appendUniquePath(all, p)
+			}
+			return all
+		},
+		userConfigDir:        os.UserConfigDir,
+		currentExePath:       os.Executable,
+		chdirToTemp:          func() error { return os.Chdir(os.TempDir()) },
+		scheduleDelayedClean: scheduleDelayedDelete,
+	}
+}
+
+func purgeCurrentUserData(userConfigDirFn func() (string, error)) error {
+	cfgDir, err := userConfigDirFn()
+	if err != nil {
+		return fmt.Errorf("无法定位当前用户数据目录：%w", err)
+	}
+	cfgDir = cleanInstallDir(cfgDir)
+	if cfgDir == "" {
+		return fmt.Errorf("当前用户数据目录为空，已取消清理。")
+	}
+	// 删除草稿偏好目录（%AppData%\Foolscap）与 WebView2 用户数据目录（%AppData%\foolscap.exe）。
+	targets := []string{
+		filepath.Join(cfgDir, AppDataDirName),
+		filepath.Join(cfgDir, ExeName),
+	}
+	for _, target := range targets {
+		if err := os.RemoveAll(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("清理用户数据目录“%s”失败：%w", target, err)
+		}
+	}
+	return nil
+}
+
+func removeFileIgnoreNotExist(path string) error {
+	err := os.Remove(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return nil
+}
+
+// removeFileWithRetry 短暂重试删除原目录中的 uninstall.exe，等待刚启动副本的父进程完全退出释放句柄。
+func removeFileWithRetry(path string) error {
+	var lastErr error
+	for i := 0; i < uninstRemoveAttempts; i++ {
+		err := os.Remove(path)
+		if err == nil || errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		lastErr = err
+		time.Sleep(uninstRemoveInterval)
+	}
+	return lastErr
+}
+
+func copyFileTo(src, dst string) error {
+	in, err := os.Open(src)
+	if err != nil {
+		return err
+	}
+	defer in.Close()
+
+	out, err := os.OpenFile(dst, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
+	if err != nil {
+		return err
+	}
+	_, copyErr := io.Copy(out, in)
+	closeErr := out.Close()
+	if copyErr != nil {
+		_ = os.Remove(dst)
+		return copyErr
+	}
+	if closeErr != nil {
+		_ = os.Remove(dst)
+		return closeErr
+	}
+	return nil
+}
+
+// scheduleDelayedDelete 通过隐藏的 cmd.exe 延迟删除已退出进程的可执行文件及可选空目录（非递归 rmdir）。
+func scheduleDelayedDelete(filePath, emptyDirPath string) error {
+	cleanFile := cleanInstallDir(filePath)
+	cleanDir := cleanInstallDir(emptyDirPath)
+	if cleanFile == "" {
+		return fmt.Errorf("待删除文件路径不能为空。")
+	}
+	if hasUnsafeCmdChars(cleanFile) || hasUnsafeCmdChars(cleanDir) {
+		return fmt.Errorf("路径包含不安全字符，已取消延迟清理。")
+	}
+
+	var cmdLine string
+	if cleanDir != "" {
+		cmdLine = fmt.Sprintf(`cmd.exe /d /c "ping -n 3 127.0.0.1 >nul & del /f /q "%s" & rmdir "%s""`, cleanFile, cleanDir)
+	} else {
+		cmdLine = fmt.Sprintf(`cmd.exe /d /c "ping -n 3 127.0.0.1 >nul & del /f /q "%s""`, cleanFile)
+	}
+
+	cmdPath := filepath.Join(os.Getenv("SystemRoot"), "System32", "cmd.exe")
+	if _, err := os.Stat(cmdPath); err != nil {
+		cmdPath = "cmd.exe"
+	}
+
+	cmd := exec.Command(cmdPath)
+	cmd.Dir = os.TempDir()
+	// 使用原始 CmdLine 规避 Go 默认参数转义将双引号改为 \" 而导致 cmd.exe 解析失败的问题。
+	cmd.SysProcAttr = &syscall.SysProcAttr{
+		HideWindow:    true,
+		CreationFlags: windows.CREATE_NO_WINDOW,
+		CmdLine:       cmdLine,
+	}
+	return cmd.Start()
+}
+
+func hasUnsafeCmdChars(s string) bool {
+	return strings.ContainsAny(s, "\"\r\n")
+}

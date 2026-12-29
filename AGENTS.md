@@ -4,7 +4,7 @@
 
 ## 项目现状
 
-面向 Windows 的简洁文本编辑器。Wails v2（v2.17.5）桌面外壳、原子读写与冲突检测、`%AppData%\Foolscap` 草稿持久化、Markdown 相对路径本地图片、命令行与单实例转发、NSIS（v3.13）“打开方式”安装包构建（`wails build -nsis`）以及大文件策略均已完成并在 Windows 11 上验证通过；浏览器预览模式继续保留可用。
+面向 Windows 的简洁文本编辑器。Wails v2（v2.17.5）桌面外壳、原子读写与冲突检测、`%AppData%\Foolscap` 草稿持久化、Markdown 相对路径本地图片、命令行与单实例转发、Go 原生无边框安装与卸载程序构建（`pwsh -File build/windows/build_installer.ps1`，无需 NSIS）以及大文件策略均已完成并在 Windows 11 上验证通过；浏览器预览模式继续保留可用。
 
 **下一步**：[PLAN.md](PLAN.md) 的“开发步骤 · 第 4 步：真机检查与发布”剩余项（真机交互手测：标题栏拖动/Aero Snap、多屏 DPI 缩放、微软拼音候选框、资源管理器拖放，以及实机运行 `build/bin/foolscap-amd64-installer.exe` 验证安装、右键“打开方式”与卸载清理）。
 
@@ -33,7 +33,7 @@ npm run dev
 & "$(go env GOPATH)\bin\wails.exe" build
 ```
 
-需要打包安装程序时，安装 NSIS 后运行 `& "$(go env GOPATH)\bin\wails.exe" build -nsis`。
+需要打包安装程序时（无需安装 NSIS），在仓库根目录运行 `pwsh -File build/windows/build_installer.ps1`（若 `build/bin/foolscap.exe` 已是最新，可追加 `-SkipWailsBuild`）。
 
 ## 不可违反的规则
 

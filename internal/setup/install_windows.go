@@ -1,0 +1,218 @@
+//go:build windows
+
+// 本文件实现稿纸安装流程：运行实例检测、WebView2 检查、原子写入程序文件、快捷方式、注册表与启动应用。
+package setup
+
+import (
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"unsafe"
+
+	"golang.org/x/sys/windows"
+)
+
+type installDeps struct {
+	isAppRunning   func() bool
+	ensureWebView2 func(report func(string)) error
+	reg            regStore
+	notifyShell    func()
+	createShortcut func(lnkPath, targetPath, workingDir, description, iconPath string) error
+	startMenuPaths func() []string
+	desktopPaths   func() []string
+}
+
+// PerformInstall 按序执行稿纸安装，并通过 report 回调汇报进度（0.0~1.0）与状态说明。
+func PerformInstall(opts InstallOptions, appPayload []byte, uninstPayload []byte, report func(float64, string)) error {
+	return performInstallWith(opts, appPayload, uninstPayload, report, defaultInstallDeps())
+}
+
+func performInstallWith(
+	opts InstallOptions,
+	appPayload []byte,
+	uninstPayload []byte,
+	report func(float64, string),
+	deps installDeps,
+) error {
+	emit := func(progress float64, status string) {
+		if report != nil {
+			report(progress, status)
+		}
+	}
+
+	installDir := cleanInstallDir(opts.InstallDir)
+	if installDir == "" || !filepath.IsAbs(installDir) {
+		return fmt.Errorf("安装位置无效，请选择完整的本地目录路径。")
+	}
+	if len(appPayload) == 0 || len(uninstPayload) == 0 {
+		return fmt.Errorf("安装包内嵌程序数据不完整，无法继续安装。")
+	}
+
+	emit(0.05, "正在检查运行状态…")
+	if deps.isAppRunning() {
+		return fmt.Errorf("%w", ErrAppRunning)
+	}
+
+	emit(0.10, "正在检查 WebView2 运行时…")
+	if err := deps.ensureWebView2(func(msg string) {
+		emit(0.18, msg)
+	}); err != nil {
+		return err
+	}
+
+	emit(0.32, "正在创建安装目录…")
+	if err := os.MkdirAll(installDir, 0o755); err != nil {
+		return fmt.Errorf("无法创建安装目录“%s”：%w", installDir, err)
+	}
+
+	exePath := filepath.Join(installDir, ExeName)
+	uninstPath := filepath.Join(installDir, UninstallExeName)
+
+	emit(0.45, "正在写入程序文件…")
+	if err := writeFileAtomic(exePath, appPayload); err != nil {
+		return fmt.Errorf("写入程序文件失败，请确认稿纸未在运行且具有管理员权限：%w", err)
+	}
+
+	emit(0.62, "正在写入卸载程序…")
+	if err := writeFileAtomic(uninstPath, uninstPayload); err != nil {
+		return fmt.Errorf("写入卸载程序失败：%w", err)
+	}
+
+	emit(0.74, "正在创建快捷方式…")
+	if err := createShortcutWithFallback(deps.startMenuPaths(), exePath, installDir, deps.createShortcut); err != nil {
+		return fmt.Errorf("创建开始菜单快捷方式失败：%w", err)
+	}
+	if opts.DesktopShortcut {
+		if err := createShortcutWithFallback(deps.desktopPaths(), exePath, installDir, deps.createShortcut); err != nil {
+			return fmt.Errorf("创建桌面快捷方式失败：%w", err)
+		}
+	}
+
+	if opts.RegisterOpenWith {
+		emit(0.84, "正在注册“打开方式”菜单…")
+		if err := registerOpenWith(deps.reg, installDir); err != nil {
+			return err
+		}
+		deps.notifyShell()
+	}
+
+	emit(0.93, "正在写入卸载信息…")
+	totalBytes := uint64(len(appPayload)) + uint64(len(uninstPayload))
+	estimatedKB := uint32((totalBytes + 1023) / 1024)
+	if err := writeUninstallRegistry(deps.reg, installDir, estimatedKB); err != nil {
+		return err
+	}
+
+	emit(1.0, "安装完成。")
+	return nil
+}
+
+// LaunchInstalledApp 通过资源管理器启动已安装的稿纸主程序，避免继承安装程序的管理员权限令牌。
+func LaunchInstalledApp(installDir string) error {
+	dir := cleanInstallDir(installDir)
+	if dir == "" {
+		return fmt.Errorf("安装目录为空，无法启动稿纸。")
+	}
+	exePath := filepath.Join(dir, ExeName)
+	if _, err := os.Stat(exePath); err != nil {
+		return fmt.Errorf("找不到已安装的程序文件“%s”：%w", exePath, err)
+	}
+
+	// 通过 explorer.exe 间接拉起，使稿纸运行在普通用户权限下，保证拖放与用户配置目录一致。
+	if err := exec.Command("explorer.exe", exePath).Start(); err == nil {
+		return nil
+	}
+
+	verbPtr, _ := windows.UTF16PtrFromString("open")
+	filePtr, err := windows.UTF16PtrFromString(exePath)
+	if err != nil {
+		return err
+	}
+	dirPtr, err := windows.UTF16PtrFromString(dir)
+	if err != nil {
+		return err
+	}
+	return windows.ShellExecute(0, verbPtr, filePtr, nil, dirPtr, windows.SW_SHOWNORMAL)
+}
+
+func defaultInstallDeps() installDeps {
+	return installDeps{
+		isAppRunning:   IsAppRunning,
+		ensureWebView2: EnsureWebView2,
+		reg:            winRegStore{},
+		notifyShell:    notifyShellAssocChanged,
+		createShortcut: CreateShortcut,
+		startMenuPaths: startMenuShortcutCandidates,
+		desktopPaths:   desktopShortcutCandidates,
+	}
+}
+
+func createShortcutWithFallback(
+	candidates []string,
+	exePath string,
+	installDir string,
+	createFn func(lnkPath, targetPath, workingDir, description, iconPath string) error,
+) error {
+	if len(candidates) == 0 {
+		return fmt.Errorf("未找到可用的快捷方式目录。")
+	}
+	var lastErr error
+	for _, lnkPath := range candidates {
+		if err := createFn(lnkPath, exePath, installDir, AppDescription, exePath); err == nil {
+			return nil
+		} else {
+			lastErr = err
+		}
+	}
+	return lastErr
+}
+
+// writeFileAtomic 先写入同目录临时文件并刷盘，再通过 MoveFileEx 原子替换目标文件。
+func writeFileAtomic(targetPath string, data []byte) error {
+	dir := filepath.Dir(targetPath)
+	tmpFile, err := os.CreateTemp(dir, ".foolscap-setup-*")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmpFile.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	if _, err := tmpFile.Write(data); err != nil {
+		return err
+	}
+	if err := tmpFile.Sync(); err != nil {
+		return err
+	}
+	if err := tmpFile.Close(); err != nil {
+		return err
+	}
+
+	srcPtr, err := windows.UTF16PtrFromString(tmpPath)
+	if err != nil {
+		return err
+	}
+	dstPtr, err := windows.UTF16PtrFromString(targetPath)
+	if err != nil {
+		return err
+	}
+	if err := windows.MoveFileEx(
+		srcPtr,
+		dstPtr,
+		windows.MOVEFILE_REPLACE_EXISTING|windows.MOVEFILE_WRITE_THROUGH,
+	); err != nil {
+		return err
+	}
+	committed = true
+	return nil
+}
+
+func unsafePointerUTF16(p *uint16) unsafe.Pointer {
+	return unsafe.Pointer(p)
+}

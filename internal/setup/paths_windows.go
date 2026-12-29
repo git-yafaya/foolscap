@@ -1,0 +1,181 @@
+//go:build windows
+
+// 本文件负责按“命令行参数 → 已有安装位置 → 非系统可用固定磁盘 → 系统 Program Files”解析默认安装与卸载目录。
+package setup
+
+import (
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"golang.org/x/sys/windows"
+)
+
+const (
+	// minInstallFreeBytes 要求候选非系统固定磁盘至少具备 30 MB 可用空间。
+	minInstallFreeBytes uint64 = 30 * 1024 * 1024
+	fallbackProgramDir         = `C:\Program Files`
+)
+
+type pathProbeDeps struct {
+	readInstalledDir func() string
+	systemDriveRoot  func() string
+	getDriveType     func(root string) uint32
+	getVolumeFlags   func(root string) (uint32, bool)
+	getFreeBytes     func(root string) (uint64, bool)
+	programFilesDir  func() string
+}
+
+// DefaultInstallDir 按约定顺序确定默认安装目录，优先选用首个可用非系统固定磁盘的纯英文 Foolscap 目录。
+func DefaultInstallDir(cliDir string) string {
+	return defaultInstallDirWith(cliDir, defaultPathProbeDeps())
+}
+
+// ResolveUninstallDir 根据卸载命令行参数、当前可执行文件位置与注册表记录确定待卸载目录。
+func ResolveUninstallDir(cli UninstallCLIArgs) string {
+	if cli.OrigInstallDir != "" {
+		return cleanInstallDir(cli.OrigInstallDir)
+	}
+	exeDir := ""
+	if exePath, err := os.Executable(); err == nil {
+		exeDir = cleanInstallDir(filepath.Dir(exePath))
+	}
+	if exeDir != "" && !isInsideOrEqualDir(exeDir, os.TempDir()) {
+		return exeDir
+	}
+	if regDir := readExistingInstallLocation(winRegStore{}); regDir != "" {
+		return regDir
+	}
+	return exeDir
+}
+
+func defaultInstallDirWith(cliDir string, deps pathProbeDeps) string {
+	if cleaned := cleanInstallDir(cliDir); cleaned != "" {
+		return cleaned
+	}
+	if existing := cleanInstallDir(deps.readInstalledDir()); existing != "" {
+		return existing
+	}
+
+	sysDrive := normalizeDriveRoot(deps.systemDriveRoot())
+	for letter := byte('A'); letter <= byte('Z'); letter++ {
+		root := fmt.Sprintf("%c:\\", letter)
+		if sysDrive != "" && strings.EqualFold(root, sysDrive) {
+			continue
+		}
+		if deps.getDriveType(root) != windows.DRIVE_FIXED {
+			continue
+		}
+		flags, ok := deps.getVolumeFlags(root)
+		if !ok || (flags&windows.FILE_READ_ONLY_VOLUME) != 0 {
+			continue
+		}
+		freeBytes, ok := deps.getFreeBytes(root)
+		if !ok || freeBytes < minInstallFreeBytes {
+			continue
+		}
+		return filepath.Join(root, CompanyName)
+	}
+
+	progFiles := cleanInstallDir(deps.programFilesDir())
+	if progFiles == "" {
+		progFiles = fallbackProgramDir
+	}
+	return filepath.Join(progFiles, CompanyName)
+}
+
+func defaultPathProbeDeps() pathProbeDeps {
+	return pathProbeDeps{
+		readInstalledDir: func() string {
+			return readExistingInstallLocation(winRegStore{})
+		},
+		systemDriveRoot: detectSystemDriveRoot,
+		getDriveType:    queryDriveType,
+		getVolumeFlags:  queryVolumeFlags,
+		getFreeBytes:    queryDiskFreeBytes,
+		programFilesDir: detectProgramFilesDir,
+	}
+}
+
+func detectSystemDriveRoot() string {
+	sysRoot := strings.TrimSpace(os.Getenv("SystemRoot"))
+	if sysRoot == "" {
+		if winDir, err := windows.GetWindowsDirectory(); err == nil {
+			sysRoot = winDir
+		}
+	}
+	return normalizeDriveRoot(sysRoot)
+}
+
+func normalizeDriveRoot(path string) string {
+	vol := filepath.VolumeName(strings.TrimSpace(path))
+	if len(vol) == 2 && isASCIIAlpha(vol[0]) && vol[1] == ':' {
+		return strings.ToUpper(vol) + `\`
+	}
+	return ""
+}
+
+func queryDriveType(root string) uint32 {
+	ptr, err := windows.UTF16PtrFromString(root)
+	if err != nil {
+		return windows.DRIVE_UNKNOWN
+	}
+	return windows.GetDriveType(ptr)
+}
+
+func queryVolumeFlags(root string) (uint32, bool) {
+	ptr, err := windows.UTF16PtrFromString(root)
+	if err != nil {
+		return 0, false
+	}
+	var flags uint32
+	if err := windows.GetVolumeInformation(ptr, nil, 0, nil, nil, &flags, nil, 0); err != nil {
+		return 0, false
+	}
+	return flags, true
+}
+
+func queryDiskFreeBytes(root string) (uint64, bool) {
+	ptr, err := windows.UTF16PtrFromString(root)
+	if err != nil {
+		return 0, false
+	}
+	var freeAvail uint64
+	if err := windows.GetDiskFreeSpaceEx(ptr, &freeAvail, nil, nil); err != nil {
+		return 0, false
+	}
+	return freeAvail, true
+}
+
+func detectProgramFilesDir() string {
+	if pf := strings.TrimSpace(os.Getenv("ProgramFiles")); pf != "" {
+		return pf
+	}
+	if pf, err := windows.KnownFolderPath(windows.FOLDERID_ProgramFiles, 0); err == nil && pf != "" {
+		return pf
+	}
+	return fallbackProgramDir
+}
+
+func samePath(a, b string) bool {
+	ca := cleanInstallDir(a)
+	cb := cleanInstallDir(b)
+	return ca != "" && cb != "" && strings.EqualFold(ca, cb)
+}
+
+func isInsideOrEqualDir(target, base string) bool {
+	ct := cleanInstallDir(target)
+	cb := cleanInstallDir(base)
+	if ct == "" || cb == "" {
+		return false
+	}
+	if strings.EqualFold(ct, cb) {
+		return true
+	}
+	prefix := cb
+	if !strings.HasSuffix(prefix, `\`) {
+		prefix += `\`
+	}
+	return len(ct) > len(prefix) && strings.EqualFold(ct[:len(prefix)], prefix)
+}

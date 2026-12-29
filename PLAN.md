@@ -29,7 +29,7 @@ Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，�
 - 高亮与大文件：约 140 种语言按后缀自动匹配，可手动更换；新建文档默认按 Markdown 上色；超过 2 MB 自动关闭语法高亮以保持流畅；批处理（`.bat`、`.cmd`）为自行补充。
 - 编码与换行符：UTF-8、UTF-8 BOM、UTF-16 LE/BE、GBK，可转换，也可按另一种编码重新读取；CRLF、LF、CR 保存时沿用原文件写法。
 - Markdown 阅读模式：在标题栏切换“编辑 / 阅读”，或按 `Ctrl+E`；支持表格、任务清单、代码块上色与一键复制；桌面端支持相对路径本地图片（校验扩展名与文件头，上限 20 MB），外链仅允许 `http`、`https` 与 `mailto`。
-- Windows 集成：命令行参数打开（支持中文与空格路径）、单实例唤醒并新建标签页、Wails 原生文件拖放、NSIS 安装脚本注册“打开方式”但不改动默认程序。
+- Windows 集成：命令行参数打开（支持中文与空格路径）、单实例唤醒并新建标签页、Wails 原生文件拖放、Go 原生无边框安装与卸载程序（注册“打开方式”但不改动默认程序，零外部打包工具依赖）。
 - 查找替换、自动换行、行号、字号、浅色与深色；禁用 WebView2 页面缩放，由编辑器统一处理快捷键。
 
 ### 代码结构
@@ -40,7 +40,13 @@ app.go             Go 绑定方法（原始字节读写、原子保存、应用�
 atomic_*.go        Windows MoveFileEx 原子替换实现
 assets_*.go        桌面构建嵌入 frontend/dist，测试与绑定阶段使用空占位
 wails.json         Wails 项目与产物配置
-build/             图标、Windows 清单、版本信息与 NSIS 安装脚本（project.nsi、uninstall_pages.nsh）
+build/             图标、Windows 清单、版本信息与原生安装包构建脚本（build_installer.ps1）
+cmd/
+  installer/       Go 原生无边框安装程序入口、zlib 内嵌载荷（embedpayload 标签）与构建辅助工具
+  uninstaller/     Go 原生无边框卸载程序入口（支持 %TEMP% 副本重拉起与 /S /PURGE 静默卸载）
+internal/
+  setup/           纯 Go 安装/卸载核心（磁盘探测、互斥体检测、WebView2 引导、快捷方式、注册表与 COFF .syso 生成）
+  setupui/         纯 Go Win32 + DWM + GDI+ 无边框绿格稿纸卡片界面与 COM 目录选择器
 frontend/
   index.html       页面骨架
   src/
@@ -125,11 +131,13 @@ frontend/
    & "$(go env GOPATH)\bin\wails.exe" build
    ```
 
-   产物位于 `build/bin/foolscap.exe`。如需同时生成安装包，先安装 NSIS（确保 `makensis` 在 `PATH` 中），再运行：
+   产物位于 `build/bin/foolscap.exe`。如需构建自包含的 Windows 原生安装程序（无需安装 NSIS），在仓库根目录运行：
 
    ```powershell
-   & "$(go env GOPATH)\bin\wails.exe" build -nsis
+   pwsh -File build/windows/build_installer.ps1
    ```
+
+   脚本会依次构建主程序、生成带图标与 `PerMonitorV2` / `requireAdministrator` 清单的 `.syso` 资源、编译 `uninstall.exe`、以 zlib 最高压缩率打包内嵌载荷并输出 `build/bin/foolscap-amd64-installer.exe`，结束后自动清理临时 `.syso` 与暂存载荷。若 `build/bin/foolscap.exe` 已是最新，可追加 `-SkipWailsBuild`。
 
 ## 开发步骤
 
@@ -164,8 +172,10 @@ frontend/
 
 - 已支持命令行参数打开文件（含中文、空格路径）并自动去重过滤选项开关。
 - 已接入 `SingleInstanceLock`，再次打开文件时唤醒现有窗口（仅在最小化时还原，避免取消最大化）并在新标签页打开；实测第二实例转发耗时 **22 ms**。
-- 已编写 `build/windows/installer/project.nsi` 与 `uninstall_pages.nsh`（均含 UTF-8 BOM 与 `Unicode true`），首次安装默认优先选择首个可用非系统固定磁盘的纯英文目录（如 `D:\Foolscap`，单盘环境回退至 `C:\Program Files\Foolscap`，覆盖安装与 `/D=` 参数保留原路径，目录浏览自动追加 `\Foolscap`），使用 `SHELL_CONTEXT` 注册 `Applications\foolscap.exe` 与 33 种常见文本/代码后缀的 `OpenWithList` 并调用 `SHChangeNotify`，不改动用户默认程序；卸载向导提供运行实例互斥体检测、可选清理 `%AppData%\Foolscap` 草稿偏好与 WebView2 缓存（默认不勾选以保留草稿，静默卸载仅在 `/PURGE` 时清理），并按单文件与非递归 `RMDir` 安全清理安装目录。
-- 已在 Windows 11 上通过 NSIS v3.13 与 `wails build -nsis` 编译生成 `build/bin/foolscap-amd64-installer.exe`（约 **6.59 MiB**，`makensis` 零警告，安装与卸载界面中英文文案无乱码）。
+- 已用纯 Go 原生无边框安装与卸载程序完全替代 NSIS（零外部打包工具依赖、安装阶段不依赖 WebView2）：
+  - **安装与卸载核心（`internal/setup/`）**：首次安装默认优先选择首个可用非系统固定磁盘的纯英文目录（如 `D:\Foolscap`，单盘环境回退至 `C:\Program Files\Foolscap`，覆盖安装与 `/D=` 参数保留原路径，目录浏览自动追加 `\Foolscap`）；支持 `/S`、`/D=`、`/PURGE` 命令行开关；通过单实例互斥体拦截运行中主程序；自动检查并按需引导 WebView2；原子写入 `foolscap.exe` 与 `uninstall.exe`；通过 COM `IShellLinkW` 创建开始菜单与可选桌面快捷方式；注册 `HKLM\Software\Classes\Applications\foolscap.exe` 与 33 种常见文本/代码后缀的 `OpenWithList` 并调用 `SHChangeNotify`，不改动用户默认程序；卸载程序在交互模式下自动复制到 `%TEMP%` 重拉起并在退出时延迟自删（静默卸载延迟自删），可选清理 `%AppData%\Foolscap` 草稿偏好与 `%AppData%\foolscap.exe` WebView2 缓存（默认不勾选以保留草稿），并仅删除自身文件后非递归 `os.Remove` 清理安装目录；内置纯 Go AMD64 COFF `.syso` 生成器嵌入多尺寸 `icon.ico`、`PerMonitorV2` + `requireAdministrator` 清单与 `VS_VERSIONINFO`。
+  - **无边框绿格稿纸界面（`internal/setupui/`）**：基于 Win32 + DWM 圆角阴影 + 双缓冲 GDI+ 抗锯齿渲染（480×356 逻辑像素，支持 Per-Monitor DPI v2 与 `WM_DPICHANGED`，无闪烁）、严格复用 `tokens.css` 绿格稿纸色板与 `icon.svg` 矢量图标、调用现代 COM `IFileOpenDialog` 目录选择器并支持完整键盘导航。
+  - **构建产物（`cmd/installer/`、`cmd/uninstaller/`、`build/windows/build_installer.ps1`）**：已通过 `pwsh -File build/windows/build_installer.ps1` 在 Windows 11 上构建生成 `build/bin/foolscap-amd64-installer.exe`（`13,574,656 B` / 约 **12.95 MiB**，内嵌 zlib 压缩的 `foolscap.exe` 与 `uninstall.exe`，并在构建结束自动清理临时 `.syso` 与暂存载荷；无 `embedpayload` 标签时使用空占位，保证全新克隆下 `go vet ./...` 与 `go test ./...` 直接通过）。
 
 ### 第 4 步：真机检查与发布（部分完成，待交互手测与安装验证）
 
@@ -175,7 +185,7 @@ frontend/
     - **1 MB**（12,053 行，开启高亮）：JS 解析 **8.2 ms**，端到端开窗落盘 **1074 ms**（含 600 ms 防抖，净耗时约 **474 ms**），专用工作集 **120.55 MB**，关闭 **27 ms**。
     - **10 MB**（120,526 行，关闭高亮）：JS 解析 **59.0 ms**，端到端开窗落盘 **1469 ms**（净耗时约 **869 ms**），专用工作集 **263.17 MB**，关闭 **28 ms**。
     - **50 MB**（602,630 行，关闭高亮）：JS 解析 **302.3 ms**，端到端开窗落盘 **3293 ms**（净耗时约 **2693 ms**），专用工作集 **904.42 MB**，关闭 **37 ms**，未改动文档 `drafts.json` 仅 **276 B**。
-  - 安装包构建：已通过 `wails build -nsis` 生成 `build/bin/foolscap-amd64-installer.exe`（`6,914,614 B` / 约 `6.59 MiB`，默认优先非系统固定磁盘纯英文 `Foolscap` 目录，含卸载确认与运行检测向导页、按需清理用户数据及非递归清理 `$INSTDIR`）。
+  - 安装包构建：已通过 `pwsh -File build/windows/build_installer.ps1` 生成 Go 原生无边框绿格稿纸安装程序 `build/bin/foolscap-amd64-installer.exe`（`13,574,656 B` / 约 `12.95 MiB`，无需 NSIS，默认优先非系统固定磁盘纯英文 `Foolscap` 目录，含无边框卸载确认与运行检测页面、默认保留草稿并支持按需清理 `%AppData%\Foolscap`、非递归清理安装目录）。
 - **待人工验证**：
   - 交互 GUI 手测：标题栏鼠标拖动与 Aero Snap 贴边、100% / 150% / 200% 多屏 DPI 跨屏拖动、微软拼音输入法候选框位置、资源管理器直接拖放文件到窗口。
   - 实机运行 `build/bin/foolscap-amd64-installer.exe` 验证安装流程、右键“打开方式”菜单与卸载向导（运行中拦截提示、默认保留草稿与勾选清理 `%AppData%\Foolscap`）；未签名程序可能触发 SmartScreen 警告，发布说明中须写明。

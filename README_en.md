@@ -27,13 +27,13 @@ go install github.com/wailsapp/wails/v2/cmd/wails@latest
 & "$(go env GOPATH)\bin\wails.exe" build
 ```
 
-The built binary is written to `build/bin/foolscap.exe`; use `wails dev` for live desktop development. To build the Windows installer (registers Foolscap in "Open with" without changing default associations), install NSIS (`makensis`) and run:
+The built binary is written to `build/bin/foolscap.exe`; use `wails dev` for live desktop development. To build the native Go frameless Windows installer and uninstaller (registers Foolscap in "Open with" without changing default associations; no NSIS required), run from the repository root:
 
 ```powershell
-& "$(go env GOPATH)\bin\wails.exe" build -nsis
+pwsh -File build/windows/build_installer.ps1
 ```
 
-Unsigned binaries and installers may trigger a Windows SmartScreen warning.
+The installer is written to `build/bin/foolscap-amd64-installer.exe` (pass `-SkipWailsBuild` if `build/bin/foolscap.exe` is already up to date). Unsigned binaries and installers may trigger a Windows SmartScreen warning.
 
 ## Browser preview
 

@@ -512,27 +512,23 @@ func TestReadLocalImageSupportsAVIFAndBuildAssetsExist(t *testing.T) {
 		"build/windows/icon.ico",
 		"build/windows/info.json",
 		"build/windows/wails.exe.manifest",
-		"build/windows/installer/project.nsi",
+		"build/windows/build_installer.ps1",
+		"cmd/installer/main_windows.go",
+		"cmd/uninstaller/main_windows.go",
 	} {
 		if _, err := os.Stat(required); err != nil {
 			t.Fatalf("required packaging file %s missing: %v", required, err)
 		}
 	}
 
-	// 验证安装包使用 UTF-8 BOM（防止中文 Windows 下 makensis 按 ACP 误解析中文）且使用 SHELL_CONTEXT 注册“打开方式”
-	nsiBytes, err := os.ReadFile("build/windows/installer/project.nsi")
+	// 验证安装包构建脚本开启 embedpayload 并自动清理暂存载荷与 .syso 文件
+	scriptBytes, err := os.ReadFile("build/windows/build_installer.ps1")
 	if err != nil {
-		t.Fatalf("read project.nsi failed: %v", err)
+		t.Fatalf("read build_installer.ps1 failed: %v", err)
 	}
-	if !bytes.HasPrefix(nsiBytes, []byte{0xef, 0xbb, 0xbf}) {
-		t.Fatalf("project.nsi must start with UTF-8 BOM so makensis parses Chinese strings as UTF-8")
-	}
-	nsiText := string(nsiBytes)
-	if strings.Contains(nsiText, "WriteRegStr HKCU") || strings.Contains(nsiText, "DeleteRegKey HKCU") {
-		t.Fatalf("project.nsi should use SHELL_CONTEXT instead of hardcoded HKCU")
-	}
-	if !strings.Contains(nsiText, "WriteRegStr SHELL_CONTEXT") || !strings.Contains(nsiText, "DeleteRegKey SHELL_CONTEXT") {
-		t.Fatalf("project.nsi must register and unregister OpenWith keys via SHELL_CONTEXT")
+	scriptText := string(scriptBytes)
+	if !strings.Contains(scriptText, "embedpayload") || !strings.Contains(scriptText, "finally") {
+		t.Fatalf("build_installer.ps1 must build with embedpayload tag and clean temp files in finally")
 	}
 }
 

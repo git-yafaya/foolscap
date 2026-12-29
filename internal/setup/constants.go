@@ -1,0 +1,97 @@
+// 本文件定义稿纸安装与卸载流程共用的元数据常量、错误标识与公开配置类型。
+package setup
+
+import "errors"
+
+const (
+	// AppName 为产品中文名称，用于界面展示、快捷方式与卸载注册表。
+	AppName = "稿纸"
+	// CompanyName 为纯英文目录与发布者标识，用于安装路径避免中文路径问题。
+	CompanyName = "Foolscap"
+	// ExeName 为主程序可执行文件名。
+	ExeName = "foolscap.exe"
+	// UninstallExeName 为卸载程序可执行文件名。
+	UninstallExeName = "uninstall.exe"
+	// Version 为当前产品版本号。
+	Version = "0.1.0"
+	// Copyright 为版本信息中的版权声明。
+	Copyright = "Copyright © Foolscap Contributors"
+	// AppDescription 为快捷方式与文件版本信息的简短描述。
+	AppDescription = "面向 Windows 的简洁文本编辑器"
+	// UninstallRegKey 为 Windows“已安装的应用”注册表子键路径。
+	UninstallRegKey = `Software\Microsoft\Windows\CurrentVersion\Uninstall\Foolscap稿纸`
+	// SingleInstanceMutex 为 Wails v2 单实例锁在 Windows 下创建的命名互斥体名称。
+	SingleInstanceMutex = "wails-app-foolscap-d8e1a9b2-7c4e-4f2a-9b5a-1c3d5e7f9a0bsim"
+	// AppDataDirName 为 %AppData% 下保存草稿与个人偏好的目录名。
+	AppDataDirName = "Foolscap"
+
+	// ExitCodeRunning 表示静默模式下检测到稿纸正在运行而中止的退出码。
+	ExitCodeRunning = 2
+)
+
+// ErrAppRunning 表示检测到稿纸正在运行，无法覆盖或删除程序文件。
+var ErrAppRunning = errors.New("稿纸正在运行，请先关闭窗口以保存草稿后再试。")
+
+// OpenWithExtensions 为注册到右键“打开方式”候选列表的 33 种文本与代码后缀。
+var OpenWithExtensions = []string{
+	".txt",
+	".md",
+	".markdown",
+	".json",
+	".yaml",
+	".yml",
+	".toml",
+	".ini",
+	".cfg",
+	".conf",
+	".log",
+	".csv",
+	".xml",
+	".html",
+	".css",
+	".js",
+	".mjs",
+	".ts",
+	".tsx",
+	".jsx",
+	".py",
+	".go",
+	".rs",
+	".c",
+	".h",
+	".cpp",
+	".java",
+	".cs",
+	".sh",
+	".bat",
+	".cmd",
+	".ps1",
+	".sql",
+}
+
+// InstallCLIArgs 表示安装程序命令行参数的解析结果。
+type InstallCLIArgs struct {
+	Silent     bool
+	InstallDir string
+}
+
+// UninstallCLIArgs 表示卸载程序命令行参数的解析结果。
+type UninstallCLIArgs struct {
+	Silent         bool
+	PurgeUserData  bool
+	RunFromTemp    bool
+	OrigInstallDir string
+}
+
+// InstallOptions 表示执行安装时的配置选项。
+type InstallOptions struct {
+	InstallDir       string
+	DesktopShortcut  bool
+	RegisterOpenWith bool
+}
+
+// UninstallOptions 表示执行卸载时的配置选项。
+type UninstallOptions struct {
+	InstallDir    string
+	PurgeUserData bool
+}

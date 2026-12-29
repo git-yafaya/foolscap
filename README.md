@@ -27,13 +27,13 @@ go install github.com/wailsapp/wails/v2/cmd/wails@latest
 & "$(go env GOPATH)\bin\wails.exe" build
 ```
 
-生成的程序位于 `build/bin/foolscap.exe`；开发调试可使用 `wails dev`。如需打包 Windows 安装程序（含右键“打开方式”注册，不修改默认程序），先安装 NSIS（`makensis`）再执行：
+生成的程序位于 `build/bin/foolscap.exe`；开发调试可使用 `wails dev`。如需打包 Windows 原生安装程序（含右键“打开方式”注册与无边框安装/卸载向导，不修改默认程序，无需安装 NSIS），在仓库根目录执行：
 
 ```powershell
-& "$(go env GOPATH)\bin\wails.exe" build -nsis
+pwsh -File build/windows/build_installer.ps1
 ```
 
-未签名的可执行文件与安装包在首次运行时可能触发 Windows SmartScreen 提示。
+生成的安装包位于 `build/bin/foolscap-amd64-installer.exe`（若 `build/bin/foolscap.exe` 已是最新，可追加 `-SkipWailsBuild`）。未签名的可执行文件与安装包在首次运行时可能触发 Windows SmartScreen 提示。
 
 ## 浏览器预览
 
