@@ -10,7 +10,7 @@
 ![Platform](https://img.shields.io/badge/platform-Windows%2010%20%2F%2011%20%28x64%29-2f7a5c)
 [![License](https://img.shields.io/github/license/git-yafaya/foolscap)](LICENSE)
 
-<img src="docs/screenshot.jpg" width="760" alt="Foolscap in its default light theme showing a Markdown document, highlighted code block, and always-on-top pin button">
+<img src="docs/screenshot.jpg" width="760" alt="Foolscap in its default light theme showing rich Markdown syntax highlighting, highlighted code block, and always-on-top pin button">
 
 </div>
 
@@ -20,33 +20,40 @@ A quiet text editor for Windows: open and write in an uncluttered window, with b
 
 Runs on 64-bit Windows 10 and Windows 11. Download `foolscap-<version>-amd64-installer.exe` from [GitHub Releases](https://github.com/git-yafaya/foolscap/releases/latest) and run it.
 
-By default, the installer only adds Foolscap to the "Open with" menu without changing your default programs. You can optionally set it as the default app for common text and Markdown files during setup (original associations are restored on uninstall). In-app update checks, a structured What's New dialog, and silent upgrades are built in, preserving existing drafts and preferences.
+By default, the installer only adds Foolscap to the "Open with" menu without changing your default programs. You can optionally set it as the default app for common text and Markdown files during setup (original associations are restored on uninstall). In-app update checks, a structured What's New dialog, and one-click silent upgrades are built into the About dialog, preserving existing drafts and preferences.
 
 > The installer is currently unsigned. If Windows SmartScreen warns you on first run, choose **More info**, then **Run anyway**.
 
 ## Features
 
-- **Open and write**: No cluttered toolbars. Unsaved drafts stay across restarts and restore automatically; external edits trigger a prompt before saving, and writes abort rather than corrupting files when characters cannot be encoded.
-- **Syntax highlighting & encodings**: Auto-matches ~140 languages by extension and disables highlighting above 2 MB to stay responsive; switch `UTF-8` (with/without BOM), `UTF-16 LE/BE`, `GBK`, and `CRLF` / `LF` / `CR` directly in the status bar.
-- **Markdown reading view**: Press `Ctrl+E` or toggle from the title bar for a clean reading view with tables, task lists, highlighted code blocks with one-click copy, and relative local images.
-- **Paper & ink themes**: 5 built-in light/dark themes (Foolscap, Ivory, Rice Paper, Moonlight, Snow) switched live from a custom-drawn dropdown in the main menu, plus a custom 3-color palette (paper, ink, accent) with live WCAG contrast preview.
-- **Thoughtful desktop details**: Always-on-top window pin, double-click title bar to maximize / triple-click to snap to the nearest half-screen, "Open with" and optional default-app integration, single-instance focus, in-app auto-updates, and a built-in release notes dialog.
+- **Layered syntax highlighting & universal reading mode**: Auto-matches ~140 languages with distinct hues for functions, properties/attributes, control vs declaration keywords, regexes/escapes, decorators/macros, and operators. Markdown edit mode uses iA Writer-style static micro-rendering: syntax marks stay visible yet softly recede, while `H1`–`H6` step cleanly across 6 colors, sizes, and `#` mark badges (with H1/H2 dividers), alongside crisp CJK bold, italic, bold-italic, strikethrough, semi-transparent inline `` `code` `` pills, dimmed completed `[x]` tasks, embedded HTML tags, blockquote bars, and GFM table headers. Press `Ctrl+E` or toggle from the title bar to enter **Reading Mode** on any file: formatted Markdown (with relative local images and clickable local file links + `#heading` anchor jumps), centered read-only highlighted code with one-click copy, or a quiet centered plain-text view.
+- **Calm menu & Display submenu**: Title bar and tabs share one quiet strip with no cluttered toolbars. The top-left main menu folds font, font size, system/light/dark appearance, and 5 built-in light/dark paper-and-ink themes (Foolscap, Ivory, Rice Paper, Moonlight, Snow) into a compact **Display** submenu with custom-drawn dropdowns, plus a custom 3-color palette (paper, ink, accent) with live WCAG contrast checks.
+- **On-demand open-source fonts & custom font picker**: Keeps the installer slim with zero bundled font bloat. **Display → Font** curates 4 commercial-free `SIL OFL 1.1` fonts (LXGW WenKai Mono, LXGW Neo ZhiSong, JetBrains Mono, IBM Plex Mono) downloaded only after confirmation and cached offline in `%AppData%\Foolscap\fonts\`, alongside a **Custom Font…** picker to search and live-preview installed system fonts or import local `.ttf` / `.otf` / `.woff2` files.
+- **File safety & local drafts**: Files larger than 2 MB skip syntax highlighting in both edit and reading modes to stay responsive. Search languages, convert or reopen `UTF-8` (with/without BOM), `UTF-16 LE/BE`, and `GBK`, or switch `CRLF` / `LF` / `CR` from the status bar. Undecodable files stay read-only, writes abort when characters cannot be encoded, external edits trigger a prompt before saving, and unsaved drafts persist in `%AppData%\Foolscap`.
+- **Thoughtful desktop integration & About / What's New**: Always-on-top window pin, double-click title bar to maximize / triple-click to snap to the nearest half-screen, middle-click tab close, horizontal wheel scrolling on the tab bar, native file drag-and-drop, and single-instance focus. The **About** dialog brings together version info, auto-update toggle, manual update checks, and the structured 2-column **What's New** dialog that opens automatically after upgrades.
 
-| Ivory · Reading View & Theme Dropdown | Dark Mode · Syntax Highlighting |
+| Ivory · Reading View & Display Submenu | Dark Mode · Python Syntax Highlighting |
 | :---: | :---: |
-| <img src="docs/theme-ivory.jpg" alt="Ivory light theme in Markdown reading view with the main menu and custom-drawn theme dropdown expanded"> | <img src="docs/theme-dark.jpg" alt="Dark mode with Python syntax highlighting"> |
+| <img src="docs/theme-ivory.jpg" alt="Ivory light theme in Markdown reading view with the top-left main menu, Display submenu (Font, Size, Appearance, Theme), and custom-drawn theme dropdown open"> | <img src="docs/theme-dark.jpg" alt="Dark mode with Python syntax highlighting"> |
+
+| About Foolscap · Version & Auto-Updates | What's New · Structured 2-Column Cards |
+| :---: | :---: |
+| <img src="docs/about-updates.jpg" alt="About Foolscap dialog showing version info, data folder, project links, auto-update toggle, What's New, and Check for Updates buttons"> | <img src="docs/whats-new.jpg" alt="Structured What's New dialog showing version transition cards, upgrade notes, and a 2-column feature card grid"> |
 
 ## Shortcuts & Window Actions
 
 | Action | Shortcut / Gesture |
 | --- | --- |
 | New tab | `Ctrl+N` / `Ctrl+T` |
-| Open file | `Ctrl+O` |
+| Open file | `Ctrl+O` or drag & drop files onto the window |
 | Save / Save as | `Ctrl+S` / `Ctrl+Shift+S` |
-| Close tab | `Ctrl+W` |
-| Switch tabs | `Ctrl+Tab` / `Ctrl+Shift+Tab` |
-| Toggle Markdown edit / reading view | `Ctrl+E` |
-| Find / Replace | `Ctrl+F` / `Ctrl+H` |
+| Close tab | `Ctrl+W` or **middle-click** a tab |
+| Switch tabs | `Ctrl+Tab` / `Ctrl+Shift+Tab` (mouse wheel scrolls the tab strip) |
+| Toggle edit / reading mode (all files) | `Ctrl+E` |
+| Find / Replace | `Ctrl+F` / `Ctrl+H` (`Esc` closes the panel) |
+| Find next / previous | `F3` / `Shift+F3` (`Enter` / `Shift+Enter` inside find box) |
+| Select next occurrence (multi-cursor) | `Ctrl+D` |
+| Indent / outdent | `Tab` / `Shift+Tab` |
 | Zoom in / out / reset font size | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` |
 | Maximize / restore window | **Double-click** empty title bar |
 | Snap to nearest left / right half-screen | **Triple-click** empty title bar |
