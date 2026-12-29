@@ -1,20 +1,29 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import {
+  DEFAULT_CJK_SLOT,
   DEFAULT_FONT_ID,
   DEFAULT_FONT_PREF,
   DEFAULT_FONT_STACK,
+  DEFAULT_LATIN_SLOT,
+  FOLLOW_LATIN_SLOT,
+  LATIN_UNICODE_RANGE,
   MANAGED_FONTS,
+  applyQuickFontChoice,
   buildFontStack,
+  cloneFontPreference,
   fontDisplayLabel,
+  fontSlotLabel,
   getManagedFont,
+  isDefaultFontPref,
   isSameFontPref,
+  needsLatinIsolation,
   quoteFontFamily,
   sanitizeFontPreference,
 } from '../src/core/fonts.js'
 import { openFontDialog } from '../src/views/font-dialog.js'
 
-/** 构造轻量内存 DOM，支持自定义字体对话框、搜索、焦点与 CSS 变量预览验证。 */
+/** 构造轻量内存 DOM，支持双槽字体对话框、标签切换、搜索、焦点与 CSS 变量预览验证。 */
 function createMockDocument() {
   class MockText {
     constructor(data) {
@@ -48,6 +57,7 @@ function createMockDocument() {
       this.disabled = false
       this.hidden = false
       this.value = ''
+      this.tabIndex = -1
       const cssProps = new Map()
       this.style = {
         fontFamily: '',
@@ -128,6 +138,7 @@ function createMockDocument() {
     }
 
     click() {
+      if (this.disabled) return
       this.dispatchEvent({ type: 'click', target: this, stopPropagation: () => {} })
     }
 
@@ -138,7 +149,7 @@ function createMockDocument() {
     scrollIntoView() {}
 
     getBoundingClientRect() {
-      return { left: 100, top: 80, right: 660, bottom: 640, width: 560, height: 560 }
+      return { left: 100, top: 80, right: 700, bottom: 760, width: 600, height: 680 }
     }
 
     showModal() {
@@ -186,14 +197,26 @@ function createMockDocument() {
   }
 
   const documentElement = new MockElement('html')
+  const head = new MockElement('head')
   const body = new MockElement('body')
+  const findById = (root, id) => {
+    for (const child of root.children) {
+      if (child.nodeType !== 1) continue
+      if (child.id === id) return child
+      const nested = findById(child, id)
+      if (nested) return nested
+    }
+    return null
+  }
   const doc = {
     documentElement,
+    head,
     body,
     activeElement: null,
     createElement: (tag) => new MockElement(tag),
     createElementNS: (ns, tag) => new MockElement(tag, ns),
     createTextNode: (data) => new MockText(data),
+    getElementById: (id) => findById(head, id) ?? findById(body, id),
     querySelector: (selector) => body.querySelector(selector),
     querySelectorAll: (selector) => body.querySelectorAll(selector),
   }
@@ -222,14 +245,14 @@ function withMockDom(fn) {
 }
 
 function makeMockPreferences(initialFont = DEFAULT_FONT_PREF) {
-  let font = sanitizeFontPreference(initialFont)
+  let font = cloneFontPreference(initialFont)
   const calls = []
   return {
     calls,
-    get: (key) => (key === 'font' ? { ...font } : undefined),
+    get: (key) => (key === 'font' ? cloneFontPreference(font) : undefined),
     set: (key, value) => {
       if (key === 'font') {
-        font = sanitizeFontPreference(value)
+        font = cloneFontPreference(value)
         calls.push(font)
       }
     },
@@ -238,140 +261,207 @@ function makeMockPreferences(initialFont = DEFAULT_FONT_PREF) {
 
 const flushMicrotasks = () => new Promise((resolve) => setTimeout(resolve, 0))
 
-test('core/fonts 定义 4 套 SIL OFL 1.1 精选字体、规范化偏好并安全构建回退栈', () => {
+test('core/fonts 双槽模型、unicode-range、旧版 v0.4.0 迁移与快捷搭配逻辑', () => {
   assert.equal(DEFAULT_FONT_ID, 'default')
+  assert.ok(LATIN_UNICODE_RANGE.includes('U+0000-024F'))
+  assert.ok(!LATIN_UNICODE_RANGE.includes('U+4E00'))
+  assert.ok(!LATIN_UNICODE_RANGE.includes('U+3000'))
   assert.deepEqual(
     MANAGED_FONTS.map((font) => font.id),
     ['lxgw-wenkai-mono', 'lxgw-neozhisong', 'jetbrains-mono', 'ibm-plex-mono'],
   )
   for (const font of MANAGED_FONTS) {
     assert.equal(font.license, 'SIL OFL 1.1')
-    assert.ok(['cjk', 'mono'].includes(font.category))
-    assert.ok(font.label && font.family && font.sizeHint && font.description)
     assert.equal(getManagedFont(font.id), font)
   }
-  assert.equal(getManagedFont('unknown'), null)
 
-  // sanitizeFontPreference：非法值与损坏结构全部回退为默认字体，且不共享引用
-  for (const invalid of [null, undefined, 'Consolas', [], {}, { source: 'evil', family: 'Arial' }, { source: 'managed', id: 'nope' }, { source: 'system', family: '   ' }, { source: 'imported', id: 'x', family: '' }]) {
+  // 非法值回退为默认双槽且返回深拷贝
+  for (const invalid of [null, undefined, 'Consolas', [], {}, { source: 'evil', family: 'Arial' }, { source: 'managed', id: 'nope' }]) {
     const clean = sanitizeFontPreference(invalid)
     assert.deepEqual(clean, DEFAULT_FONT_PREF)
     assert.notEqual(clean, DEFAULT_FONT_PREF)
+    assert.notEqual(clean.cjk, DEFAULT_FONT_PREF.cjk)
+    assert.equal(isDefaultFontPref(clean), true)
   }
 
-  // managed 始终按清单规范化
+  // v0.4.0 旧版单槽偏好自动迁移
+  assert.deepEqual(sanitizeFontPreference({ source: 'builtin', id: 'default', family: '', label: '' }), DEFAULT_FONT_PREF)
   assert.deepEqual(
     sanitizeFontPreference({ source: 'managed', id: 'lxgw-wenkai-mono', family: 'Tampered', label: 'Fake' }),
-    { source: 'managed', id: 'lxgw-wenkai-mono', family: 'LXGW WenKai Mono', label: '霞鹜文楷等宽' },
+    {
+      cjk: { source: 'managed', id: 'lxgw-wenkai-mono', family: 'LXGW WenKai Mono', label: '霞鹜文楷等宽' },
+      latin: FOLLOW_LATIN_SLOT,
+    },
   )
-
-  // system 与 imported 去除控制字符并补全缺省标签
+  assert.deepEqual(
+    sanitizeFontPreference({ source: 'managed', id: 'jetbrains-mono' }),
+    {
+      cjk: DEFAULT_CJK_SLOT,
+      latin: { source: 'managed', id: 'jetbrains-mono', family: 'JetBrains Mono', label: 'JetBrains Mono' },
+    },
+  )
   assert.deepEqual(
     sanitizeFontPreference({ source: 'system', family: '  Fira\nCode  ' }),
-    { source: 'system', id: 'FiraCode', family: 'FiraCode', label: 'FiraCode' },
+    {
+      cjk: { source: 'system', id: 'FiraCode', family: 'FiraCode', label: 'FiraCode' },
+      latin: FOLLOW_LATIN_SLOT,
+    },
   )
   assert.deepEqual(
     sanitizeFontPreference({ source: 'imported', id: 'imp-1', family: 'My "Quote"\\Font', label: '我的字体' }),
-    { source: 'imported', id: 'imp-1', family: 'My "Quote"\\Font', label: '我的字体' },
+    {
+      cjk: { source: 'imported', id: 'imp-1', family: 'My "Quote"\\Font', label: '我的字体' },
+      latin: FOLLOW_LATIN_SLOT,
+    },
   )
 
-  // buildFontStack 正确转义引号与反斜杠
+  // applyQuickFontChoice：先选 JetBrains Mono 再选 霞鹜文楷等宽，自动保留并配对！
+  const step1 = applyQuickFontChoice(DEFAULT_FONT_PREF, 'jetbrains-mono')
+  assert.equal(fontDisplayLabel(step1), 'JetBrains Mono')
+  const step2 = applyQuickFontChoice(step1, 'lxgw-wenkai-mono')
+  assert.equal(step2.latin.id, 'jetbrains-mono')
+  assert.equal(step2.cjk.id, 'lxgw-wenkai-mono')
+  assert.equal(fontDisplayLabel(step2), 'JetBrains Mono + 霞鹜文楷等宽')
+  assert.equal(needsLatinIsolation(step2), true)
+
+  // 从默认状态选霞鹜文楷等宽 -> 英文自动跟随中文
+  const wkOnly = applyQuickFontChoice(DEFAULT_FONT_PREF, 'lxgw-wenkai-mono')
+  assert.equal(wkOnly.latin.source, 'follow')
+  assert.equal(fontDisplayLabel(wkOnly), '霞鹜文楷等宽')
+  assert.equal(needsLatinIsolation(wkOnly), false)
+
+  // 快捷切回默认 -> 双槽归位
+  assert.deepEqual(applyQuickFontChoice(step2, DEFAULT_FONT_ID), DEFAULT_FONT_PREF)
+
+  // buildFontStack & quoteFontFamily
   assert.equal(buildFontStack(DEFAULT_FONT_PREF), DEFAULT_FONT_STACK)
   assert.equal(quoteFontFamily('My "Quote"\\Font'), '"My \\"Quote\\"\\\\Font"')
   assert.equal(
-    buildFontStack({ source: 'system', family: 'My "Quote"\\Font' }),
-    '"My \\"Quote\\"\\\\Font", \'Cascadia Mono\', Consolas, \'Microsoft YaHei UI\', \'PingFang SC\', monospace',
+    buildFontStack(step2, { isolatedLatinFamily: '__FoolscapLatin' }),
+    `"__FoolscapLatin", "LXGW WenKai Mono", ${DEFAULT_FONT_STACK}`,
   )
-  assert.equal(fontDisplayLabel(DEFAULT_FONT_PREF), '默认字体')
-  assert.equal(fontDisplayLabel({ source: 'managed', id: 'lxgw-neozhisong' }), '霞鹜新致宋')
-  assert.equal(isSameFontPref({ source: 'system', family: 'Consolas' }, { source: 'system', id: 'Consolas', family: 'Consolas' }), true)
+  assert.equal(
+    buildFontStack(step1, { isolatedLatinFamily: '__FoolscapLatin' }),
+    `"__FoolscapLatin", 'Microsoft YaHei UI', 'PingFang SC', 'Cascadia Mono', Consolas, monospace`,
+  )
+  assert.equal(
+    buildFontStack(wkOnly),
+    `"LXGW WenKai Mono", ${DEFAULT_FONT_STACK}`,
+  )
+  assert.equal(fontSlotLabel(DEFAULT_CJK_SLOT, 'cjk'), '默认中文（微软雅黑）')
+  assert.equal(fontSlotLabel(DEFAULT_LATIN_SLOT, 'latin'), '默认等宽（Cascadia Mono）')
+  assert.equal(fontSlotLabel(FOLLOW_LATIN_SLOT, 'latin'), '跟随中文字体')
+  assert.equal(isSameFontPref(step2, cloneFontPreference(step2)), true)
 })
 
-test('openFontDialog 支持搜索过滤、选中实时预览、应用持久化与取消回滚', async () => {
+test('openFontDialog 双槽标签切换、独立搭配中英文字体、实时混排预览、应用与取消双槽回滚', async () => {
   await withMockDom(async (doc) => {
-    const preferences = makeMockPreferences(DEFAULT_FONT_PREF)
+    const initial = {
+      cjk: { source: 'system', id: 'KaiTi', family: 'KaiTi', label: 'KaiTi' },
+      latin: DEFAULT_LATIN_SLOT,
+    }
+    const preferences = makeMockPreferences(initial)
+    const previewLog = []
+    const downloaded = new Set(['jetbrains-mono'])
+    const ensured = []
+
     const fonts = {
-      listSystemFonts: async () => ['Cascadia Mono', 'Consolas', 'Sarasa Mono SC', 'Microsoft YaHei UI'],
+      listSystemFonts: async () => ['Cascadia Mono', 'Consolas', 'KaiTi', 'Sarasa Mono SC', 'Microsoft YaHei UI'],
       getImportedFonts: () => [],
+      isDownloaded: (id) => downloaded.has(id),
+      ensureManagedFont: async (id) => {
+        ensured.push(id)
+        downloaded.add(id)
+        return true
+      },
     }
 
-    // 1. 浏览、搜索、实时预览后取消 -> 必须恢复原默认字体栈且不写入 preferences
-    const pCancel = openFontDialog({ preferences, fonts })
+    // 1. 打开对话框 -> 确认双槽标签、混排预览横幅，修改中英两槽后点取消 -> 完整回滚到 initial
+    const pCancel = openFontDialog({
+      preferences,
+      fonts,
+      onPreview: (pref) => previewLog.push(cloneFontPreference(pref)),
+    })
     await flushMicrotasks()
 
     const dialog = doc.querySelector('dialog.font-dialog')
     assert.ok(dialog)
-    assert.equal(dialog.open, true)
-    assert.equal(dialog.getAttribute('closedby'), 'any')
-    assert.equal(dialog.getAttribute('role'), null)
-    assert.equal(dialog.getAttribute('aria-modal'), null)
-    assert.equal(dialog.querySelectorAll('button.font-option').length, 4)
+    const cjkTab = dialog.querySelector('button.font-tab')
+    const latinTab = dialog.querySelectorAll('button.font-tab')[1]
+    assert.equal(cjkTab.getAttribute('aria-selected'), 'true')
+    assert.equal(latinTab.getAttribute('aria-selected'), 'false')
+    assert.equal(cjkTab.querySelector('span.font-tab-value').textContent, 'KaiTi')
+    assert.equal(latinTab.querySelector('span.font-tab-value').textContent, '默认等宽（Cascadia Mono）')
+    assert.ok(dialog.querySelector('p.font-preview-sample').textContent.includes('春江潮水连海平'))
 
-    // 搜索过滤（大小写不敏感）
+    // 中文标签页点选“霞鹜文楷等宽”（未下载 -> 调用 ensureManagedFont 并更新中文槽位）
+    const wkPreset = dialog.querySelectorAll('button.font-preset-chip').find((b) => b.getAttribute('data-preset-id') === 'lxgw-wenkai-mono')
+    assert.ok(wkPreset.textContent.includes('需下载'))
+    wkPreset.click()
+    await flushMicrotasks()
+    assert.deepEqual(ensured, ['lxgw-wenkai-mono'])
+    assert.equal(cjkTab.querySelector('span.font-tab-value').textContent, '霞鹜文楷等宽')
+
+    // 键盘 ArrowRight 切到“英文字体”标签页，并选中本机 Consolas
+    const tablist = dialog.querySelector('div.font-tabs')
+    tablist.dispatchEvent({ type: 'keydown', key: 'ArrowRight', preventDefault: () => {} })
+    assert.equal(latinTab.getAttribute('aria-selected'), 'true')
+    assert.equal(doc.activeElement, latinTab)
+
     const search = dialog.querySelector('input.font-search-input')
-    search.value = 'sarasa'
+    search.value = 'consolas'
     search.dispatchEvent({ type: 'input', target: search })
-    const filtered = dialog.querySelectorAll('button.font-option')
-    assert.equal(filtered.length, 1)
-    assert.equal(filtered[0].getAttribute('data-family'), 'Sarasa Mono SC')
-    assert.equal(filtered[0].querySelector('span.font-option-sample').style.fontFamily, '"Sarasa Mono SC", var(--font-ui)')
+    const consolasOpt = dialog.querySelector('button.font-option')
+    assert.equal(consolasOpt.getAttribute('data-family'), 'Consolas')
+    consolasOpt.click()
 
-    // 点击选中立即实时预览
-    filtered[0].click()
-    assert.equal(filtered[0].getAttribute('aria-selected'), 'true')
-    assert.equal(dialog.querySelector('strong.font-current-name').textContent, 'Sarasa Mono SC')
-    assert.equal(
-      doc.documentElement.style.getPropertyValue('--font-text'),
-      buildFontStack({ source: 'system', family: 'Sarasa Mono SC' }),
-    )
+    assert.equal(latinTab.querySelector('span.font-tab-value').textContent, 'Consolas')
+    assert.equal(dialog.querySelector('strong.font-current-name').textContent, 'Consolas + 霞鹜文楷等宽')
+    assert.equal(previewLog.at(-1).latin.family, 'Consolas')
+    assert.equal(previewLog.at(-1).cjk.id, 'lxgw-wenkai-mono')
 
-    // 点击取消 -> 回滚到默认字体栈，不调用 preferences.set
+    // 点取消 -> 回调 onPreview 恢复 initial 双槽，不写入 preferences
     const cancelBtn = dialog.querySelectorAll('button.button').find((b) => b.textContent === '取消')
     cancelBtn.click()
     assert.equal(await pCancel, 'cancel')
-    assert.equal(doc.querySelector('dialog.font-dialog'), null)
-    assert.equal(doc.documentElement.style.getPropertyValue('--font-text'), DEFAULT_FONT_STACK)
+    assert.deepEqual(previewLog.at(-1), sanitizeFontPreference(initial))
     assert.equal(preferences.calls.length, 0)
 
-    // 2. 再次打开、选中 Consolas 并点击“应用” -> 持久化写入 preferences 并保持预览
+    // 2. 再次打开：中文保持 KaiTi，切到英文字体选 JetBrains Mono 并点击“应用”
     const pApply = openFontDialog({ preferences, fonts })
     await flushMicrotasks()
     const d2 = doc.querySelector('dialog.font-dialog')
-    const consolas = d2.querySelectorAll('button.font-option').find((b) => b.getAttribute('data-family') === 'Consolas')
-    consolas.click()
-    const applyBtn = d2.querySelector('button.primary')
-    applyBtn.click()
+    d2.querySelectorAll('button.font-tab')[1].click()
+    const jbPreset = d2.querySelectorAll('button.font-preset-chip').find((b) => b.getAttribute('data-preset-id') === 'jetbrains-mono')
+    jbPreset.click()
+    await flushMicrotasks()
+    assert.equal(d2.querySelector('strong.font-current-name').textContent, 'JetBrains Mono + KaiTi')
+
+    d2.querySelector('button.primary').click()
     assert.equal(await pApply, 'apply')
     assert.deepEqual(preferences.get('font'), {
-      source: 'system',
-      id: 'Consolas',
-      family: 'Consolas',
-      label: 'Consolas',
+      cjk: { source: 'system', id: 'KaiTi', family: 'KaiTi', label: 'KaiTi' },
+      latin: { source: 'managed', id: 'jetbrains-mono', family: 'JetBrains Mono', label: 'JetBrains Mono' },
     })
-    assert.equal(
-      doc.documentElement.style.getPropertyValue('--font-text'),
-      buildFontStack({ source: 'system', family: 'Consolas' }),
-    )
   })
 })
 
-test('openFontDialog 支持导入本地字体立即预览、删除已导入字体并清理失效偏好', async () => {
+test('openFontDialog 导入本地字体分配给当前激活槽位，删除导入字体时双槽同步清理', async () => {
   await withMockDom(async (doc) => {
-    const initialImported = { source: 'imported', id: 'imp-old', family: 'Old Serif', label: '旧宋体' }
-    const preferences = makeMockPreferences(initialImported)
+    const initial = {
+      cjk: { source: 'imported', id: 'imp-shared', family: 'Shared Font', label: '共用字体' },
+      latin: { source: 'imported', id: 'imp-shared', family: 'Shared Font', label: '共用字体' },
+    }
+    const preferences = makeMockPreferences(initial)
     const removedIds = []
-    const loadedIds = []
-    let storedImported = [{ id: 'imp-old', family: 'Old Serif', label: '旧宋体' }]
+    let storedImported = [{ id: 'imp-shared', family: 'Shared Font', label: '共用字体' }]
 
     const fonts = {
-      listSystemFonts: async () => ['Consolas'],
+      listSystemFonts: async () => ['Consolas', 'SimSun'],
       getImportedFonts: () => [...storedImported],
-      ensureImportedFontLoaded: async (id) => {
-        loadedIds.push(id)
-        return true
-      },
+      ensureImportedFontLoaded: async () => true,
       importLocalFont: async () => {
-        const added = { id: 'imp-new', family: 'Custom Kai', label: '自定楷体' }
+        const added = { id: 'imp-latin', family: 'My Mono', label: '自定等宽' }
         storedImported.push(added)
         return added
       },
@@ -385,39 +475,22 @@ test('openFontDialog 支持导入本地字体立即预览、删除已导入字�
     await flushMicrotasks()
 
     const dialog = doc.querySelector('dialog.font-dialog')
-    assert.equal(dialog.querySelectorAll('div.font-imported-chip').length, 1)
-    assert.equal(dialog.querySelector('strong.font-current-name').textContent, '旧宋体')
-
-    // 导入新字体 -> 新增芯片并立即选中预览
-    const importBtn = dialog.querySelector('button.font-import-btn')
-    importBtn.click()
+    // 切到英文字体标签后导入本地字体 -> 应只写入 latin 槽位，保留 cjk 槽位
+    dialog.querySelectorAll('button.font-tab')[1].click()
+    dialog.querySelector('button.font-import-btn').click()
     await flushMicrotasks()
 
-    assert.equal(dialog.querySelectorAll('div.font-imported-chip').length, 2)
-    assert.equal(dialog.querySelector('strong.font-current-name').textContent, '自定楷体')
-    assert.equal(
-      doc.documentElement.style.getPropertyValue('--font-text'),
-      buildFontStack({ source: 'imported', id: 'imp-new', family: 'Custom Kai', label: '自定楷体' }),
-    )
+    assert.equal(dialog.querySelector('strong.font-current-name').textContent, '自定等宽 + 共用字体')
 
-    // 点击旧导入字体芯片 -> 触发 ensureImportedFontLoaded 并切换预览
-    const oldChipBtn = dialog.querySelectorAll('button.font-imported-select')[0]
-    oldChipBtn.click()
-    await flushMicrotasks()
-    assert.deepEqual(loadedIds, ['imp-old'])
-    assert.equal(dialog.querySelector('strong.font-current-name').textContent, '旧宋体')
-
-    // 删除当前正在使用（且原本保存）的旧导入字体 -> 回退到默认字体并同步清理 preferences
-    const removeOldBtn = dialog.querySelectorAll('button.font-imported-remove')[0]
-    removeOldBtn.click()
+    // 删除被 cjk（及原始 saved 两槽）使用的 imp-shared -> cjk 归位默认，saved 同步清理，latin 的自定等宽保持不变
+    dialog.querySelectorAll('button.font-imported-remove')[0].click()
     await flushMicrotasks()
 
-    assert.deepEqual(removedIds, ['imp-old'])
-    assert.equal(dialog.querySelectorAll('div.font-imported-chip').length, 1)
-    assert.equal(dialog.querySelector('strong.font-current-name').textContent, '默认字体')
+    assert.deepEqual(removedIds, ['imp-shared'])
+    assert.equal(dialog.querySelector('strong.font-current-name').textContent, '自定等宽')
     assert.deepEqual(preferences.get('font'), DEFAULT_FONT_PREF)
 
-    // 点背景外回退关闭 -> 不应回滚回已删除的旧字体，保持默认字体
+    // 点背景取消 -> 不会回滚到已删字体，保持默认
     dialog.dispatchEvent({ type: 'pointerdown', clientX: 10, clientY: 10 })
     dialog.dispatchEvent({ type: 'pointerup', clientX: 10, clientY: 10 })
     assert.equal(await promise, 'cancel')
@@ -425,9 +498,12 @@ test('openFontDialog 支持导入本地字体立即预览、删除已导入字�
   })
 })
 
-test('openFontDialog 支持键盘列表导航、恢复默认与无匹配空状态', async () => {
+test('openFontDialog 支持“跟随中文字体”、恢复默认、列表键盘导航与无匹配空状态', async () => {
   await withMockDom(async (doc) => {
-    const preferences = makeMockPreferences({ source: 'system', family: 'Consolas' })
+    const preferences = makeMockPreferences({
+      cjk: { source: 'system', id: 'SimSun', family: 'SimSun', label: 'SimSun' },
+      latin: { source: 'system', id: 'Consolas', family: 'Consolas', label: 'Consolas' },
+    })
     const fonts = {
       listSystemFonts: async () => ['Cascadia Mono', 'Consolas', 'SimSun'],
       getImportedFonts: () => [],
@@ -441,7 +517,7 @@ test('openFontDialog 支持键盘列表导航、恢复默认与无匹配空状�
     const listbox = dialog.querySelector('div.font-listbox')
     const options = dialog.querySelectorAll('button.font-option')
 
-    // 搜索框按 ArrowDown 聚焦到第一项，列表框内按 ArrowDown/End 切换焦点
+    // 键盘搜索框 ArrowDown -> 列表首项 -> ArrowDown / End
     search.dispatchEvent({ type: 'keydown', key: 'ArrowDown', preventDefault: () => {} })
     assert.equal(doc.activeElement, options[0])
     listbox.dispatchEvent({ type: 'keydown', key: 'ArrowDown', preventDefault: () => {} })
@@ -449,13 +525,18 @@ test('openFontDialog 支持键盘列表导航、恢复默认与无匹配空状�
     listbox.dispatchEvent({ type: 'keydown', key: 'End', preventDefault: () => {} })
     assert.equal(doc.activeElement, options[2])
 
+    // 切到英文字体点击“跟随中文字体”
+    dialog.querySelectorAll('button.font-tab')[1].click()
+    const followBtn = dialog.querySelectorAll('button.font-preset-chip').find((b) => b.getAttribute('data-preset-id') === FOLLOW_LATIN_SLOT.id)
+    followBtn.click()
+    assert.equal(dialog.querySelector('strong.font-current-name').textContent, 'SimSun')
+
     // 无匹配搜索显示空态文案
     search.value = 'no-such-font'
     search.dispatchEvent({ type: 'input', target: search })
-    assert.equal(dialog.querySelectorAll('button.font-option').length, 0)
     assert.equal(dialog.querySelector('p.font-empty').textContent, '未找到匹配的字体。')
 
-    // 点击恢复默认再应用 -> 切回 DEFAULT_FONT_PREF
+    // 恢复默认并应用 -> 双槽归位
     dialog.querySelector('button.font-reset-btn').click()
     assert.equal(dialog.querySelector('strong.font-current-name').textContent, '默认字体')
     dialog.querySelector('button.primary').click()

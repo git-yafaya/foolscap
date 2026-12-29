@@ -46,6 +46,37 @@ export const languages = [
 
 export const findLanguage = (name) => languages.find((language) => language.name === name) ?? null
 
+/** 覆盖 @codemirror/language-data 中首项非常用后缀或空后缀表的语言，确保默认保存后缀符合习惯。 */
+export const PREFERRED_EXTENSIONS = {
+  Python: 'py',
+  LaTeX: 'tex',
+  APL: 'apl',
+  Brainfuck: 'bf',
+  'Common Lisp': 'lisp',
+  Fortran: 'f90',
+  NSIS: 'nsi',
+  Pascal: 'pas',
+  SystemVerilog: 'sv',
+  XQuery: 'xq',
+  Mathematica: 'wl',
+  Cypher: 'cypher',
+  'MariaDB SQL': 'sql',
+  'MS SQL': 'sql',
+  MySQL: 'sql',
+  PostgreSQL: 'sql',
+  SQLite: 'sql',
+  'Angular Template': 'html',
+  HTTP: 'http',
+  sTeX: 'tex',
+  Nginx: 'conf',
+  Asterisk: 'conf',
+  EBNF: 'ebnf',
+  Esper: 'epl',
+  FCL: 'fcl',
+  'RPM Changes': 'changes',
+  TiddlyWiki: 'tid',
+}
+
 const EXTRA_EXTENSIONS = {
   XML: ['xaml', 'csproj', 'vcxproj', 'vbproj', 'props', 'targets', 'config', 'resx', 'plist', 'manifest', 'rss'],
   JSON: ['jsonc', 'json5', 'webmanifest', 'code-workspace'],
@@ -71,4 +102,44 @@ export function matchLanguage(filename) {
 /** 按代码块开头写的语言匹配，既认 python 这类名称，也认 py 这类后缀。 */
 export function matchCodeLanguage(name) {
   return name ? LanguageDescription.matchLanguageName(languages, name, false) ?? matchLanguage(`.${name}`) : null
+}
+
+/** 返回指定语言保存时推荐的标准小写后缀（不含点）；纯文本或无标准后缀语言回退为 txt。 */
+export function preferredExtension(languageName) {
+  if (!languageName) return 'txt'
+  if (Object.hasOwn(PREFERRED_EXTENSIONS, languageName)) return PREFERRED_EXTENSIONS[languageName]
+  const exts = findLanguage(languageName)?.extensions ?? []
+  const clean = exts
+    .map((ext) => String(ext ?? '').trim().replace(/^\.+/, ''))
+    .filter(Boolean)
+  const lowerMatch = clean.find((ext) => /^[a-z0-9][a-z0-9_-]*$/.test(ext))
+  if (lowerMatch) return lowerMatch
+  return clean[0] ? clean[0].toLowerCase() : 'txt'
+}
+
+/** 判断文件名后缀是否已与目标语言一致（不区分大小写，兼容同语言多后缀与 SQL 方言）。 */
+export function doesFilenameMatchLanguage(filename, languageName) {
+  const name = String(filename ?? '').trim()
+  if (!name) return false
+  if (languageName === null || languageName === undefined || languageName === '') {
+    return matchLanguage(name) === null
+  }
+  if (matchLanguage(name)?.name === languageName) return true
+  const ext = preferredExtension(languageName)
+  return Boolean(ext) && name.toLowerCase().endsWith(`.${ext.toLowerCase()}`)
+}
+
+/** 安全替换文件名末尾后缀；保留 .env 等前导点文件名，无后缀时直接追加 .ext。 */
+export function replaceFilenameExtension(filename, ext) {
+  const cleanExt = String(ext ?? '').trim().replace(/^\.+/, '')
+  const name = String(filename ?? '').trim()
+  if (!name || !cleanExt) return name
+  const dot = name.lastIndexOf('.')
+  // 仅当点号前存在非点主体字符且后缀为常规扩展名字符时才替换，避免误截 .env 或版本号空格文本。
+  if (dot > 0 && name.slice(0, dot).replace(/\.+$/, '').length > 0) {
+    const tail = name.slice(dot + 1)
+    if (!tail) return `${name}${cleanExt}`
+    if (/^[a-zA-Z0-9_-]+$/.test(tail)) return `${name.slice(0, dot)}.${cleanExt}`
+  }
+  return `${name}.${cleanExt}`
 }

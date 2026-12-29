@@ -1,5 +1,5 @@
 // 本模块负责标题栏主菜单，内容取自命令表和偏好。
-import { DEFAULT_FONT_ID, MANAGED_FONTS, fontDisplayLabel, sanitizeFontPreference } from '../core/fonts.js'
+import { DEFAULT_FONT_ID, MANAGED_FONTS, fontDisplayLabel, isDefaultFontPref, sanitizeFontPreference } from '../core/fonts.js'
 import { PALETTES, sanitizeCustomColors } from '../core/themes.js'
 import { byId, el } from '../ui/dom.js'
 import { closeMenu, openMenu, submenu } from '../ui/menu.js'
@@ -9,6 +9,7 @@ import { guard } from '../ui/toast.js'
 import { openFontDialog } from './font-dialog.js'
 import { openPaletteDialog } from './palette.js'
 import { shortcutText } from './shortcuts.js'
+import { applyFontPreference } from './window.js'
 
 const LAYOUT = [
   ['new', 'open', 'save', 'saveAs'],
@@ -37,10 +38,15 @@ function customSwatch(colors) {
   return swatch
 }
 
-/** 计算字体下拉框的当前选中键。 */
+/** 计算字体下拉框的当前选中键（默认、单一托管预设或自定义/中英混搭）。 */
 function fontSelectValue(pref) {
-  if (pref.source === 'builtin') return DEFAULT_FONT_ID
-  if (pref.source === 'managed') return pref.id
+  if (isDefaultFontPref(pref)) return DEFAULT_FONT_ID
+  if (pref.cjk.source === 'managed' && (pref.latin.source === 'follow' || pref.latin.source === 'builtin')) {
+    return pref.cjk.id
+  }
+  if (pref.latin.source === 'managed' && pref.cjk.source === 'builtin') {
+    return pref.latin.id
+  }
   return 'custom'
 }
 
@@ -75,14 +81,18 @@ export function createMainMenu({ commands, preferences, fonts, onOpenAbout }) {
 
   function fontSelect() {
     const pref = sanitizeFontPreference(preferences.get('font'))
-    const isCustomActive = pref.source === 'system' || pref.source === 'imported'
+    const activeValue = fontSelectValue(pref)
+    let control
     const runSelectManaged = guard(async (id) => {
-      await fonts?.selectManagedFont?.(id)
+      const ok = await fonts?.selectManagedFont?.(id)
+      if (!ok || !control) return
+      const updated = sanitizeFontPreference(preferences.get('font'))
+      control.setValue(fontSelectValue(updated), fontDisplayLabel(updated))
     })
 
-    const control = select({
+    control = select({
       label: '字体',
-      value: fontSelectValue(pref),
+      value: activeValue,
       options: [
         {
           id: DEFAULT_FONT_ID,
@@ -109,16 +119,16 @@ export function createMainMenu({ commands, preferences, fonts, onOpenAbout }) {
         {
           id: 'custom',
           label: '自定义字体…',
-          triggerLabel: isCustomActive ? fontDisplayLabel(pref) : '自定义字体',
+          triggerLabel: activeValue === 'custom' ? fontDisplayLabel(pref) : '自定义字体',
           onSelect: () => {
             closeMenu()
-            void openFontDialog({ preferences, fonts })
+            void openFontDialog({ preferences, fonts, onPreview: applyFontPreference })
           },
         },
       ],
       onChange: (id) => {
         if (id === DEFAULT_FONT_ID) {
-          fonts?.selectDefault?.() ?? preferences.set('font', { source: 'builtin', id: DEFAULT_FONT_ID, family: '', label: '' })
+          fonts?.selectDefault?.() ?? preferences.set('font', sanitizeFontPreference(null))
           return
         }
         void runSelectManaged(id)
@@ -174,7 +184,8 @@ export function createMainMenu({ commands, preferences, fonts, onOpenAbout }) {
         row('主题', palette),
       ],
       onOpen: () => {
-        fontControl.setValue(fontSelectValue(sanitizeFontPreference(preferences.get('font'))))
+        const currentFont = sanitizeFontPreference(preferences.get('font'))
+        fontControl.setValue(fontSelectValue(currentFont), fontDisplayLabel(currentFont))
         fontSize.sync()
         appearance.setValue(preferences.get('theme'))
         palette.setValue(preferences.get('palette') || 'foolscap')

@@ -265,10 +265,14 @@ export function select({ label, options, value, onChange }) {
     }
   }
 
-  /** 由程序同步当前选中项，不触发 onChange。 */
-  root.setValue = (id) => {
+  /** 由程序同步当前选中项（可附带自定义触发器文案），不触发 onChange。 */
+  root.setValue = (id, displayOverride) => {
     current = id
     syncTrigger()
+    if (typeof displayOverride === 'string' && displayOverride) {
+      valueText.textContent = displayOverride
+      trigger.setAttribute('aria-label', `${label}：${displayOverride}`)
+    }
     syncOptions()
   }
 

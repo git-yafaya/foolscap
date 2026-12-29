@@ -1,8 +1,8 @@
-/* “自定义字体”模态对话框；全部色彩严格由 --paper、--ink、--accent 三色推导。 */
+/* “自定义字体”模态对话框（中英文双槽分设）；全部色彩严格由 --paper、--ink、--accent 三色推导。 */
 
 .font-dialog {
-  width: min(560px, calc(100vw - 32px));
-  max-height: min(640px, calc(100vh - 40px));
+  width: min(600px, calc(100vw - 32px));
+  max-height: min(720px, calc(100vh - 36px));
   padding: 0;
   overflow: hidden;
   border: 1px solid var(--line);
@@ -29,7 +29,7 @@
 /* 顶栏 */
 .font-header {
   flex: none;
-  padding: 18px 22px 14px;
+  padding: 16px 22px 13px;
   border-bottom: 1px solid var(--line);
   background: var(--raised);
 }
@@ -44,7 +44,7 @@
 }
 
 .font-subtitle {
-  margin: 4px 0 0;
+  margin: 3px 0 0;
   color: var(--muted);
   font-size: 12.5px;
   line-height: 1.4;
@@ -55,17 +55,141 @@
   display: flex;
   flex: 1 1 auto;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
   min-height: 0;
-  padding: 16px 22px;
+  padding: 14px 22px 16px;
   overflow: hidden;
+}
+
+/* 中英文双槽切换标签栏 */
+.font-tabs {
+  display: grid;
+  flex: none;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.font-tab {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  min-width: 0;
+  padding: 9px 12px 11px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+  text-align: left;
+  cursor: pointer;
+  overflow: hidden;
+  transition: border-color var(--ease), background-color var(--ease);
+}
+
+.font-tab:hover {
+  border-color: var(--line-strong);
+  background: color-mix(in oklab, var(--paper), var(--ink) 5%);
+}
+
+.font-tab[aria-selected='true'] {
+  border-color: color-mix(in oklab, var(--paper), var(--accent) 40%);
+  background: color-mix(in oklab, var(--paper), var(--accent) 10%);
+}
+
+/* 用伪元素底边线提供非颜色独占的选中态指示，不改变标签尺寸且兼容高对比度模式。 */
+.font-tab[aria-selected='true']::after {
+  position: absolute;
+  inset: auto 12px 0;
+  border-block-end: 2.5px solid var(--accent);
+  border-radius: 2px;
+  content: '';
+}
+
+.font-tab-label {
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.25;
+}
+
+.font-tab[aria-selected='true'] .font-tab-label {
+  color: color-mix(in oklab, var(--accent) 80%, var(--ink));
+}
+
+.font-tab-value {
+  max-width: 100%;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.3;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 混排实时预览横幅 */
+.font-preview-banner {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 14px;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: var(--raised);
+}
+
+.font-preview-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.font-preview-caption {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.font-preview-pair {
+  max-width: 75%;
+  overflow: hidden;
+  color: color-mix(in oklab, var(--accent) 78%, var(--ink));
+  font-size: 11.5px;
+  font-weight: 600;
+  line-height: 1.2;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.font-preview-sample {
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-family: var(--font-text);
+  font-size: 14px;
+  line-height: 1.55;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  user-select: text;
+}
+
+/* 标签面板容器 */
+.font-panel {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 12px;
+  min-height: 0;
 }
 
 .font-section {
   display: flex;
   flex: none;
   flex-direction: column;
-  gap: 8px;
+  gap: 7px;
 }
 
 .font-system-section {
@@ -94,12 +218,56 @@
   font-variant-numeric: tabular-nums;
 }
 
+/* 精选与预设快捷区 */
+.font-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.font-preset-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 29px;
+  padding: 0 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--raised);
+  color: var(--ink);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: border-color var(--ease), background-color var(--ease), color var(--ease);
+}
+
+.font-preset-chip:hover:not(:disabled) {
+  border-color: var(--line-strong);
+  background: var(--hover);
+}
+
+.font-preset-chip[aria-pressed='true'] {
+  border-color: color-mix(in oklab, var(--paper), var(--accent) 44%);
+  background: color-mix(in oklab, var(--paper), var(--accent) 12%);
+  color: color-mix(in oklab, var(--accent) 78%, var(--ink));
+  font-weight: 600;
+}
+
+.font-preset-hint {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: color-mix(in oklab, var(--paper), var(--ink) 8%);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.25;
+}
+
 /* 导入本地字体栏 */
 .font-import-btn {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 28px;
+  height: 27px;
   padding: 0 10px;
   font-size: 12px;
   cursor: pointer;
@@ -115,7 +283,7 @@
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  padding: 8px 10px;
+  padding: 7px 10px;
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--raised);
@@ -125,7 +293,7 @@
   margin: 0;
   color: var(--muted);
   font-size: 12px;
-  line-height: 1.5;
+  line-height: 1.45;
 }
 
 .font-imported-chip {
@@ -148,7 +316,7 @@
   display: inline-flex;
   align-items: center;
   min-width: 0;
-  height: 28px;
+  height: 27px;
   padding: 0 8px 0 10px;
   border-radius: 0;
   color: var(--ink);
@@ -176,7 +344,7 @@
   flex: none;
   place-items: center;
   width: 24px;
-  height: 28px;
+  height: 27px;
   border-left: 1px solid color-mix(in oklab, var(--paper), var(--ink) 10%);
   border-radius: 0;
   color: var(--muted);
@@ -199,7 +367,7 @@
   flex: none;
   align-items: center;
   gap: 8px;
-  height: 34px;
+  height: 33px;
   padding: 0 10px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -240,7 +408,7 @@
   flex: 1 1 auto;
   flex-direction: column;
   gap: 2px;
-  min-height: 180px;
+  min-height: 168px;
   padding: 6px;
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -300,7 +468,7 @@
 }
 
 .font-option-sample {
-  max-width: 210px;
+  max-width: 220px;
   overflow: hidden;
   color: var(--muted);
   font-size: 13px;
@@ -324,7 +492,7 @@
 
 .font-empty {
   margin: auto;
-  padding: 24px 12px;
+  padding: 20px 12px;
   color: var(--muted);
   font-size: 12.5px;
   text-align: center;
@@ -424,6 +592,8 @@
 @media (prefers-reduced-motion: reduce) {
   .font-dialog,
   .font-dialog::backdrop,
+  .font-tab,
+  .font-preset-chip,
   .font-imported-chip,
   .font-search-box,
   .font-option {

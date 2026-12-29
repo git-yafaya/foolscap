@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.4.0'
+export const CURRENT_VERSION = '0.5.0'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,62 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.5.0',
+    previousVersion: '0.4.0',
+    date: '2026-12-29',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.5.0`,
+    summary: [
+      '稿纸 0.5.0 新增中英双字体自由混搭与按语言智能匹配保存后缀，同时打磨了语言菜单滚动细节并全面更新了说明文档。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、偏好与字体自动迁移保留',
+            body: '升级后既有草稿、主题配色、本地字体缓存均原样保留；旧版单字体偏好会自动平滑迁移为中英双槽配置。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'feature',
+        label: '新功能',
+        layout: 'cards',
+        items: [
+          {
+            title: '中英双字体自由混搭',
+            body: '「自定义字体…」新增“中文字体 / 英文字体”双栏独立设置与中西文代码混排实时预览，通过 `unicode-range` 精准隔离拉丁/代码字符与汉字全角标点；“显示 → 字体”单行展示组合名称并支持快捷拼合。',
+          },
+          {
+            title: '按语言智能匹配保存后缀',
+            body: '校准 140 余种语言标准后缀；未存盘新文件首次 `Ctrl+S` 与“另存为”自动填入并按当前语言过滤后缀，已存盘文件手动换语言后首次 `Ctrl+S` 支持一键安全原子重命名，含外部修改与同名文件防覆盖保护。',
+          },
+        ],
+      },
+      {
+        kind: 'fix',
+        label: '优化与修复',
+        layout: 'cards',
+        items: [
+          {
+            title: '语言搜索菜单滚动裁切修复',
+            body: '修复状态栏“搜索语言”输入框下方滚动列表 1px 透出问题，增加清晰的顶部分隔线与留白。',
+          },
+          {
+            title: '中英文文档与界面配图更新',
+            body: '精简重塑 `README.md` 与 `README_en.md` 产品介绍、安装指引与 2×2 功能图集，呈现最新的中英双字体混搭与版本界面。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.4.0',
     previousVersion: '0.3.0',

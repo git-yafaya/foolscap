@@ -1,19 +1,98 @@
 // 本模块负责整个窗口的事：主题与字号、窗口按钮、拖入文件和退出前的保护。
-import { buildFontStack } from '../core/fonts.js'
+import { LATIN_UNICODE_RANGE, buildFontStack, needsLatinIsolation, sanitizeFontPreference } from '../core/fonts.js'
 import { isDarkColor, sanitizeCustomColors } from '../core/themes.js'
 import { byId, icon } from '../ui/dom.js'
 
 const SEED_PROPERTIES = ['--paper', '--ink', '--accent']
 const TITLEBAR_INTERACTIVE = 'button, .tab, #mode, input, a'
+const LATIN_STYLE_ID = 'foolscap-latin-font'
+const LATIN_SYS_ALIAS = '__FoolscapLatinSys'
+const LATIN_BINARY_PREFIX = '__FoolscapLatin__'
+
+let latinVerifySeq = 0
 
 const isTitlebarEmpty = (event) => event.button === 0 && !event.target?.closest?.(TITLEBAR_INTERACTIVE)
+
+/** 判断指定别名是否已以 loaded 状态注册在 document.fonts 中。 */
+function hasLoadedFontFace(alias) {
+  const fonts = document.fonts
+  if (!fonts) return false
+  try {
+    for (const face of fonts) {
+      const normalized = String(face?.family ?? '').replace(/^["']|["']$/g, '')
+      if (normalized === alias && face.status === 'loaded') return true
+    }
+  } catch {}
+  try {
+    const escaped = alias.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+    return typeof fonts.check === 'function' && fonts.check(`15px "${escaped}"`, 'A')
+  } catch {
+    return false
+  }
+}
+
+/** 写入或清理用于隔离系统英文字体 unicode-range 的托管 <style> 节点。 */
+function syncSystemLatinRule(family) {
+  const existing = document.getElementById?.(LATIN_STYLE_ID)
+  if (!family || !document.head) {
+    existing?.remove?.()
+    return false
+  }
+  const escaped = family.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  const styleNode = existing ?? Object.assign(document.createElement('style'), { id: LATIN_STYLE_ID })
+  styleNode.textContent = `@font-face { font-family: '${LATIN_SYS_ALIAS}'; src: local("${escaped}"), local("${escaped} Regular"); unicode-range: ${LATIN_UNICODE_RANGE}; }`
+  if (!existing) document.head.append(styleNode)
+  return true
+}
+
+/** 将双槽中英文字体搭配应用到根样式变量，并在需要时启用 unicode-range 拉丁隔离。 */
+export function applyFontPreference(fontPref) {
+  const root = document.documentElement
+  const pref = sanitizeFontPreference(fontPref)
+  const seq = ++latinVerifySeq
+
+  if (!needsLatinIsolation(pref)) {
+    syncSystemLatinRule('')
+    root.style.setProperty('--font-text', buildFontStack(pref))
+    return
+  }
+
+  if (pref.latin.source === 'managed' || pref.latin.source === 'imported') {
+    syncSystemLatinRule('')
+    const alias = `${LATIN_BINARY_PREFIX}${pref.latin.family}`
+    const isolatedLatinFamily = hasLoadedFontFace(alias) ? alias : ''
+    root.style.setProperty('--font-text', buildFontStack(pref, { isolatedLatinFamily }))
+    return
+  }
+
+  const rawFamily = pref.latin.source === 'system' ? pref.latin.family : 'Cascadia Mono'
+  const ruleApplied = syncSystemLatinRule(rawFamily)
+  if (!ruleApplied) {
+    root.style.setProperty('--font-text', buildFontStack(pref))
+    return
+  }
+
+  // 先按隔离别名立即应用，再异步确认 local() 是否命中本机字形；未命中时回退直拼字体栈。
+  root.style.setProperty('--font-text', buildFontStack(pref, { isolatedLatinFamily: LATIN_SYS_ALIAS }))
+  const loader = document.fonts?.load
+  if (typeof loader === 'function') {
+    Promise.resolve(loader.call(document.fonts, `15px '${LATIN_SYS_ALIAS}'`, 'A'))
+      .then((faces) => {
+        if (seq !== latinVerifySeq) return
+        if (!Array.isArray(faces) || faces.length === 0) {
+          root.style.setProperty('--font-text', buildFontStack(pref, { isolatedLatinFamily: '' }))
+        }
+      })
+      .catch(() => {})
+  }
+}
 
 /** 将外观偏好应用到根元素；切回预设时清除内联种子色，避免遮挡样式表主题。 */
 export function applyAppearance({ theme, fontSize, palette = 'foolscap', customColors, font } = {}) {
   const root = document.documentElement
   root.dataset.theme = theme
   root.style.setProperty('--font-size', `${fontSize}px`)
-  root.style.setProperty('--font-text', buildFontStack(font))
+  applyFontPreference(font)
   root.dataset.palette = palette
   if (palette === 'custom') {
     const colors = sanitizeCustomColors(customColors)

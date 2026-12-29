@@ -11,7 +11,7 @@ import { createWorkspace } from '../src/core/workspace.js'
 import { MAX_HIGHLIGHT_LENGTH, shouldHighlight } from '../src/editor/editor.js'
 import * as platform from '../src/platform.js'
 import { bindShortcuts } from '../src/views/shortcuts.js'
-import { bindFileDrop, bindWindowControls, protectOnExit } from '../src/views/window.js'
+import { applyFontPreference, bindFileDrop, bindWindowControls, protectOnExit } from '../src/views/window.js'
 
 function withWindow(mockWin, mockDoc, fn) {
   const prevWin = globalThis.window
@@ -50,7 +50,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   assert.equal(platform.canReadPaths(), false)
   assert.equal(platform.canControlWindow(), false)
   assert.equal(platform.canUpdate(), false)
-  assert.equal(await platform.getAppVersion(), '0.4.0')
+  assert.equal(await platform.getAppVersion(), '0.5.0')
   assert.equal(await platform.getPreviousVersion(), '')
   assert.equal(await platform.setAlwaysOnTop(true), false)
   assert.equal(await platform.snapNearestHalf(), null)
@@ -108,7 +108,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     },
     RememberWindowSide: async () => { rememberedSides++ },
     SnapNearestHalf: async () => 'right',
-    GetAppVersion: async () => 'v0.4.0',
+    GetAppVersion: async () => 'v0.5.0',
     GetPreviousVersion: async () => 'v0.2.0',
     ListSystemFonts: async () => ['Cascadia Mono', 'Microsoft YaHei UI'],
     GetFontsState: async () => ({ downloadedIds: ['jetbrains-mono'], imported: [{ id: 'imp-1', label: '楷体', family: 'KaiTi', format: 'truetype' }] }),
@@ -156,7 +156,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     await platform.rememberWindowSide()
     assert.equal(rememberedSides, 1)
     assert.equal(await platform.snapNearestHalf(), 'right')
-    assert.equal(await platform.getAppVersion(), '0.4.0')
+    assert.equal(await platform.getAppVersion(), '0.5.0')
     assert.equal(await platform.getPreviousVersion(), '0.2.0')
 
     assert.deepEqual(await platform.checkForUpdate(), sampleUpdate)
@@ -171,12 +171,23 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     assert.equal(await platform.readFileByPath('C:\\missing.txt'), null)
     assert.equal((await platform.readFilesByPaths(['C:\\b.txt']))[0].modTime, 789)
 
-    const saved = await platform.saveFile({ name: 'a.txt', path: null, bytes: sampleBytes, saveAs: true, expectedModTime: 123, force: true })
+    const saved = await platform.saveFile({
+      name: 'a.txt',
+      path: null,
+      bytes: sampleBytes,
+      saveAs: true,
+      expectedModTime: 123,
+      force: true,
+      renameTo: 'a.lua',
+      overwriteDest: true,
+    })
     assert.equal(saved.echoed.path, '')
     assert.equal(saved.echoed.bytes, sampleB64)
     assert.equal(saved.echoed.saveAs, true)
     assert.equal(saved.echoed.expectedModTime, 123)
     assert.equal(saved.echoed.force, true)
+    assert.equal(saved.echoed.renameTo, 'a.lua')
+    assert.equal(saved.echoed.overwriteDest, true)
 
     assert.equal(await platform.load('prefs'), null)
     await platform.store('prefs', { fontSize: 16 })
@@ -520,4 +531,68 @@ test('标题栏按钮顺序：菜单按钮紧跟在打开文件按钮之后、�
   const ids = [...titlebarMatch[1].matchAll(/id="([^"]+)"/g)].map(([, id]) => id)
   assert.deepEqual(ids, ['open', 'menu', 'tabs', 'new', 'mode', 'pin', 'window-controls'])
   assert.doesNotMatch(titlebarMatch[1], /id="mode"\s+hidden/, '编辑/阅读切换按钮应始终可见')
+})
+
+test('applyFontPreference 按中英双槽正确启用 unicode-range 隔离与本机字体未命中回退', async () => {
+  const props = new Map()
+  let styleNode = null
+  let loadResult = [{ family: '__FoolscapLatinSys', status: 'loaded' }]
+  const loadedFaces = [
+    { family: '"__FoolscapLatin__JetBrains Mono"', status: 'loaded' },
+  ]
+  const mockDoc = {
+    documentElement: {
+      style: {
+        setProperty: (k, v) => props.set(k, v),
+        getPropertyValue: (k) => props.get(k) ?? '',
+      },
+    },
+    head: {
+      append: (node) => { styleNode = node },
+    },
+    getElementById: (id) => (id === 'foolscap-latin-font' ? styleNode : null),
+    createElement: (tag) => ({
+      tagName: tag.toUpperCase(),
+      id: '',
+      textContent: '',
+      remove: () => { styleNode = null },
+    }),
+    fonts: {
+      [Symbol.iterator]: () => loadedFaces[Symbol.iterator](),
+      load: async () => loadResult,
+    },
+  }
+
+  await withWindow({}, mockDoc, async () => {
+    // 1. 托管英文字体 + 托管中文字体：使用二进制拉丁隔离别名，不插系统 <style>
+    applyFontPreference({
+      cjk: { source: 'managed', id: 'lxgw-wenkai-mono', family: 'LXGW WenKai Mono', label: '霞鹜文楷等宽' },
+      latin: { source: 'managed', id: 'jetbrains-mono', family: 'JetBrains Mono', label: 'JetBrains Mono' },
+    })
+    assert.equal(styleNode, null)
+    assert.match(props.get('--font-text'), /^"__FoolscapLatin__JetBrains Mono", "LXGW WenKai Mono"/)
+
+    // 2. 本机英文字体 + 本机中文字体：写入 unicode-range <style> 并保留 __FoolscapLatinSys
+    applyFontPreference({
+      cjk: { source: 'system', id: 'KaiTi', family: 'KaiTi', label: 'KaiTi' },
+      latin: { source: 'system', id: 'Consolas', family: 'Consolas', label: 'Consolas' },
+    })
+    assert.ok(styleNode?.textContent.includes('local("Consolas")'))
+    assert.ok(styleNode?.textContent.includes('unicode-range:'))
+    assert.match(props.get('--font-text'), /^"__FoolscapLatinSys", "KaiTi"/)
+
+    // 3. 若本机 local() 未命中字形，异步回退为直接拼接的拉丁字体名
+    loadResult = []
+    applyFontPreference({
+      cjk: { source: 'system', id: 'KaiTi', family: 'KaiTi', label: 'KaiTi' },
+      latin: { source: 'system', id: 'UnmatchedTTC', family: 'UnmatchedTTC', label: 'UnmatchedTTC' },
+    })
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    assert.match(props.get('--font-text'), /^"UnmatchedTTC", "KaiTi"/)
+
+    // 4. 恢复默认字体后移除托管 <style>
+    applyFontPreference(null)
+    assert.equal(styleNode, null)
+    assert.match(props.get('--font-text'), /Cascadia Mono/)
+  })
 })

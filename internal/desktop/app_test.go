@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"image/png"
 	"net/url"
 	"os"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/options"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
 func TestSaveFilePreservesExactBytesAcrossEncodings(t *testing.T) {
@@ -171,6 +173,274 @@ func TestSaveFileDetectsConflictAndSupportsForceOverwrite(t *testing.T) {
 	if !bytes.Equal(onDiskAfterForce, editorBytes) {
 		t.Fatalf("forced save mismatch: got %q, want %q", onDiskAfterForce, editorBytes)
 	}
+}
+
+func TestSaveFileDialogFiltersAndRenameOnSave(t *testing.T) {
+	t.Run("save_dialog_passes_extension_filter", func(t *testing.T) {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "未命名.lua")
+		app := NewApp(nil)
+
+		var gotOpts runtime.SaveDialogOptions
+		app.saveFileDialogFn = func(_ context.Context, opts runtime.SaveDialogOptions) (string, error) {
+			gotOpts = opts
+			return target, nil
+		}
+
+		res, err := app.SaveFile(SaveRequest{
+			Name:  "未命名.lua",
+			Bytes: []byte("print('hi')\n"),
+		})
+		if err != nil || res == nil || res.Path != target {
+			t.Fatalf("SaveFile via dialog failed: res=%+v err=%v", res, err)
+		}
+		if gotOpts.DefaultFilename != "未命名.lua" {
+			t.Fatalf("DefaultFilename = %q, want 未命名.lua", gotOpts.DefaultFilename)
+		}
+		if len(gotOpts.Filters) != 2 ||
+			gotOpts.Filters[0].DisplayName != "LUA 文件 (*.lua)" ||
+			gotOpts.Filters[0].Pattern != "*.lua" ||
+			gotOpts.Filters[1].Pattern != "*.*" {
+			t.Fatalf("unexpected dialog filters: %+v", gotOpts.Filters)
+		}
+
+		// 纯前导点隐藏文件与无后缀文件名不生成错误后缀过滤器
+		if filters := buildSaveDialogFilters(".env"); len(filters) != 0 {
+			t.Fatalf("expected nil filters for dotfile .env, got %+v", filters)
+		}
+		if filters := buildSaveDialogFilters("Makefile"); len(filters) != 0 {
+			t.Fatalf("expected nil filters for extensionless file, got %+v", filters)
+		}
+	})
+
+	t.Run("rename_on_save_writes_new_and_removes_old", func(t *testing.T) {
+		dir := t.TempDir()
+		app := NewApp(nil)
+		oldPath := filepath.Join(dir, "note.txt")
+		newPath := filepath.Join(dir, "note.lua")
+
+		initial, err := app.SaveFile(SaveRequest{Name: "note.txt", Path: oldPath, Bytes: []byte("old\n")})
+		if err != nil {
+			t.Fatalf("initial save failed: %v", err)
+		}
+
+		renamed, err := app.SaveFile(SaveRequest{
+			Name:            "note.txt",
+			Path:            oldPath,
+			Bytes:           []byte("local x = 1\n"),
+			ExpectedModTime: initial.ModTime,
+			RenameTo:        "note.lua",
+		})
+		if err != nil || renamed == nil || renamed.Conflict || renamed.DestExists {
+			t.Fatalf("rename save failed: res=%+v err=%v", renamed, err)
+		}
+		if renamed.Name != "note.lua" || renamed.Path != newPath || renamed.ModTime <= 0 {
+			t.Fatalf("unexpected rename metadata: %+v", renamed)
+		}
+		if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+			t.Fatalf("expected old file %s to be removed, stat err=%v", oldPath, err)
+		}
+		got, err := os.ReadFile(newPath)
+		if err != nil || string(got) != "local x = 1\n" {
+			t.Fatalf("new file mismatch: got=%q err=%v", got, err)
+		}
+	})
+
+	t.Run("external_modtime_conflict_checked_before_rename", func(t *testing.T) {
+		dir := t.TempDir()
+		app := NewApp(nil)
+		oldPath := filepath.Join(dir, "note.txt")
+		newPath := filepath.Join(dir, "note.lua")
+
+		initial, err := app.SaveFile(SaveRequest{Name: "note.txt", Path: oldPath, Bytes: []byte("v1\n")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(oldPath, []byte("external edit\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		later := time.UnixMilli(initial.ModTime + 5000)
+		if err := os.Chtimes(oldPath, later, later); err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := app.SaveFile(SaveRequest{
+			Name:            "note.txt",
+			Path:            oldPath,
+			Bytes:           []byte("editor content\n"),
+			ExpectedModTime: initial.ModTime,
+			RenameTo:        "note.lua",
+		})
+		if err != nil || res == nil || !res.Conflict || res.DestExists {
+			t.Fatalf("expected Conflict=true before rename, got res=%+v err=%v", res, err)
+		}
+		if _, err := os.Stat(newPath); !os.IsNotExist(err) {
+			t.Fatalf("new file must not be created when old file has conflict")
+		}
+		onDisk, _ := os.ReadFile(oldPath)
+		if string(onDisk) != "external edit\n" {
+			t.Fatalf("old file must remain untouched on conflict: %q", onDisk)
+		}
+	})
+
+	t.Run("dest_exists_protects_existing_target_until_overwrite_dest", func(t *testing.T) {
+		dir := t.TempDir()
+		app := NewApp(nil)
+		oldPath := filepath.Join(dir, "note.txt")
+		newPath := filepath.Join(dir, "note.lua")
+
+		initial, err := app.SaveFile(SaveRequest{Name: "note.txt", Path: oldPath, Bytes: []byte("from txt\n")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(newPath, []byte("existing lua\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+
+		// 未允许覆盖目标时应返回 DestExists: true 且不改动任一文件
+		blocked, err := app.SaveFile(SaveRequest{
+			Name:            "note.txt",
+			Path:            oldPath,
+			Bytes:           []byte("new lua\n"),
+			ExpectedModTime: initial.ModTime,
+			RenameTo:        "note.lua",
+			OverwriteDest:   false,
+		})
+		if err != nil || blocked == nil || !blocked.DestExists || blocked.Conflict {
+			t.Fatalf("expected DestExists=true, got res=%+v err=%v", blocked, err)
+		}
+		if blocked.Name != "note.lua" || blocked.Path != newPath {
+			t.Fatalf("unexpected DestExists metadata: %+v", blocked)
+		}
+		if got, _ := os.ReadFile(oldPath); string(got) != "from txt\n" {
+			t.Fatalf("old file modified on DestExists: %q", got)
+		}
+		if got, _ := os.ReadFile(newPath); string(got) != "existing lua\n" {
+			t.Fatalf("existing dest modified on DestExists: %q", got)
+		}
+
+		// 确认 OverwriteDest: true 后覆盖目标并移除旧文件
+		overwritten, err := app.SaveFile(SaveRequest{
+			Name:            "note.txt",
+			Path:            oldPath,
+			Bytes:           []byte("new lua\n"),
+			ExpectedModTime: initial.ModTime,
+			RenameTo:        "note.lua",
+			OverwriteDest:   true,
+		})
+		if err != nil || overwritten == nil || overwritten.DestExists || overwritten.Conflict {
+			t.Fatalf("OverwriteDest save failed: res=%+v err=%v", overwritten, err)
+		}
+		if _, err := os.Stat(oldPath); !os.IsNotExist(err) {
+			t.Fatalf("expected old file removed after OverwriteDest")
+		}
+		if got, _ := os.ReadFile(newPath); string(got) != "new lua\n" {
+			t.Fatalf("overwritten dest mismatch: %q", got)
+		}
+	})
+
+	t.Run("case_only_rename_preserves_data_and_updates_filename_case", func(t *testing.T) {
+		dir := t.TempDir()
+		app := NewApp(nil)
+		oldPath := filepath.Join(dir, "note.TXT")
+		newPath := filepath.Join(dir, "note.txt")
+
+		initial, err := app.SaveFile(SaveRequest{Name: "note.TXT", Path: oldPath, Bytes: []byte("before\n")})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		res, err := app.SaveFile(SaveRequest{
+			Name:            "note.TXT",
+			Path:            oldPath,
+			Bytes:           []byte("after case rename\n"),
+			ExpectedModTime: initial.ModTime,
+			RenameTo:        "note.txt",
+		})
+		if err != nil || res == nil || res.DestExists || res.Conflict {
+			t.Fatalf("case-only rename failed: res=%+v err=%v", res, err)
+		}
+		if res.Name != "note.txt" || res.Path != newPath {
+			t.Fatalf("unexpected case-only result: %+v", res)
+		}
+		got, err := os.ReadFile(newPath)
+		if err != nil || string(got) != "after case rename\n" {
+			t.Fatalf("case-only renamed file content lost or mismatched: got=%q err=%v", got, err)
+		}
+		entries, err := os.ReadDir(dir)
+		if err != nil || len(entries) != 1 || entries[0].Name() != "note.txt" {
+			t.Fatalf("expected single directory entry named note.txt, got %+v (err=%v)", entries, err)
+		}
+	})
+
+	t.Run("rename_to_rejects_traversal_and_unsafe_names", func(t *testing.T) {
+		dir := t.TempDir()
+		app := NewApp(nil)
+		oldPath := filepath.Join(dir, "note.txt")
+		initial, err := app.SaveFile(SaveRequest{Name: "note.txt", Path: oldPath, Bytes: []byte("safe\n")})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		badNames := []string{
+			"../escape.lua",
+			`..\escape.lua`,
+			"sub/note.lua",
+			`sub\note.lua`,
+			"..",
+			".",
+			"C:note.lua",
+			"note.lua:stream",
+			"CON.lua",
+			"note\x00.lua",
+		}
+		for _, bad := range badNames {
+			if _, err := app.SaveFile(SaveRequest{
+				Name:            "note.txt",
+				Path:            oldPath,
+				Bytes:           []byte("changed\n"),
+				ExpectedModTime: initial.ModTime,
+				RenameTo:        bad,
+			}); err == nil {
+				t.Fatalf("expected RenameTo=%q to be rejected", bad)
+			}
+		}
+		if got, _ := os.ReadFile(oldPath); string(got) != "safe\n" {
+			t.Fatalf("old file modified after rejected RenameTo: %q", got)
+		}
+	})
+
+	t.Run("write_failure_leaves_old_file_untouched", func(t *testing.T) {
+		dir := t.TempDir()
+		app := NewApp(nil)
+		oldPath := filepath.Join(dir, "note.txt")
+		newPath := filepath.Join(dir, "note.lua")
+
+		initial, err := app.SaveFile(SaveRequest{Name: "note.txt", Path: oldPath, Bytes: []byte("original\n")})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		app.writeFileAtomicFn = func(string, []byte) (os.FileInfo, error) {
+			return nil, errors.New("simulated disk full")
+		}
+
+		if _, err := app.SaveFile(SaveRequest{
+			Name:            "note.txt",
+			Path:            oldPath,
+			Bytes:           []byte("new content\n"),
+			ExpectedModTime: initial.ModTime,
+			RenameTo:        "note.lua",
+		}); err == nil {
+			t.Fatalf("expected simulated write failure error")
+		}
+		if _, err := os.Stat(newPath); !os.IsNotExist(err) {
+			t.Fatalf("new file must not exist on write failure")
+		}
+		if got, err := os.ReadFile(oldPath); err != nil || string(got) != "original\n" {
+			t.Fatalf("old file must remain intact after write failure: got=%q err=%v", got, err)
+		}
+	})
 }
 
 func TestReadFileMissingAndSizeLimitAndDirectorySkip(t *testing.T) {

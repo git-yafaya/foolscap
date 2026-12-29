@@ -1,11 +1,27 @@
 // 本模块负责打开、保存和关闭文件的流程；系统功能和弹窗由外部传入，因此可以脱离界面测试。
 import { decodeAgain, isDirty, isPristine, openDocument, savedChange, snapshot } from '../core/document.js'
 import { LINE_ENDINGS, labelOf } from '../core/encoding.js'
+import { doesFilenameMatchLanguage, preferredExtension, replaceFilenameExtension } from '../core/languages.js'
 
 const isWinDrivePath = (path) => /^[a-z]:[\\/]/i.test(path)
 const normalizeWinPath = (path) => path.replaceAll('/', '\\').toLowerCase()
 const samePath = (a, b) =>
   Boolean(a && b) && (a === b || (isWinDrivePath(a) && isWinDrivePath(b) && normalizeWinPath(a) === normalizeWinPath(b)))
+const hasExtension = (name) => /\.[^./\\]+$/.test(name)
+
+/** 计算保存对话框的建议文件名，使未命名文档与“另存为”自动匹配当前语言的标准后缀。 */
+function resolveSaveName(doc, { saveAs }) {
+  if (!doc.path) {
+    const needsExt = !doc.bytes
+      ? !doesFilenameMatchLanguage(doc.name, doc.language) || !hasExtension(doc.name)
+      : doc.languagePinned && !doesFilenameMatchLanguage(doc.name, doc.language)
+    return needsExt ? replaceFilenameExtension(doc.name, preferredExtension(doc.language)) : doc.name
+  }
+  if (saveAs && doc.languagePinned && !doesFilenameMatchLanguage(doc.name, doc.language)) {
+    return replaceFilenameExtension(doc.name, preferredExtension(doc.language))
+  }
+  return doc.name
+}
 
 export function createFiles({ workspace, platform, confirm, notify }) {
   function openAll(files) {
@@ -33,37 +49,86 @@ export function createFiles({ workspace, platform, confirm, notify }) {
   async function save(doc, { saveAs = false } = {}) {
     if (doc.lossy) throw new Error('这个文件的编码无法识别，保存会损坏原文件。请先在右下角更换编码。')
     const pending = snapshot(doc)
-    const name = doc.path || doc.bytes || /\.\w+$/.test(doc.name) ? doc.name : `${doc.name}.txt`
+    const name = resolveSaveName(doc, { saveAs })
     const expectedModTime = doc.modTime ?? 0
-    let target = await platform.saveFile({
-      name,
-      path: doc.path,
-      bytes: pending.bytes,
-      saveAs,
-      expectedModTime,
-      force: false,
-    })
-    if (target?.conflict) {
-      workspace.activate(doc)
-      const choice = await confirm({
-        title: `“${doc.name}”已被其他程序修改`,
-        message: '继续保存会覆盖磁盘上的新内容。',
-        actions: [
-          { id: 'cancel', label: '取消' },
-          { id: 'overwrite', label: '仍然保存', kind: 'danger' },
-        ],
-      })
-      if (choice !== 'overwrite') return false
-      target = await platform.saveFile({
+    let renameTo = ''
+
+    // 已保存文件在手动切换为不匹配的语言后，首次 Ctrl+S 询问是否顺带改后缀重命名。
+    if (
+      doc.path &&
+      !saveAs &&
+      doc.languagePinned &&
+      doc.renameDeclinedLanguage !== doc.language &&
+      !doesFilenameMatchLanguage(doc.name, doc.language)
+    ) {
+      const ext = preferredExtension(doc.language)
+      const suggestedName = replaceFilenameExtension(doc.name, ext)
+      if (suggestedName !== doc.name) {
+        const langLabel = doc.language ?? '纯文本'
+        workspace.activate(doc)
+        const choice = await confirm({
+          title: `是否将文件后缀改为 .${ext}？`,
+          message: `当前语言已设为“${langLabel}”，是否将“${doc.name}”重命名为“${suggestedName}”并保存？`,
+          actions: [
+            { id: 'cancel', label: '取消' },
+            { id: 'keep', label: '保持原名' },
+            { id: 'rename', label: '重命名并保存', kind: 'primary' },
+          ],
+        })
+        if (choice === 'keep') workspace.update(doc, { renameDeclinedLanguage: doc.language })
+        else if (choice === 'rename') renameTo = suggestedName
+        else return false
+      }
+    }
+
+    let useSaveAs = saveAs
+    let force = false
+    let overwriteDest = false
+    const runSave = () =>
+      platform.saveFile({
         name,
         path: doc.path,
         bytes: pending.bytes,
-        saveAs: false,
+        saveAs: useSaveAs,
         expectedModTime,
-        force: true,
+        force,
+        ...(renameTo ? { renameTo, overwriteDest } : {}),
       })
+
+    let target = await runSave()
+    while (target?.conflict || target?.destExists) {
+      if (target.conflict) {
+        if (force) return false
+        workspace.activate(doc)
+        const choice = await confirm({
+          title: `“${doc.name}”已被其他程序修改`,
+          message: '继续保存会覆盖磁盘上的新内容。',
+          actions: [
+            { id: 'cancel', label: '取消' },
+            { id: 'overwrite', label: '仍然保存', kind: 'danger' },
+          ],
+        })
+        if (choice !== 'overwrite') return false
+        force = true
+        useSaveAs = false
+      } else if (target.destExists) {
+        if (overwriteDest) return false
+        workspace.activate(doc)
+        const destName = target.name || renameTo
+        const choice = await confirm({
+          title: `“${destName}”已存在`,
+          message: '同目录下已有同名文件，是否覆盖该文件？',
+          actions: [
+            { id: 'cancel', label: '取消' },
+            { id: 'overwrite', label: '覆盖', kind: 'danger' },
+          ],
+        })
+        if (choice !== 'overwrite') return false
+        overwriteDest = true
+      }
+      target = await runSave()
     }
-    if (!target || target.conflict) return false
+    if (!target || target.conflict || target.destExists) return false
     workspace.update(doc, savedChange(doc, pending, target))
     return true
   }

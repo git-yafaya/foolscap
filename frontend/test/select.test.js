@@ -24,6 +24,7 @@ function createDom({ width = 1280, height = 800 } = {}) {
     if (selector === 'dialog.font-dialog') return el.tagName === 'DIALOG' && el.classList.contains('font-dialog')
     if (selector === 'button.font-option') return el.tagName === 'BUTTON' && el.classList.contains('font-option')
     if (selector === 'button.font-imported-select') return el.tagName === 'BUTTON' && el.classList.contains('font-imported-select')
+    if (selector === 'button.font-preset-chip') return el.tagName === 'BUTTON' && el.classList.contains('font-preset-chip')
     if (selector === '[aria-checked=true]') return el.getAttribute('aria-checked') === 'true'
     if (selector.startsWith('.')) return el.classList.contains(selector.slice(1))
     if (selector.startsWith('#')) return el.id === selector.slice(1)
@@ -215,11 +216,13 @@ function createDom({ width = 1280, height = 800 } = {}) {
   }
 
   const root = new FakeElement('html')
+  const head = new FakeElement('head')
   const body = new FakeElement('body')
-  root.append(body)
+  root.append(head, body)
 
   const doc = {
     documentElement: root,
+    head,
     body,
     get activeElement() { return activeElement },
     createElement: (tag) => new FakeElement(tag),
@@ -578,7 +581,7 @@ test('显示面板内“字体”自绘下拉框：未下载字体显示“需�
       getImportedFonts: () => [],
       listSystemFonts: async () => ['Cascadia Mono', 'Microsoft YaHei UI'],
     }
-    const { menuButton } = await setupMainMenu(env, { fonts: mockFonts })
+    const { menuButton, preferences } = await setupMainMenu(env, { fonts: mockFonts })
     menuButton.click()
     const menu = env.doc.querySelector('.menu')
     const displayTrigger = menu.querySelector('.menu-submenu-trigger')
@@ -603,10 +606,17 @@ test('显示面板内“字体”自绘下拉框：未下载字体显示“需�
     assert.equal(env.doc.querySelector('.menu'), null)
     assert.deepEqual(selectedManaged, ['lxgw-wenkai-mono'])
 
-    // 重新打开后点击“自定义字体…”：关闭菜单并打开自定义字体弹窗
+    // 当偏好已配置中英双槽搭配时，触发器直接显示“英文字体 + 中文字体”
+    preferences.set('font', {
+      cjk: { source: 'managed', id: 'lxgw-wenkai-mono', family: 'LXGW WenKai Mono', label: '霞鹜文楷等宽' },
+      latin: { source: 'managed', id: 'jetbrains-mono', family: 'JetBrains Mono', label: 'JetBrains Mono' },
+    })
     menuButton.click()
     env.doc.querySelector('.menu-submenu-trigger').click()
     const panel2 = env.doc.querySelector('.submenu-panel')
+    assert.equal(panel2.querySelectorAll('.select-trigger')[0].querySelector('.select-value').textContent, 'JetBrains Mono + 霞鹜文楷等宽')
+
+    // 点击“自定义字体…”：关闭菜单并打开双槽自定义字体弹窗
     panel2.querySelectorAll('.select-trigger')[0].click()
     const customFontOpt = panel2.querySelectorAll('.select-popup')[0].querySelectorAll('.select-option').at(-1)
     customFontOpt.click()

@@ -9,7 +9,7 @@ import { loadPreferences } from '../src/app/preferences.js'
 import { createUpdater, resolveUpgradeFromVersion } from '../src/app/updater.js'
 import { isDirty } from '../src/core/document.js'
 import { encode } from '../src/core/encoding.js'
-import { DEFAULT_FONT_PREF } from '../src/core/fonts.js'
+import { DEFAULT_CJK_SLOT, DEFAULT_FONT_PREF, DEFAULT_LATIN_SLOT, FOLLOW_LATIN_SLOT, LATIN_UNICODE_RANGE } from '../src/core/fonts.js'
 import { DEFAULT_CUSTOM_COLORS } from '../src/core/themes.js'
 import { createWorkspace } from '../src/core/workspace.js'
 
@@ -217,14 +217,23 @@ test('偏好兼容旧存储与损坏字段，并校验 palette 与 customColors 
   prefs.set('lastSeenVersion', 999)
   assert.equal(prefs.get('lastSeenVersion'), '0.2.0')
 
-  // font 偏好校验、克隆隔离与默认回退
+  // font 偏好校验、双槽深拷贝隔离、旧版单槽迁移与默认回退
   prefs.set('font', { source: 'system', family: 'Microsoft YaHei', label: '微软雅黑' })
-  assert.deepEqual(prefs.get('font'), { source: 'system', id: 'Microsoft YaHei', family: 'Microsoft YaHei', label: '微软雅黑' })
+  assert.deepEqual(prefs.get('font'), {
+    cjk: { source: 'system', id: 'Microsoft YaHei', family: 'Microsoft YaHei', label: '微软雅黑' },
+    latin: { ...FOLLOW_LATIN_SLOT },
+  })
   const leakedFont = prefs.get('font')
-  leakedFont.family = 'Tampered'
-  assert.equal(prefs.get('font').family, 'Microsoft YaHei')
+  leakedFont.cjk.family = 'Tampered'
+  assert.equal(prefs.get('font').cjk.family, 'Microsoft YaHei')
+  prefs.set('font', {
+    cjk: { source: 'managed', id: 'lxgw-wenkai-mono' },
+    latin: { source: 'managed', id: 'jetbrains-mono' },
+  })
+  assert.equal(prefs.get('font').cjk.id, 'lxgw-wenkai-mono')
+  assert.equal(prefs.get('font').latin.id, 'jetbrains-mono')
   prefs.set('font', 'invalid')
-  assert.equal(prefs.get('font').family, 'Microsoft YaHei')
+  assert.equal(prefs.get('font').cjk.id, 'lxgw-wenkai-mono')
   prefs.set('font', { source: 'managed', id: 'unknown-font' })
   assert.deepEqual(prefs.get('font'), DEFAULT_FONT_PREF)
 })
@@ -574,7 +583,7 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
     clearTimeout(timer)
   }
 
-  // 7. 自定义 promptUpdate 回调优先于 confirm，且缺省当前版本回退到 0.4.0
+  // 7. 自定义 promptUpdate 回调优先于 confirm，且缺省当前版本回退到 0.5.0
   {
     const ctx = setup()
     const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
@@ -616,7 +625,7 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
       notify: fallbackCtx.notify,
     })
     await fallbackUpdater.checkNow({ manual: true })
-    assert.deepEqual(fallbackCtx.notices, ['当前已是最新版本（v0.4.0）。'])
+    assert.deepEqual(fallbackCtx.notices, ['当前已是最新版本（v0.5.0）。'])
   }
 })
 
@@ -667,10 +676,13 @@ test('升级后自动弹出更新内容判定：覆盖 lastSeenVersion、安装�
   assert.equal(loaded.hadLastSeenVersion, true)
 })
 
-test('字体协调器：启动恢复缓存、未下载先弹确认、已缓存离线直切以及本地导入/移除回退', async () => {
+test('字体协调器：双槽预加载、拉丁 unicode-range 双重注册、未下载确认、智能搭配与单槽回退', async () => {
   const ctx = setup()
   ctx.storage.preferences = JSON.stringify({
-    font: { source: 'managed', id: 'jetbrains-mono', family: 'JetBrains Mono', label: 'JetBrains Mono' },
+    font: {
+      cjk: { source: 'imported', id: 'imp-1', family: 'LocalFont', label: '本地字体' },
+      latin: { source: 'managed', id: 'jetbrains-mono', family: 'JetBrains Mono', label: 'JetBrains Mono' },
+    },
   })
   const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
 
@@ -679,7 +691,7 @@ test('字体协调器：启动恢复缓存、未下载先弹确认、已缓存�
   let confirmChoice = 'cancel'
   let downloadCalls = 0
   let cacheLoadCalls = 0
-  let removedIds = []
+  const removedIds = []
   const state = {
     downloadedIds: ['jetbrains-mono'],
     imported: [{ id: 'imp-1', label: '本地字体', family: 'LocalFont', format: 'truetype' }],
@@ -704,8 +716,8 @@ test('字体协调器：启动恢复缓存、未下载先弹确认、已缓存�
     importLocalFont: async () => ({ id: 'imp-2', label: '思源宋体', family: 'Source Han Serif', format: 'opentype', base64Data: 'DDDD' }),
     removeImportedFont: async (id) => { removedIds.push(id) },
     listSystemFonts: async () => ['Cascadia Mono', 'Microsoft YaHei UI'],
-    registerFontFace: async (family, bin) => {
-      registered.push({ family, bin })
+    registerFontFace: async (family, bin, opts) => {
+      registered.push({ family, bin, unicodeRange: opts?.unicodeRange ?? '' })
       return true
     },
   }
@@ -720,12 +732,13 @@ test('字体协调器：启动恢复缓存、未下载先弹确认、已缓存�
     notify: ctx.notify,
   })
 
-  // 1. 启动自动加载已缓存的 jetbrains-mono，不弹窗不下载
+  // 1. 启动同时预加载 cjk 与 latin 两个槽位，并分别注册完整字体与 LATIN_UNICODE_RANGE 隔离别名
   await fonts.init()
   assert.equal(fonts.isDownloaded('jetbrains-mono'), true)
   assert.equal(fonts.isDownloaded('lxgw-wenkai-mono'), false)
-  assert.equal(cacheLoadCalls, 1)
-  assert.equal(registered[0].family, 'JetBrains Mono')
+  assert.equal(cacheLoadCalls, 2)
+  assert.ok(registered.some((r) => r.family === 'LocalFont' && r.unicodeRange === ''))
+  assert.ok(registered.some((r) => r.family === '__FoolscapLatin__JetBrains Mono' && r.unicodeRange === LATIN_UNICODE_RANGE))
 
   // 2. 选择未下载字体：用户点取消 -> 不下载、不修改偏好
   assert.equal(await fonts.selectManagedFont('lxgw-wenkai-mono'), false)
@@ -733,34 +746,213 @@ test('字体协调器：启动恢复缓存、未下载先弹确认、已缓存�
   assert.match(confirms[0].title, /霞鹜文楷等宽/)
   assert.match(confirms[0].message, /SIL OFL 1\.1/)
   assert.equal(downloadCalls, 0)
-  assert.equal(preferences.get('font').id, 'jetbrains-mono')
+  assert.equal(preferences.get('font').latin.id, 'jetbrains-mono')
 
-  // 3. 选择未下载字体：用户确认下载 -> 下载、注册、缓存并切换偏好
+  // 3. 确认下载霞鹜文楷等宽：写入 cjk 槽位并自动保留已有英文字体 JetBrains Mono！
   confirmChoice = 'download'
   assert.equal(await fonts.selectManagedFont('lxgw-wenkai-mono'), true)
   assert.equal(downloadCalls, 1)
   assert.equal(fonts.isDownloaded('lxgw-wenkai-mono'), true)
-  assert.equal(preferences.get('font').id, 'lxgw-wenkai-mono')
-  assert.equal(registered.at(-1).family, 'LXGW WenKai Mono')
+  assert.equal(preferences.get('font').cjk.id, 'lxgw-wenkai-mono')
+  assert.equal(preferences.get('font').latin.id, 'jetbrains-mono')
 
-  // 4. 切回默认后再切到已下载字体：离线直接生效，不再弹窗也不重新下载
-  fonts.selectDefault()
-  assert.deepEqual(preferences.get('font'), DEFAULT_FONT_PREF)
-  assert.equal(await fonts.selectManagedFont('lxgw-wenkai-mono'), true)
+  // 4. ensureManagedFont 在自定义弹窗中重复调用已缓存字体时不再弹窗下载
+  const ensured = await fonts.ensureManagedFont('lxgw-wenkai-mono')
+  assert.equal(ensured.family, 'LXGW WenKai Mono')
   assert.equal(confirms.length, 2)
   assert.equal(downloadCalls, 1)
 
-  // 5. 导入本地字体并移除当前激活的导入字体 -> 自动退回默认字体
+  // 5. 切回默认后，单选等宽中文楷体会让英文跟随中文；再选 JetBrains Mono 则组成双槽搭配
+  fonts.selectDefault()
+  assert.deepEqual(preferences.get('font'), DEFAULT_FONT_PREF)
+  assert.equal(await fonts.selectManagedFont('lxgw-wenkai-mono'), true)
+  assert.equal(preferences.get('font').cjk.id, 'lxgw-wenkai-mono')
+  assert.equal(preferences.get('font').latin.source, 'follow')
+  assert.equal(await fonts.selectManagedFont('jetbrains-mono'), true)
+  assert.equal(preferences.get('font').cjk.id, 'lxgw-wenkai-mono')
+  assert.equal(preferences.get('font').latin.id, 'jetbrains-mono')
+
+  // 6. 导入本地字体并移除当前激活在 cjk 槽位的导入字体 -> 仅重置 cjk 槽位，保留 latin 槽位
   const added = await fonts.importLocalFont()
   assert.deepEqual(added, { id: 'imp-2', label: '思源宋体', family: 'Source Han Serif', format: 'opentype' })
-  assert.equal(fonts.getImportedFonts().length, 2)
-  preferences.set('font', { source: 'imported', id: 'imp-2', family: 'Source Han Serif', label: '思源宋体' })
+  preferences.set('font', {
+    cjk: { source: 'imported', id: 'imp-2', family: 'Source Han Serif', label: '思源宋体' },
+    latin: { source: 'managed', id: 'jetbrains-mono', family: 'JetBrains Mono', label: 'JetBrains Mono' },
+  })
   await fonts.removeImportedFont('imp-2')
   assert.deepEqual(removedIds, ['imp-2'])
-  assert.deepEqual(preferences.get('font'), DEFAULT_FONT_PREF)
+  assert.deepEqual(preferences.get('font').cjk, DEFAULT_CJK_SLOT)
+  assert.equal(preferences.get('font').latin.id, 'jetbrains-mono')
 
-  // 6. 若磁盘上原缓存已丢失，init() 自动静默退回默认字体
-  preferences.set('font', { source: 'managed', id: 'ibm-plex-mono', family: 'IBM Plex Mono', label: 'IBM Plex Mono' })
+  // 7. 若仅 latin 槽位缓存丢失，init() 只回退 latin 槽位，保留有效的 cjk 槽位
+  preferences.set('font', {
+    cjk: { source: 'imported', id: 'imp-1', family: 'LocalFont', label: '本地字体' },
+    latin: { source: 'managed', id: 'ibm-plex-mono', family: 'IBM Plex Mono', label: 'IBM Plex Mono' },
+  })
   await fonts.init()
-  assert.deepEqual(preferences.get('font'), DEFAULT_FONT_PREF)
+  assert.equal(preferences.get('font').cjk.id, 'imp-1')
+  assert.deepEqual(preferences.get('font').latin, DEFAULT_LATIN_SLOT)
+})
+
+test('未保存新文档 Ctrl+S 与另存为按当前语言自动匹配标准后缀', async () => {
+  // 1. 新建空白文档默认 Markdown -> 未命名.md
+  const ctx1 = setup()
+  ctx1.workspace.addBlank()
+  type(ctx1.workspace, '# 标题')
+  assert.equal(await ctx1.files.save(ctx1.workspace.active), true)
+  assert.equal(ctx1.saved[0].name, '未命名.md')
+
+  // 2. 切换为 Lua / Python / 纯文本 -> 未命名.lua / 未命名.py / 未命名.txt
+  for (const [language, expectedName] of [['Lua', '未命名.lua'], ['Python', '未命名.py'], [null, '未命名.txt']]) {
+    const ctx = setup()
+    ctx.workspace.addBlank()
+    ctx.workspace.update(ctx.workspace.active, { language, languagePinned: true })
+    assert.equal(await ctx.files.save(ctx.workspace.active), true)
+    assert.equal(ctx.saved[0].name, expectedName, String(language))
+  }
+
+  // 3. 浏览器打开的无路径 Dockerfile 未切语言时不加 .txt；切为 Lua 后改为 Dockerfile.lua
+  const ctxBrowser = setup()
+  ctxBrowser.files.openLoaded([{ name: 'Dockerfile', path: null, bytes: encode('FROM alpine\n', 'utf-8', '\n') }])
+  assert.equal(await ctxBrowser.files.save(ctxBrowser.workspace.active), true)
+  assert.equal(ctxBrowser.saved[0].name, 'Dockerfile')
+  const ctxBrowserSwitch = setup()
+  ctxBrowserSwitch.files.openLoaded([{ name: 'notes.txt', path: null, bytes: encode('print(1)\n', 'utf-8', '\n') }])
+  ctxBrowserSwitch.workspace.update(ctxBrowserSwitch.workspace.active, { language: 'Lua', languagePinned: true })
+  assert.equal(await ctxBrowserSwitch.files.save(ctxBrowserSwitch.workspace.active), true)
+  assert.equal(ctxBrowserSwitch.saved[0].name, 'notes.lua')
+
+  // 4. 已有文件“另存为”：语言不匹配时自动改建议后缀，已匹配的多后缀（如 config.yml）保持原名
+  const ctxSaveAs = setup()
+  ctxSaveAs.files.openLoaded([file('notes.txt', 'return 1'), file('config.yml', 'a: 1')])
+  const [notesDoc, yamlDoc] = ctxSaveAs.workspace.docs
+  ctxSaveAs.workspace.update(notesDoc, { language: 'Lua', languagePinned: true })
+  ctxSaveAs.workspace.update(yamlDoc, { language: 'YAML', languagePinned: true })
+  assert.equal(await ctxSaveAs.files.save(notesDoc, { saveAs: true }), true)
+  assert.equal(ctxSaveAs.saved[0].name, 'notes.lua')
+  assert.equal(ctxSaveAs.saved[0].saveAs, true)
+  assert.equal(ctxSaveAs.saved[0].renameTo, undefined)
+  assert.equal(await ctxSaveAs.files.save(yamlDoc, { saveAs: true }), true)
+  assert.equal(ctxSaveAs.saved[1].name, 'config.yml')
+})
+
+test('已保存文件手动切换语言后 Ctrl+S：重命名、同名覆盖防护、冲突联动、保持原名不再打扰与前导点文件保护', async () => {
+  // 1. 选择“重命名并保存”且目标已存在 -> 先弹出覆盖确认，点“取消”中止，点“覆盖”才写入 renameTo + overwriteDest
+  const prompts = []
+  const requests = []
+  let answers = []
+  const platform = {
+    load: async () => null,
+    store: async () => {},
+    readFiles: async (f) => f,
+    saveFile: async (req) => {
+      requests.push(req)
+      if (req.renameTo && !req.overwriteDest) {
+        return { name: req.renameTo, path: `C:\\dir\\${req.renameTo}`, destExists: true }
+      }
+      const finalName = req.renameTo || req.name
+      return { name: finalName, path: `C:\\dir\\${finalName}`, modTime: 500, conflict: false, destExists: false }
+    },
+  }
+  const workspace = createWorkspace()
+  const files = createFiles({
+    workspace,
+    platform,
+    confirm: async (dialog) => {
+      prompts.push(dialog)
+      return answers.shift() ?? 'cancel'
+    },
+    notify: () => {},
+  })
+
+  files.openLoaded([{ name: 'note.txt', path: 'C:\\dir\\note.txt', bytes: encode('print(1)', 'utf-8', '\n'), modTime: 100 }])
+  const doc = workspace.active
+  workspace.update(doc, { language: 'Lua', languagePinned: true })
+
+  // 1a. 重命名弹窗点取消：完全不调用 saveFile
+  answers = ['cancel']
+  assert.equal(await files.save(doc), false)
+  assert.equal(requests.length, 0)
+  assert.equal(prompts[0].title, '是否将文件后缀改为 .lua？')
+  assert.match(prompts[0].message, /“Lua”.*“note\.txt”.*“note\.lua”/)
+
+  // 1b. 点重命名 -> 命中 destExists -> 覆盖弹窗点取消：不覆写也不改文档名
+  prompts.length = 0
+  answers = ['rename', 'cancel']
+  assert.equal(await files.save(doc), false)
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0].renameTo, 'note.lua')
+  assert.equal(requests[0].overwriteDest, false)
+  assert.equal(prompts[1].title, '“note.lua”已存在')
+  assert.equal(doc.name, 'note.txt')
+
+  // 1c. 点重命名 -> 命中 destExists -> 点覆盖：携带 overwriteDest: true 成功改名
+  prompts.length = 0
+  requests.length = 0
+  answers = ['rename', 'overwrite']
+  assert.equal(await files.save(doc), true)
+  assert.equal(requests.length, 2)
+  assert.equal(requests[1].renameTo, 'note.lua')
+  assert.equal(requests[1].overwriteDest, true)
+  assert.equal(doc.name, 'note.lua')
+  assert.equal(doc.path, 'C:\\dir\\note.lua')
+
+  // 2. 切回“纯文本”(null) 后选“保持原名”：本次与后续 Ctrl+S 均不再打扰，直到再次切换新语言
+  prompts.length = 0
+  requests.length = 0
+  workspace.update(doc, { language: null, languagePinned: true })
+  answers = ['keep']
+  assert.equal(await files.save(doc), true)
+  assert.equal(prompts.length, 1)
+  assert.equal(prompts[0].title, '是否将文件后缀改为 .txt？')
+  assert.match(prompts[0].message, /“纯文本”.*“note\.lua”.*“note\.txt”/)
+  assert.equal(requests[0].renameTo, undefined)
+  assert.equal(doc.renameDeclinedLanguage, null)
+
+  // 再次 Ctrl+S 不应重复弹窗
+  prompts.length = 0
+  assert.equal(await files.save(doc), true)
+  assert.equal(prompts.length, 0)
+
+  // 切换为 Python 后应恢复提示，且同时经历旧文件外部冲突 + 目标文件已存在两道保护
+  const comboRequests = []
+  const comboPrompts = []
+  let comboAnswers = ['rename', 'overwrite', 'overwrite']
+  const comboFiles = createFiles({
+    workspace,
+    platform: {
+      ...platform,
+      saveFile: async (req) => {
+        comboRequests.push(req)
+        if (!req.force) return { name: req.name, path: req.path, modTime: 600, conflict: true }
+        if (req.renameTo && !req.overwriteDest) return { name: req.renameTo, path: `C:\\dir\\${req.renameTo}`, destExists: true }
+        return { name: req.renameTo, path: `C:\\dir\\${req.renameTo}`, modTime: 700, conflict: false, destExists: false }
+      },
+    },
+    confirm: async (dialog) => {
+      comboPrompts.push(dialog)
+      return comboAnswers.shift()
+    },
+    notify: () => {},
+  })
+  workspace.update(doc, { language: 'Python', languagePinned: true })
+  assert.equal(await comboFiles.save(doc), true)
+  assert.equal(comboPrompts.length, 3)
+  assert.equal(comboRequests.length, 3)
+  assert.equal(comboRequests[2].force, true)
+  assert.equal(comboRequests[2].overwriteDest, true)
+  assert.equal(comboRequests[2].renameTo, 'note.py')
+  assert.equal(doc.name, 'note.py')
+
+  // 3. 前导点文件 .env 切换为 Lua 时建议 .env.lua，绝不截断成 .lua
+  prompts.length = 0
+  requests.length = 0
+  files.openLoaded([{ name: '.env', path: 'C:\\dir\\.env', bytes: encode('KEY=1', 'utf-8', '\n'), modTime: 50 }])
+  const envDoc = workspace.active
+  workspace.update(envDoc, { language: 'Lua', languagePinned: true })
+  answers = ['rename', 'overwrite']
+  assert.equal(await files.save(envDoc), true)
+  assert.equal(prompts[0].title, '是否将文件后缀改为 .lua？')
+  assert.match(prompts[0].message, /“\.env”.*“\.env\.lua”/)
+  assert.equal(envDoc.name, '.env.lua')
 })

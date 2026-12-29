@@ -22,7 +22,8 @@ input::selection { background: var(--selection); }
 .menu-item:is(:hover, :focus-visible):not(:disabled) { outline: none; background: var(--hover); }
 .menu-heading, .menu-empty { margin: 0; padding: 8px 10px 4px 12px; color: var(--muted); font-size: 12px; }
 .menu-empty { padding: 4px 12px 12px; }
-.menu-filter { flex: none; height: 32px; margin: 6px 6px 1px; padding: 0 10px; }
+.menu-filter { flex: none; height: 32px; margin: 6px; padding: 0 10px; }
+.menu-filter + .menu-list { padding-top: 4px; border-top: 1px solid var(--line); }
 .menu hr { margin: 5px 8px; border: 0; border-top: 1px solid var(--line); }
 .menu-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; min-height: 34px; padding: 0 5px 0 30px; }
 .menu-submenu { position: relative; }

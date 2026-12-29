@@ -1,8 +1,16 @@
-// 本模块提供“自定义字体”模态对话框，支持枚举搜索本机已安装字体、导入本地字体文件并实时预览。
+// 本模块提供“自定义字体”模态对话框，支持中英文双槽分设、开源字体按需下载、本机搜索与本地导入实时预览。
 import {
+  DEFAULT_CJK_SLOT,
   DEFAULT_FONT_PREF,
+  DEFAULT_LATIN_SLOT,
+  FOLLOW_LATIN_SLOT,
+  LATIN_UNICODE_RANGE,
+  MANAGED_FONTS,
   buildFontStack,
+  cloneFontPreference,
   fontDisplayLabel,
+  fontSlotLabel,
+  isDefaultFontPref,
   isSameFontPref,
   quoteFontFamily,
   sanitizeFontPreference,
@@ -13,6 +21,17 @@ import { guard } from '../ui/toast.js'
 
 const SVG_NS = 'http://www.w3.org/2000/svg'
 const SAMPLE_TEXT = '稿纸 Foolscap 0123 Aa'
+const MIXED_PREVIEW_TEXT = '春江潮水连海平 · const count = 42; // 稿纸 Foolscap'
+const LATIN_STYLE_ID = 'foolscap-latin-font'
+const LATIN_SYS_ALIAS = '__FoolscapLatinSys'
+
+const TABS = [
+  { id: 'cjk', label: '中文字体', tabId: 'font-tab-cjk' },
+  { id: 'latin', label: '英文字体', tabId: 'font-tab-latin' },
+]
+
+const CJK_MANAGED = MANAGED_FONTS.filter((font) => font.category === 'cjk')
+const LATIN_MANAGED = MANAGED_FONTS.filter((font) => font.category === 'mono')
 
 /** 创建命名空间正确的 SVG 节点，避免使用 innerHTML 拼接标记。 */
 function svgEl(tag, attrs = {}, ...children) {
@@ -60,15 +79,54 @@ function createCloseIcon() {
   )
 }
 
-/** 将候选字体实时应用到根样式变量，便于直接观察下方编辑区与阅读区效果。 */
-function previewFont(fontPref) {
-  document.documentElement?.style?.setProperty?.('--font-text', buildFontStack(fontPref))
-}
-
 /** 构造单个预览行使用的安全 font-family 字符串。 */
 function sampleFontFamily(family) {
   const quoted = quoteFontFamily(family)
   return quoted ? `${quoted}, var(--font-ui)` : 'var(--font-ui)'
+}
+
+/** 为无外部预览回调时的兜底预览管理本机英文字体 unicode-range 规则。 */
+function syncFallbackLatinStyle(pref) {
+  const head = document.head
+  const existing = document.getElementById?.(LATIN_STYLE_ID)
+  const needsSys =
+    pref.latin.source === 'system' ||
+    (pref.latin.source === 'builtin' && pref.cjk.source !== 'builtin')
+  if (!needsSys || !head) {
+    existing?.remove?.()
+    return ''
+  }
+
+  const rawFamily = pref.latin.source === 'system' ? pref.latin.family : 'Cascadia Mono'
+  const escaped = rawFamily.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
+  const styleNode = existing ?? el('style', { id: LATIN_STYLE_ID })
+  styleNode.textContent = `@font-face { font-family: '${LATIN_SYS_ALIAS}'; src: local("${escaped}"), local("${escaped} Regular"); unicode-range: ${LATIN_UNICODE_RANGE}; }`
+  if (!existing) head.append(styleNode)
+
+  const check = document.fonts?.check
+  if (typeof check === 'function') {
+    try {
+      return check.call(document.fonts, `15px '${LATIN_SYS_ALIAS}'`, 'A') ? LATIN_SYS_ALIAS : ''
+    } catch {
+      return ''
+    }
+  }
+  return ''
+}
+
+/** 将候选字体搭配实时应用到编辑区与预览横幅；优先委托外部 onPreview（支持托管/导入字体隔离）。 */
+function applyLivePreview(fontPref, { onPreview, fonts }) {
+  const clean = sanitizeFontPreference(fontPref)
+  if (typeof onPreview === 'function') {
+    onPreview(clean)
+    return
+  }
+  if (typeof fonts?.previewFont === 'function') {
+    fonts.previewFont(clean)
+    return
+  }
+  const isolatedLatinFamily = syncFallbackLatinStyle(clean)
+  document.documentElement?.style?.setProperty?.('--font-text', buildFontStack(clean, { isolatedLatinFamily }))
 }
 
 /** 在不支持 dialog closedby 属性的环境中启用点击背景关闭回退。 */
@@ -110,18 +168,27 @@ function normalizeImportedItem(item) {
   return { id, label, family }
 }
 
-/** 打开“自定义字体”模态对话框；浏览时实时预览，取消或按 Esc 时恢复原字体。 */
-export function openFontDialog({ preferences, fonts } = {}) {
+/** 判断某精选/预设条目在当前槽位是否处于选中态。 */
+function isPresetSelected(slot, preset) {
+  if (preset.source === 'builtin') return slot.source === 'builtin'
+  if (preset.source === 'follow') return slot.source === 'follow'
+  return slot.source === 'managed' && slot.id === preset.id
+}
+
+/** 打开“自定义字体”模态对话框；支持中英文独立搭配与实时预览，取消或按 Esc 时完整回滚两槽。 */
+export function openFontDialog({ preferences, fonts, onPreview } = {}) {
   closeMenu()
   if (document.querySelector('dialog.font-dialog')) return Promise.resolve('cancel')
 
-  let saved = sanitizeFontPreference(preferences?.get?.('font'))
-  let draft = { ...saved }
+  let saved = cloneFontPreference(preferences?.get?.('font'))
+  let draft = cloneFontPreference(saved)
+  let activeTab = 'cjk'
   let importedList = []
   let systemFonts = []
   let systemStatus = 'loading'
   let disposed = false
   let importing = false
+  let busyManagedId = ''
 
   const dialog = el('dialog', {
     className: 'font-dialog',
@@ -134,7 +201,74 @@ export function openFontDialog({ preferences, fonts } = {}) {
     'header',
     { className: 'font-header' },
     el('h2', { id: 'font-dialog-title', textContent: '自定义字体' }),
-    el('p', { className: 'font-subtitle', textContent: '选择本机已安装字体，或导入本地字体文件实时预览。' }),
+    el('p', { className: 'font-subtitle', textContent: '分别搭配中文与英文字体，支持精选开源字体、本机字体与本地导入。' }),
+  )
+
+  // 中英文双槽切换标签栏
+  const tabEntries = new Map()
+  const tablist = el('div', {
+    className: 'font-tabs',
+    role: 'tablist',
+    aria: { label: '字体槽位' },
+  })
+
+  for (const tab of TABS) {
+    const valueBadge = el('span', { className: 'font-tab-value' })
+    const button = el(
+      'button',
+      {
+        id: tab.tabId,
+        type: 'button',
+        className: 'font-tab',
+        role: 'tab',
+        tabIndex: tab.id === activeTab ? 0 : -1,
+        aria: { selected: String(tab.id === activeTab) },
+        onclick: () => switchTab(tab.id),
+      },
+      el('span', { className: 'font-tab-label', textContent: tab.label }),
+      valueBadge,
+    )
+    button.setAttribute('data-slot', tab.id)
+    tabEntries.set(tab.id, { button, valueBadge, tabId: tab.tabId })
+    tablist.append(button)
+  }
+
+  tablist.onkeydown = (event) => {
+    const order = TABS.map((t) => t.id)
+    const index = order.indexOf(activeTab)
+    let next = -1
+    if (event.key === 'ArrowRight') next = (index + 1) % order.length
+    else if (event.key === 'ArrowLeft') next = (index - 1 + order.length) % order.length
+    else if (event.key === 'Home') next = 0
+    else if (event.key === 'End') next = order.length - 1
+    else return
+    event.preventDefault()
+    const targetId = order[next]
+    switchTab(targetId)
+    tabEntries.get(targetId)?.button.focus()
+  }
+
+  // 中英混排实时预览横幅（直接继承根元素 --font-text，与下方编辑区渲染完全同步）
+  const previewPairBadge = el('span', { className: 'font-preview-pair' })
+  const previewBanner = el(
+    'div',
+    { className: 'font-preview-banner', aria: { label: '中英混排预览' } },
+    el(
+      'div',
+      { className: 'font-preview-head' },
+      el('span', { className: 'font-preview-caption', textContent: '混排预览' }),
+      previewPairBadge,
+    ),
+    el('p', { className: 'font-preview-sample', textContent: MIXED_PREVIEW_TEXT }),
+  )
+
+  // 精选与预设快捷区（随当前标签页切换中文/英文精选）
+  const presetsContainer = el('div', { className: 'font-presets' })
+  const presetsSection = el(
+    'section',
+    { className: 'font-section', aria: { labelledby: 'font-presets-heading' } },
+    el('div', { className: 'font-section-head' }, el('h3', { id: 'font-presets-heading', textContent: '精选与预设' })),
+    presetsContainer,
   )
 
   // 已导入本地字体区
@@ -195,20 +329,36 @@ export function openFontDialog({ preferences, fonts } = {}) {
     listbox,
   )
 
-  const body = el('div', { className: 'font-body' }, importedSection, systemSection)
+  const panel = el(
+    'div',
+    {
+      className: 'font-panel',
+      role: 'tabpanel',
+      aria: { labelledby: 'font-tab-cjk' },
+    },
+    presetsSection,
+    importedSection,
+    systemSection,
+  )
 
-  // 底栏：当前选择读数 + 恢复默认 + 取消/应用
+  const body = el('div', { className: 'font-body' }, tablist, previewBanner, panel)
+
+  // 底栏：当前搭配读数 + 恢复默认 + 取消/应用
   const currentName = el('strong', { className: 'font-current-name' })
   const resetButton = el('button', {
     type: 'button',
     className: 'font-reset-btn',
     textContent: '恢复默认',
-    onclick: () => selectDraft(DEFAULT_FONT_PREF),
+    onclick: () => {
+      draft = cloneFontPreference(DEFAULT_FONT_PREF)
+      syncAll()
+      applyLivePreview(draft, { onPreview, fonts })
+    },
   })
   const currentReadout = el(
     'div',
     { className: 'font-current' },
-    el('span', { className: 'font-current-label', textContent: '当前选择：' }),
+    el('span', { className: 'font-current-label', textContent: '当前搭配：' }),
     currentName,
     resetButton,
   )
@@ -236,28 +386,113 @@ export function openFontDialog({ preferences, fonts } = {}) {
 
   const optionButtons = new Map()
 
+  const activeSlot = () => draft[activeTab]
+
+  function setSlotDraft(slotKey, nextSlot) {
+    draft = sanitizeFontPreference({ ...draft, [slotKey]: nextSlot })
+    syncAll()
+    applyLivePreview(draft, { onPreview, fonts })
+  }
+
+  function syncTabs() {
+    for (const tab of TABS) {
+      const entry = tabEntries.get(tab.id)
+      const selected = tab.id === activeTab
+      entry.button.setAttribute('aria-selected', String(selected))
+      entry.button.tabIndex = selected ? 0 : -1
+      entry.valueBadge.textContent = fontSlotLabel(draft[tab.id], tab.id)
+    }
+    panel.setAttribute('aria-labelledby', tabEntries.get(activeTab).tabId)
+  }
+
   function syncReadout() {
-    currentName.textContent = fontDisplayLabel(draft)
-    resetButton.hidden = draft.source === 'builtin'
+    const summary = fontDisplayLabel(draft)
+    currentName.textContent = summary
+    previewPairBadge.textContent = summary
+    resetButton.hidden = isDefaultFontPref(draft)
   }
 
   function syncSelectionMarks() {
+    const slot = activeSlot()
     for (const [family, entry] of optionButtons) {
-      const selected = draft.source === 'system' && draft.family === family
+      const selected = slot.source === 'system' && slot.family === family
       entry.button.setAttribute('aria-selected', String(selected))
       entry.check.replaceChildren(...(selected ? [createCheckIcon()] : []))
     }
     for (const chip of importedContainer.querySelectorAll('button.font-imported-select')) {
-      const selected = draft.source === 'imported' && chip.getAttribute('data-font-id') === draft.id
+      const selected = slot.source === 'imported' && chip.getAttribute('data-font-id') === slot.id
       chip.setAttribute('aria-pressed', String(selected))
     }
   }
 
-  function selectDraft(nextPref) {
-    draft = sanitizeFontPreference(nextPref)
-    syncReadout()
-    syncSelectionMarks()
-    previewFont(draft)
+  function renderPresets() {
+    const slot = activeSlot()
+    const presets =
+      activeTab === 'cjk'
+        ? [
+            { source: 'builtin', id: DEFAULT_CJK_SLOT.id, label: '默认中文（微软雅黑）' },
+            ...CJK_MANAGED.map((font) => ({ source: 'managed', ...font })),
+          ]
+        : [
+            { source: 'builtin', id: DEFAULT_LATIN_SLOT.id, label: '默认等宽（Cascadia Mono）' },
+            { source: 'follow', id: FOLLOW_LATIN_SLOT.id, label: '跟随中文字体' },
+            ...LATIN_MANAGED.map((font) => ({ source: 'managed', ...font })),
+          ]
+
+    const buttons = presets.map((preset) => {
+      const selected = isPresetSelected(slot, preset)
+      const isManaged = preset.source === 'managed'
+      const downloaded = !isManaged || Boolean(fonts?.isDownloaded?.(preset.id))
+      const isBusy = isManaged && busyManagedId === preset.id
+      const children = [el('span', { className: 'font-preset-label', textContent: preset.label })]
+      if (isManaged && !downloaded) {
+        children.push(el('span', { className: 'font-preset-hint', textContent: isBusy ? '下载中…' : '需下载' }))
+      }
+
+      const button = el(
+        'button',
+        {
+          type: 'button',
+          className: 'font-preset-chip',
+          disabled: Boolean(busyManagedId),
+          aria: { pressed: String(selected) },
+          onclick: guard(async () => {
+            if (preset.source === 'builtin') {
+              setSlotDraft(activeTab, activeTab === 'cjk' ? DEFAULT_CJK_SLOT : DEFAULT_LATIN_SLOT)
+              return
+            }
+            if (preset.source === 'follow') {
+              setSlotDraft('latin', FOLLOW_LATIN_SLOT)
+              return
+            }
+            if (busyManagedId) return
+            const targetTab = activeTab
+            busyManagedId = preset.id
+            renderPresets()
+            try {
+              let result = true
+              if (typeof fonts?.ensureManagedFont === 'function') {
+                result = await fonts.ensureManagedFont(preset.id)
+              }
+              if (disposed || !result) return
+              setSlotDraft(targetTab, {
+                source: 'managed',
+                id: preset.id,
+                family: result?.family || preset.family,
+                label: preset.label,
+              })
+            } finally {
+              busyManagedId = ''
+              if (!disposed) renderPresets()
+            }
+          }),
+        },
+        ...children,
+      )
+      button.setAttribute('data-preset-id', preset.id)
+      return button
+    })
+    presetsContainer.replaceChildren(...buttons)
   }
 
   function renderImported() {
@@ -265,14 +500,15 @@ export function openFontDialog({ preferences, fonts } = {}) {
       importedContainer.replaceChildren(
         el('p', {
           className: 'font-imported-empty',
-          textContent: '支持 .ttf、.otf、.woff2，导入后保存在本地数据目录，离线可用。',
+          textContent: '支持 .ttf、.otf、.woff2，导入后保存在本地数据目录，可自由分配给中文或英文槽位。',
         }),
       )
       return
     }
 
+    const slot = activeSlot()
     const chips = importedList.map((item) => {
-      const selected = draft.source === 'imported' && draft.id === item.id
+      const selected = slot.source === 'imported' && slot.id === item.id
       const selectBtn = el(
         'button',
         {
@@ -280,11 +516,12 @@ export function openFontDialog({ preferences, fonts } = {}) {
           className: 'font-imported-select',
           aria: { pressed: String(selected) },
           onclick: guard(async () => {
+            const targetTab = activeTab
             if (typeof fonts?.ensureImportedFontLoaded === 'function') {
               await fonts.ensureImportedFontLoaded(item.id)
             }
             if (disposed) return
-            selectDraft({ source: 'imported', id: item.id, family: item.family, label: item.label })
+            setSlotDraft(targetTab, { source: 'imported', id: item.id, family: item.family, label: item.label })
           }),
         },
         el('span', { className: 'font-imported-label', textContent: item.label }),
@@ -304,17 +541,33 @@ export function openFontDialog({ preferences, fonts } = {}) {
             await fonts?.removeImportedFont?.(item.id)
             if (disposed) return
             importedList = importedList.filter((entry) => entry.id !== item.id)
-            if (saved.source === 'imported' && saved.id === item.id) {
-              saved = { ...DEFAULT_FONT_PREF }
-              preferences?.set?.('font', { ...DEFAULT_FONT_PREF })
+
+            let savedChanged = false
+            if (saved.cjk.source === 'imported' && saved.cjk.id === item.id) {
+              saved.cjk = { ...DEFAULT_CJK_SLOT }
+              savedChanged = true
             }
-            if (draft.source === 'imported' && draft.id === item.id) {
-              draft = { ...DEFAULT_FONT_PREF }
-              previewFont(draft)
+            if (saved.latin.source === 'imported' && saved.latin.id === item.id) {
+              saved.latin = { ...DEFAULT_LATIN_SLOT }
+              savedChanged = true
             }
+            if (savedChanged) {
+              preferences?.set?.('font', cloneFontPreference(saved))
+            }
+
+            let draftChanged = false
+            if (draft.cjk.source === 'imported' && draft.cjk.id === item.id) {
+              draft.cjk = { ...DEFAULT_CJK_SLOT }
+              draftChanged = true
+            }
+            if (draft.latin.source === 'imported' && draft.latin.id === item.id) {
+              draft.latin = { ...DEFAULT_LATIN_SLOT }
+              draftChanged = true
+            }
+
             renderImported()
-            syncReadout()
-            syncSelectionMarks()
+            syncAll()
+            if (draftChanged) applyLivePreview(draft, { onPreview, fonts })
           }),
         },
         createCloseIcon(),
@@ -335,7 +588,7 @@ export function openFontDialog({ preferences, fonts } = {}) {
     if (systemStatus === 'error') {
       countBadge.textContent = ''
       listbox.replaceChildren(
-        el('p', { className: 'font-empty', textContent: '无法读取本机字体列表，可先导入本地字体文件。' }),
+        el('p', { className: 'font-empty', textContent: '无法读取本机字体列表，可先使用精选字体或导入本地字体文件。' }),
       )
       return
     }
@@ -344,7 +597,7 @@ export function openFontDialog({ preferences, fonts } = {}) {
       listbox.replaceChildren(
         el('p', {
           className: 'font-empty',
-          textContent: '当前环境未检测到可用系统字体，可点击上方按钮导入本地字体文件。',
+          textContent: '当前环境未检测到可用系统字体，可使用上方精选字体或导入本地字体文件。',
         }),
       )
       return
@@ -362,8 +615,9 @@ export function openFontDialog({ preferences, fonts } = {}) {
       return
     }
 
+    const slot = activeSlot()
     const nodes = filtered.map((family) => {
-      const selected = draft.source === 'system' && draft.family === family
+      const selected = slot.source === 'system' && slot.family === family
       const sample = el('span', { className: 'font-option-sample', textContent: SAMPLE_TEXT, aria: { hidden: 'true' } })
       sample.style.fontFamily = sampleFontFamily(family)
       const check = el('span', { className: 'font-option-check', aria: { hidden: 'true' } })
@@ -376,7 +630,7 @@ export function openFontDialog({ preferences, fonts } = {}) {
           className: 'font-option',
           role: 'option',
           aria: { selected: String(selected) },
-          onclick: () => selectDraft({ source: 'system', id: family, family, label: family }),
+          onclick: () => setSlotDraft(activeTab, { source: 'system', id: family, family, label: family }),
         },
         el('span', { className: 'font-option-name', textContent: family }),
         sample,
@@ -387,6 +641,19 @@ export function openFontDialog({ preferences, fonts } = {}) {
       return button
     })
     listbox.replaceChildren(...nodes)
+  }
+
+  function syncAll() {
+    syncTabs()
+    syncReadout()
+    renderPresets()
+    syncSelectionMarks()
+  }
+
+  function switchTab(nextTab) {
+    if (nextTab === activeTab || !tabEntries.has(nextTab)) return
+    activeTab = nextTab
+    syncAll()
   }
 
   // 搜索即时过滤，方向键可直达列表首项
@@ -418,6 +685,7 @@ export function openFontDialog({ preferences, fonts } = {}) {
 
   importButton.onclick = guard(async () => {
     if (importing || typeof fonts?.importLocalFont !== 'function') return
+    const targetTab = activeTab
     importing = true
     importButton.disabled = true
     const labelSpan = importButton.querySelector('span')
@@ -429,7 +697,7 @@ export function openFontDialog({ preferences, fonts } = {}) {
       if (existingIndex >= 0) importedList[existingIndex] = added
       else importedList = [...importedList, added]
       renderImported()
-      selectDraft({ source: 'imported', id: added.id, family: added.family, label: added.label })
+      setSlotDraft(targetTab, { source: 'imported', id: added.id, family: added.family, label: added.label })
     } finally {
       importing = false
       if (!disposed) {
@@ -443,7 +711,7 @@ export function openFontDialog({ preferences, fonts } = {}) {
     importButton.hidden = true
   }
 
-  syncReadout()
+  syncAll()
   renderImported()
   renderSystemList()
 
@@ -453,6 +721,7 @@ export function openFontDialog({ preferences, fonts } = {}) {
       if (disposed) return
       importedList = items.map(normalizeImportedItem).filter(Boolean)
       renderImported()
+      syncSelectionMarks()
     })
     .catch(() => {})
 
@@ -479,15 +748,15 @@ export function openFontDialog({ preferences, fonts } = {}) {
       dialog.returnValue = ''
       dialog.remove()
       if (outcome === 'apply') {
-        const finalPref = sanitizeFontPreference(draft)
+        const finalPref = cloneFontPreference(draft)
         if (!isSameFontPref(finalPref, saved)) {
           preferences?.set?.('font', finalPref)
         }
-        previewFont(finalPref)
+        applyLivePreview(finalPref, { onPreview, fonts })
         resolve('apply')
         return
       }
-      previewFont(saved)
+      applyLivePreview(saved, { onPreview, fonts })
       resolve('cancel')
     })
     document.body.append(dialog)

@@ -83,8 +83,17 @@ export async function readFilesByPaths(paths) {
   return ((await app.ReadFiles(paths)) ?? []).map(decodeFile)
 }
 
-/** 保存文件，返回最终的 { name, path, modTime, conflict }；用户取消时返回 null。 */
-export async function saveFile({ name, path, bytes, saveAs = false, expectedModTime = 0, force = false }) {
+/** 保存文件，返回最终的 { name, path, modTime, conflict, destExists }；用户取消时返回 null。 */
+export async function saveFile({
+  name,
+  path,
+  bytes,
+  saveAs = false,
+  expectedModTime = 0,
+  force = false,
+  renameTo = '',
+  overwriteDest = false,
+}) {
   const app = goApp()
   if (app) {
     return app.SaveFile({
@@ -94,12 +103,15 @@ export async function saveFile({ name, path, bytes, saveAs = false, expectedModT
       saveAs: Boolean(saveAs),
       expectedModTime: expectedModTime ?? 0,
       force: Boolean(force),
+      renameTo: renameTo || '',
+      overwriteDest: Boolean(overwriteDest),
     })
   }
+  const downloadName = renameTo || name
   const url = URL.createObjectURL(new Blob([bytes]))
-  Object.assign(document.createElement('a'), { href: url, download: name }).click()
+  Object.assign(document.createElement('a'), { href: url, download: downloadName }).click()
   setTimeout(() => URL.revokeObjectURL(url), 10_000)
-  return { name, path, modTime: null, conflict: false }
+  return { name: downloadName, path, modTime: null, conflict: false, destExists: false }
 }
 
 export async function copyText(text) {
@@ -220,7 +232,7 @@ export async function snapNearestHalf() {
   return (await goApp()?.SnapNearestHalf?.()) ?? null
 }
 
-const FALLBACK_APP_VERSION = '0.4.0'
+const FALLBACK_APP_VERSION = '0.5.0'
 
 /** 获取桌面端内嵌的当前版本号；浏览器预览回退到内置版本。 */
 export async function getAppVersion() {
@@ -331,12 +343,13 @@ export async function removeImportedFont(id) {
   await app.RemoveImportedFont(id)
 }
 
-/** 将 Base64 或字节数组注册到 document.fonts，确保字体立即可用。 */
-export async function registerFontFace(family, base64OrBuffer) {
+/** 将 Base64 或字节数组注册到 document.fonts，支持通过 unicodeRange 做拉丁字符隔离。 */
+export async function registerFontFace(family, base64OrBuffer, { unicodeRange = '' } = {}) {
   const name = String(family ?? '').trim()
   if (!name || !base64OrBuffer) return false
   if (typeof FontFace !== 'function' || !document?.fonts?.add) return false
-  const key = name.toLowerCase()
+  const range = String(unicodeRange ?? '').trim()
+  const key = `${name.toLowerCase()}|${range}`
   if (registeredFontFaces.has(key)) return true
   const bytes = typeof base64OrBuffer === 'string'
     ? base64ToBytes(base64OrBuffer)
@@ -344,7 +357,10 @@ export async function registerFontFace(family, base64OrBuffer) {
       ? base64OrBuffer
       : new Uint8Array(base64OrBuffer)
   const slice = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
-  const face = new FontFace(name, slice)
+  const descriptors = range ? { unicodeRange: range } : undefined
+  // 用双引号包裹字体族名，避免导入文件名以数字开头或含括号/空格时被 FontFace 拒绝。
+  const cssFamily = `"${name.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+  const face = descriptors ? new FontFace(cssFamily, slice, descriptors) : new FontFace(cssFamily, slice)
   const loaded = await face.load()
   document.fonts.add(loaded)
   registeredFontFaces.add(key)

@@ -101,3 +101,26 @@ test('修改时间在打开、保存和草稿往返中完整保留', () => {
   const restored = fromDraft(JSON.parse(JSON.stringify(toDraft(doc))))
   assert.equal(restored.modTime, 1700000099)
 })
+
+test('renameDeclinedLanguage 在原地保存时保留，在切换语言或改名/另存后自动清除', () => {
+  const { doc } = openDocument({ name: 'script.lua', path: 'C:\\script.lua', bytes: encode('return 1\n', 'utf-8', '\n') })
+  assert.equal(doc.renameDeclinedLanguage, undefined)
+
+  // 切为纯文本 (null) 并选择保持原名：与未拒绝态 undefined 清晰区分
+  applyChange(doc, { language: null, languagePinned: true })
+  assert.equal(doc.renameDeclinedLanguage, undefined)
+  applyChange(doc, { renameDeclinedLanguage: null })
+  assert.equal(doc.renameDeclinedLanguage, null)
+
+  // 原地保存不清除“保持原名”记忆
+  applyChange(doc, savedChange(doc, snapshot(doc), { name: 'script.lua', path: 'C:\\script.lua', modTime: 10 }))
+  assert.equal(doc.renameDeclinedLanguage, null)
+
+  // 切换新语言或重命名后清除记忆
+  applyChange(doc, { language: 'Python', languagePinned: true })
+  assert.equal(doc.renameDeclinedLanguage, undefined)
+
+  applyChange(doc, { renameDeclinedLanguage: 'Python' })
+  applyChange(doc, savedChange(doc, snapshot(doc), { name: 'script.py', path: 'C:\\script.py', modTime: 20 }))
+  assert.equal(doc.renameDeclinedLanguage, undefined)
+})

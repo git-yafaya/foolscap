@@ -17,6 +17,8 @@ function createDocument({ name, path = null, bytes = null, modTime = null, conte
     lossy,
     language: language === undefined ? matchLanguage(name)?.name ?? null : language,
     languagePinned: false,
+    // 记录用户选择“保持原名”时的语言（undefined 表示尚未拒绝，null 可区分“拒绝改为纯文本 .txt”）。
+    renameDeclinedLanguage: undefined,
     reading: false,
     content,
     saved: { content, encoding, eol },
@@ -47,6 +49,15 @@ export const isPristine = (doc) => !doc.path && !doc.bytes && !doc.content.lengt
 export function applyChange(doc, change) {
   const before = { ...doc }
   Object.assign(doc, change)
+  // 切换语言或另存/重命名后清除“保持原名”记忆，后续再切语言可重新提示一次。
+  if (
+    !('renameDeclinedLanguage' in change) &&
+    (('language' in change && doc.language !== before.language) ||
+      ('path' in change && doc.path !== before.path) ||
+      ('name' in change && doc.name !== before.name))
+  ) {
+    doc.renameDeclinedLanguage = undefined
+  }
   return Object.fromEntries(Object.entries(doc).filter(([key, value]) => value !== before[key]))
 }
 

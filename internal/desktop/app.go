@@ -180,14 +180,17 @@ type SaveRequest struct {
 	SaveAs          bool   `json:"saveAs"`
 	ExpectedModTime int64  `json:"expectedModTime"`
 	Force           bool   `json:"force"`
+	RenameTo        string `json:"renameTo,omitempty"`
+	OverwriteDest   bool   `json:"overwriteDest,omitempty"`
 }
 
-// SaveResult 表示文件保存结果或外部修改冲突信息。
+// SaveResult 表示文件保存结果、外部修改冲突或重命名目标已存在信息。
 type SaveResult struct {
-	Name     string `json:"name"`
-	Path     string `json:"path"`
-	ModTime  int64  `json:"modTime"`
-	Conflict bool   `json:"conflict"`
+	Name       string `json:"name"`
+	Path       string `json:"path"`
+	ModTime    int64  `json:"modTime"`
+	Conflict   bool   `json:"conflict"`
+	DestExists bool   `json:"destExists,omitempty"`
 }
 
 // App 持有窗口上下文、启动参数队列、窗口状态、更新与字体配置。
@@ -215,6 +218,8 @@ type App struct {
 	managedFontCatalog  map[string]managedFontSpec
 	allowFontURL        func(*url.URL) bool
 	pickFontFile        func(ctx context.Context) (string, error)
+	saveFileDialogFn    func(ctx context.Context, opts runtime.SaveDialogOptions) (string, error)
+	writeFileAtomicFn   func(targetPath string, data []byte) (os.FileInfo, error)
 }
 
 // NewApp 创建 App 实例并登记启动时的命令行文件路径。
@@ -337,14 +342,14 @@ func (a *App) ReadFiles(paths []string) ([]FilePayload, error) {
 	return results, nil
 }
 
-// SaveFile 原子写入原始字节到目标路径；在外部修改冲突时返回 Conflict: true 且不覆盖原文件。
+// SaveFile 原子写入原始字节到目标路径；支持按语言后缀设置保存框过滤器、外部修改冲突检测以及零数据丢失的同目录重命名保存。
 func (a *App) SaveFile(req SaveRequest) (*SaveResult, error) {
 	targetPath := strings.TrimSpace(req.Path)
 	chosenByDialog := false
 
 	if targetPath == "" || req.SaveAs {
 		ctx := a.currentContext()
-		if ctx == nil {
+		if ctx == nil && a.saveFileDialogFn == nil {
 			return nil, errors.New("窗口尚未就绪。")
 		}
 		defaultDir := ""
@@ -355,11 +360,19 @@ func (a *App) SaveFile(req SaveRequest) (*SaveResult, error) {
 				defaultName = filepath.Base(targetPath)
 			}
 		}
-		selected, err := runtime.SaveFileDialog(ctx, runtime.SaveDialogOptions{
+		dialogOpts := runtime.SaveDialogOptions{
 			Title:            "保存文件",
 			DefaultDirectory: defaultDir,
 			DefaultFilename:  defaultName,
-		})
+			Filters:          buildSaveDialogFilters(defaultName),
+		}
+		var selected string
+		var err error
+		if a.saveFileDialogFn != nil {
+			selected, err = a.saveFileDialogFn(ctx, dialogOpts)
+		} else {
+			selected, err = runtime.SaveFileDialog(ctx, dialogOpts)
+		}
 		if err != nil {
 			return nil, errors.New("无法打开保存对话框。")
 		}
@@ -370,40 +383,149 @@ func (a *App) SaveFile(req SaveRequest) (*SaveResult, error) {
 		chosenByDialog = true
 	}
 
-	cleanTarget := filepath.Clean(targetPath)
+	writeAtomic := a.writeFileAtomicFn
+	if writeAtomic == nil {
+		writeAtomic = writeFileAtomic
+	}
+
+	cleanOldPath := filepath.Clean(targetPath)
+	var oldStat os.FileInfo
 	if !chosenByDialog {
-		stat, err := os.Stat(cleanTarget)
+		stat, err := os.Stat(cleanOldPath)
 		if err == nil {
 			if stat.IsDir() {
-				return nil, fmt.Errorf("“%s”是文件夹，无法覆盖保存。", filepath.Base(cleanTarget))
+				return nil, fmt.Errorf("“%s”是文件夹，无法覆盖保存。", filepath.Base(cleanOldPath))
 			}
 			if !req.Force && req.ExpectedModTime > 0 && stat.ModTime().UnixMilli() != req.ExpectedModTime {
 				return &SaveResult{
-					Name:     filepath.Base(cleanTarget),
-					Path:     cleanTarget,
+					Name:     filepath.Base(cleanOldPath),
+					Path:     cleanOldPath,
 					ModTime:  stat.ModTime().UnixMilli(),
 					Conflict: true,
 				}, nil
 			}
+			oldStat = stat
 		} else if !os.IsNotExist(err) {
-			return nil, fmt.Errorf("无法检查“%s”的状态。", filepath.Base(cleanTarget))
+			return nil, fmt.Errorf("无法检查“%s”的状态。", filepath.Base(cleanOldPath))
 		}
 	}
 
-	finalStat, err := writeFileAtomic(cleanTarget, req.Bytes)
-	if err != nil {
-		if os.IsPermission(err) {
-			return nil, fmt.Errorf("没有权限写入“%s”，文件可能为只读或正在被占用。", filepath.Base(cleanTarget))
+	// 同目录安全重命名保存：先检查目标是否冲突，再原子落盘新文件，最后清理旧文件，确保中途失败不丢数据。
+	if !chosenByDialog && strings.TrimSpace(req.RenameTo) != "" {
+		cleanNewName, err := validateSingleFileName(req.RenameTo)
+		if err != nil {
+			return nil, err
 		}
-		return nil, fmt.Errorf("无法保存“%s”，原文件未受影响。", filepath.Base(cleanTarget))
+		newPath := filepath.Join(filepath.Dir(cleanOldPath), cleanNewName)
+
+		samePhysicalFile := false
+		if destStat, err := os.Stat(newPath); err == nil {
+			if destStat.IsDir() {
+				return nil, fmt.Errorf("“%s”是文件夹，无法覆盖保存。", filepath.Base(newPath))
+			}
+			samePhysicalFile = oldStat != nil && os.SameFile(oldStat, destStat)
+			if !samePhysicalFile && !req.OverwriteDest {
+				return &SaveResult{
+					Name:       filepath.Base(newPath),
+					Path:       newPath,
+					DestExists: true,
+				}, nil
+			}
+		} else if !os.IsNotExist(err) {
+			return nil, fmt.Errorf("无法检查“%s”的状态。", filepath.Base(newPath))
+		}
+
+		if samePhysicalFile {
+			// Windows 下仅改大小写（如 note.TXT -> note.txt）指向同一物理文件：先原子写入内容，再显式 MoveFileEx 更新目录项大小写，绝不可删除原路径。
+			finalStat, err := writeAtomic(cleanOldPath, req.Bytes)
+			if err != nil {
+				return nil, formatSaveWriteError(newPath, err)
+			}
+			if cleanOldPath != newPath {
+				if err := replaceFileAtomic(cleanOldPath, newPath); err != nil {
+					return nil, formatSaveWriteError(newPath, err)
+				}
+				if renamedStat, statErr := os.Stat(newPath); statErr == nil {
+					finalStat = renamedStat
+				}
+			}
+			return &SaveResult{
+				Name:     filepath.Base(newPath),
+				Path:     newPath,
+				ModTime:  finalStat.ModTime().UnixMilli(),
+				Conflict: false,
+			}, nil
+		}
+
+		finalStat, err := writeAtomic(newPath, req.Bytes)
+		if err != nil {
+			return nil, formatSaveWriteError(newPath, err)
+		}
+		// 仅在新文件已完整同步并原子替换落盘后，再清理旧文件。
+		_ = os.Remove(cleanOldPath)
+
+		return &SaveResult{
+			Name:     filepath.Base(newPath),
+			Path:     newPath,
+			ModTime:  finalStat.ModTime().UnixMilli(),
+			Conflict: false,
+		}, nil
+	}
+
+	finalStat, err := writeAtomic(cleanOldPath, req.Bytes)
+	if err != nil {
+		return nil, formatSaveWriteError(cleanOldPath, err)
 	}
 
 	return &SaveResult{
-		Name:     filepath.Base(cleanTarget),
-		Path:     cleanTarget,
+		Name:     filepath.Base(cleanOldPath),
+		Path:     cleanOldPath,
 		ModTime:  finalStat.ModTime().UnixMilli(),
 		Conflict: false,
 	}, nil
+}
+
+// buildSaveDialogFilters 根据默认文件名后缀构造系统保存框的文件类型过滤列表，确保 Windows 自动保留目标后缀。
+func buildSaveDialogFilters(defaultName string) []runtime.FileFilter {
+	base := filepath.Base(strings.TrimSpace(defaultName))
+	ext := strings.ToLower(filepath.Ext(base))
+	// 排除无后缀文件与纯前导点隐藏文件（如 .env），仅对明确后缀添加专属过滤项。
+	if ext == "" || ext == "." || len(base) <= len(ext) || strings.ContainsAny(ext, `;*?/\"<>|:`) {
+		return nil
+	}
+	label := strings.ToUpper(strings.TrimPrefix(ext, "."))
+	return []runtime.FileFilter{
+		{
+			DisplayName: fmt.Sprintf("%s 文件 (*%s)", label, ext),
+			Pattern:     "*" + ext,
+		},
+		{
+			DisplayName: "所有文件 (*.*)",
+			Pattern:     "*.*",
+		},
+	}
+}
+
+// validateSingleFileName 校验重命名目标为单个安全文件名，禁止目录分隔符、父目录跳转、冒号流与 Windows 保留设备名。
+func validateSingleFileName(raw string) (string, error) {
+	name := strings.TrimSpace(raw)
+	if name == "" ||
+		name == "." ||
+		strings.Contains(name, "..") ||
+		strings.ContainsAny(name, `/\:`+"\x00") ||
+		filepath.Base(name) != name ||
+		filepath.VolumeName(name) != "" ||
+		hasWindowsReservedDeviceName(name) {
+		return "", errors.New("目标文件名无效，无法重命名保存。")
+	}
+	return name, nil
+}
+
+func formatSaveWriteError(targetPath string, err error) error {
+	if os.IsPermission(err) {
+		return fmt.Errorf("没有权限写入“%s”，文件可能为只读或正在被占用。", filepath.Base(targetPath))
+	}
+	return fmt.Errorf("无法保存“%s”，原文件未受影响。", filepath.Base(targetPath))
 }
 
 // Load 读取 %AppData%\Foolscap 下对应的 JSON 字符串；不存在时返回空字符串。

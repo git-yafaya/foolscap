@@ -1,5 +1,5 @@
 // 本模块负责用户偏好：读取、修改、存储，并在变化时通知界面。
-import { DEFAULT_FONT_PREF, sanitizeFontPreference } from '../core/fonts.js'
+import { DEFAULT_FONT_PREF, cloneFontPreference, sanitizeFontPreference } from '../core/fonts.js'
 import { DEFAULT_CUSTOM_COLORS, isValidPaletteId, sanitizeCustomColors } from '../core/themes.js'
 
 const FONT = { min: 10, max: 32, default: 15 }
@@ -8,7 +8,7 @@ const DEFAULTS = {
   theme: 'system',
   palette: 'foolscap',
   customColors: { ...DEFAULT_CUSTOM_COLORS },
-  font: { ...DEFAULT_FONT_PREF },
+  font: cloneFontPreference(DEFAULT_FONT_PREF),
   fontSize: FONT.default,
   wrap: true,
   lineNumbers: true,
@@ -19,7 +19,11 @@ const DEFAULTS = {
 
 const clampFont = (size) => Math.min(FONT.max, Math.max(FONT.min, size))
 
-const cloneValues = (values) => ({ ...values, customColors: { ...values.customColors }, font: { ...values.font } })
+const cloneValues = (values) => ({
+  ...values,
+  customColors: { ...values.customColors },
+  font: cloneFontPreference(values.font),
+})
 
 /** 校验并补全持久化读取到的偏好，兼容旧版本和损坏字段。 */
 function sanitizePreferences(saved) {
@@ -104,7 +108,7 @@ export async function loadPreferences({ platform, onError }) {
     hadLastSeenVersion,
     get: (key) => {
       if (key === 'customColors') return { ...values.customColors }
-      if (key === 'font') return { ...values.font }
+      if (key === 'font') return cloneFontPreference(values.font)
       return values[key]
     },
     set,
