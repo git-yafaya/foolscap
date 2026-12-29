@@ -65,7 +65,7 @@
 
 ## 从源码构建
 
-需要 Go 1.26+、Node.js 24、WebView2（Windows 11 默认自带）和 Wails v2 CLI。项目规划与现状见 [PLAN.md](PLAN.md)，参与开发请先阅读 [AGENTS.md](AGENTS.md)。
+需要 Go 1.26+、Node.js 24、WebView2（Windows 11 默认自带）和 Wails v2 CLI。项目规划与现状见 [docs/PLAN.md](docs/PLAN.md)，参与开发请先阅读 [AGENTS.md](AGENTS.md)。
 
 ```powershell
 git clone https://github.com/git-yafaya/foolscap.git

@@ -38,6 +38,7 @@ Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，�
 main.go            Wails 窗口、无边框、拖放与单实例入口
 wails.json         Wails 项目与产物配置
 build/             图标、Windows 清单、版本信息与原生安装包构建脚本（build_installer.ps1）
+docs/              开发计划（PLAN.md）与界面截图
 cmd/
   installer/       Go 原生无边框安装程序入口、zlib 内嵌载荷（embedpayload 标签）与构建辅助工具
   uninstaller/     Go 原生无边框卸载程序入口（支持 %TEMP% 副本重拉起与 /S /PURGE 静默卸载）

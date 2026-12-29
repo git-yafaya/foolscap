@@ -65,7 +65,7 @@ Download the installer from **[GitHub Releases (latest)](https://github.com/git-
 
 ## Build from Source
 
-Requires Go 1.26+, Node.js 24, WebView2 (preinstalled on Windows 11), and the Wails v2 CLI. See [PLAN.md](PLAN.md) for current progress and [AGENTS.md](AGENTS.md) before contributing (both in Chinese).
+Requires Go 1.26+, Node.js 24, WebView2 (preinstalled on Windows 11), and the Wails v2 CLI. See [docs/PLAN.md](docs/PLAN.md) for current progress and [AGENTS.md](AGENTS.md) before contributing (both in Chinese).
 
 ```powershell
 git clone https://github.com/git-yafaya/foolscap.git
