@@ -4,8 +4,9 @@
 
 # Foolscap
 
-[中文](README.md) | English
+[中文](README.md) | English | [Release notes](NOTICE.md)
 
+[![Release](https://img.shields.io/github/v/release/git-yafaya/foolscap)](https://github.com/git-yafaya/foolscap/releases/latest)
 [![License](https://img.shields.io/github/license/git-yafaya/foolscap)](LICENSE)
 
 <img src="docs/screenshot.jpg" width="760" alt="Foolscap showing a Markdown document with a highlighted code block">
@@ -14,7 +15,13 @@
 
 A quiet text editor for Windows with syntax highlighting, a Markdown reading view, tabs, draft recovery, and support for UTF-8, UTF-16 and GBK.
 
-The Windows desktop app is built on Wails v2 (atomic saves, external-modification prompts, `%AppData%\Foolscap` draft persistence, CLI & single-instance open, and relative local Markdown images), while keeping browser preview support. Prebuilt installers are not published yet, and the UI is in Chinese. See [PLAN.md](PLAN.md) for current progress and [AGENTS.md](AGENTS.md) before contributing (both in Chinese).
+The Windows desktop app is built on Wails v2 (atomic saves, external-modification prompts, `%AppData%\Foolscap` draft persistence, CLI & single-instance open, and relative local Markdown images), while keeping browser preview support. The UI is in Chinese. See [PLAN.md](PLAN.md) for current progress and [AGENTS.md](AGENTS.md) before contributing (both in Chinese).
+
+## Install
+
+Runs on 64-bit Windows 10 and Windows 11. Download `foolscap-<version>-amd64-installer.exe` from [Releases](https://github.com/git-yafaya/foolscap/releases/latest) and run it.
+
+The installer is unsigned, so Windows SmartScreen may warn you on first run. Choose "More info", then "Run anyway".
 
 ## Build on Windows
 
