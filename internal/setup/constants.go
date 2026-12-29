@@ -13,7 +13,7 @@ const (
 	// UninstallExeName 为卸载程序可执行文件名。
 	UninstallExeName = "uninstall.exe"
 	// Version 为当前产品版本号。
-	Version = "0.2.0"
+	Version = "0.3.0"
 	// Copyright 为版本信息中的版权声明。
 	Copyright = "Copyright © Foolscap Contributors"
 	// AppDescription 为快捷方式与文件版本信息的简短描述。
@@ -95,6 +95,8 @@ type InstallCLIArgs struct {
 	Silent     bool
 	SetDefault bool
 	InstallDir string
+	WaitPID    int
+	Relaunch   bool
 }
 
 // UninstallCLIArgs 表示卸载程序命令行参数的解析结果。
