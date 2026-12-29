@@ -2,19 +2,23 @@
 package setup
 
 import (
+	"math"
 	"path/filepath"
+	"strconv"
 	"strings"
 )
 
 const (
-	flagSilent      = "/S"
-	flagDefault     = "/DEFAULT"
-	flagPurge       = "/PURGE"
-	flagDirPrefix   = "/D="
-	flagRunFromTemp = "--run-from-temp="
+	flagSilent        = "/S"
+	flagDefault       = "/DEFAULT"
+	flagPurge         = "/PURGE"
+	flagDirPrefix     = "/D="
+	flagRunFromTemp   = "--run-from-temp="
+	flagWaitPIDPrefix = "--wait-pid="
+	flagRelaunch      = "--relaunch"
 )
 
-// ParseInstallArgs 解析安装程序的命令行参数，支持 /S、/DEFAULT（均忽略大小写）与 /D=<路径>（兼容未加引号的尾部含空格路径）。
+// ParseInstallArgs 解析安装程序的命令行参数，支持 /S、/DEFAULT、--relaunch、--wait-pid=<pid>（均忽略大小写）与 /D=<路径>（兼容未加引号的尾部含空格路径）。
 func ParseInstallArgs(args []string) InstallCLIArgs {
 	var parsed InstallCLIArgs
 	for i := 0; i < len(args); i++ {
@@ -27,12 +31,25 @@ func ParseInstallArgs(args []string) InstallCLIArgs {
 			parsed.SetDefault = true
 			continue
 		}
-		if len(arg) >= len(flagDirPrefix) && strings.EqualFold(arg[:len(flagDirPrefix)], flagDirPrefix) {
+		if strings.EqualFold(arg, flagRelaunch) {
+			parsed.Relaunch = true
+			continue
+		}
+		if hasFoldPrefix(arg, flagWaitPIDPrefix) {
+			raw := strings.TrimSpace(arg[len(flagWaitPIDPrefix):])
+			if pid, err := strconv.Atoi(raw); err == nil && pid > 0 && int64(pid) <= math.MaxUint32 {
+				parsed.WaitPID = pid
+			} else {
+				parsed.WaitPID = 0
+			}
+			continue
+		}
+		if hasFoldPrefix(arg, flagDirPrefix) {
 			parts := []string{arg[len(flagDirPrefix):]}
-			// 兼容 NSIS 风格的未加引号尾部 /D=D:\My Dir，向后拼接后续参数，直到遇到独立的 /S 或 /DEFAULT 开关。
+			// 兼容 NSIS 风格的未加引号尾部 /D=D:\My Dir，向后拼接后续参数，直到遇到独立的安装开关。
 			for i+1 < len(args) {
 				next := args[i+1]
-				if strings.EqualFold(next, flagSilent) || strings.EqualFold(next, flagDefault) {
+				if isInstallSwitch(next) {
 					break
 				}
 				i++
@@ -42,6 +59,17 @@ func ParseInstallArgs(args []string) InstallCLIArgs {
 		}
 	}
 	return parsed
+}
+
+func isInstallSwitch(arg string) bool {
+	return strings.EqualFold(arg, flagSilent) ||
+		strings.EqualFold(arg, flagDefault) ||
+		strings.EqualFold(arg, flagRelaunch) ||
+		hasFoldPrefix(arg, flagWaitPIDPrefix)
+}
+
+func hasFoldPrefix(s, prefix string) bool {
+	return len(s) >= len(prefix) && strings.EqualFold(s[:len(prefix)], prefix)
 }
 
 // ParseUninstallArgs 解析卸载程序的命令行参数，支持 /S、/PURGE 与内部临时副本标记 --run-from-temp=<原目录>。

@@ -182,12 +182,72 @@ export async function confirmClose() {
   await goApp()?.ConfirmClose()
 }
 
+/** 当前是否具备控制桌面窗口状态的能力。 */
+export const canControlWindow = () => Boolean(wailsRuntime() && goApp())
+
+/** 切换窗口置顶状态，返回最终是否置顶；浏览器预览返回 false。 */
+export async function setAlwaysOnTop(pinned) {
+  const next = Boolean(pinned)
+  const app = goApp()
+  if (app?.SetAlwaysOnTop) return Boolean(await app.SetAlwaysOnTop(next))
+  const runtime = wailsRuntime()
+  if (runtime?.WindowSetAlwaysOnTop) {
+    runtime.WindowSetAlwaysOnTop(next)
+    return next
+  }
+  return false
+}
+
+/** 切换窗口最大化与还原。 */
+export function toggleMaximise() {
+  wailsRuntime()?.WindowToggleMaximise?.()
+}
+
+/** 在双击最大化前记录窗口靠近显示器哪一侧，供三击贴边半屏使用。 */
+export function rememberWindowSide() {
+  return goApp()?.RememberWindowSide?.()
+}
+
+/** 还原最大化并贴合当前显示器更近的一侧半屏，返回 'left' 或 'right'。 */
+export async function snapNearestHalf() {
+  return (await goApp()?.SnapNearestHalf?.()) ?? null
+}
+
+const FALLBACK_APP_VERSION = '0.3.0'
+
+/** 获取桌面端内嵌的当前版本号；浏览器预览回退到内置版本。 */
+export async function getAppVersion() {
+  const version = await goApp()?.GetAppVersion?.()
+  return typeof version === 'string' && version.trim() ? version.trim().replace(/^v/i, '') : FALLBACK_APP_VERSION
+}
+
+/** 当前是否具备桌面端自动更新能力。 */
+export const canUpdate = () => Boolean(goApp()?.CheckForUpdate)
+
+/** 检查是否有新版本；浏览器预览返回 null。 */
+export async function checkForUpdate() {
+  const app = goApp()
+  if (!app?.CheckForUpdate) return null
+  return app.CheckForUpdate()
+}
+
+/** 下载、校验并拉起更新安装程序；用户取消 UAC 时返回 false。 */
+export async function downloadAndApplyUpdate(info) {
+  const app = goApp()
+  if (!app?.DownloadAndApplyUpdate) return false
+  return Boolean(await app.DownloadAndApplyUpdate(info))
+}
+
 /** 窗口按钮；浏览器里没有窗口可控，网址加 ?frame 时只显示样子。 */
 export const windowControls = {
   get visible() {
     return Boolean(wailsRuntime()) || Boolean(globalThis.location && new URLSearchParams(globalThis.location.search).has('frame'))
   },
-  minimise: () => wailsRuntime()?.WindowMinimise(),
-  maximise: () => wailsRuntime()?.WindowToggleMaximise(),
-  close: () => wailsRuntime()?.Quit(),
+  minimise: () => wailsRuntime()?.WindowMinimise?.(),
+  maximise: () => toggleMaximise(),
+  close: () => wailsRuntime()?.Quit?.(),
+  setAlwaysOnTop,
+  toggleMaximise,
+  rememberWindowSide,
+  snapNearestHalf,
 }

@@ -9,7 +9,7 @@ import { createWorkspace } from '../src/core/workspace.js'
 import { MAX_HIGHLIGHT_LENGTH, shouldHighlight } from '../src/editor/editor.js'
 import * as platform from '../src/platform.js'
 import { bindShortcuts } from '../src/views/shortcuts.js'
-import { bindFileDrop, protectOnExit } from '../src/views/window.js'
+import { bindFileDrop, bindWindowControls, protectOnExit } from '../src/views/window.js'
 
 function withWindow(mockWin, mockDoc, fn) {
   const prevWin = globalThis.window
@@ -46,6 +46,13 @@ test('分块 Base64 与字节数组互转：覆盖空字节与跨 32 KB 分块�
 test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协议校验', async () => {
   // 无 window 时回退为浏览器安全默认值
   assert.equal(platform.canReadPaths(), false)
+  assert.equal(platform.canControlWindow(), false)
+  assert.equal(platform.canUpdate(), false)
+  assert.equal(await platform.getAppVersion(), '0.3.0')
+  assert.equal(await platform.setAlwaysOnTop(true), false)
+  assert.equal(await platform.snapNearestHalf(), null)
+  assert.equal(await platform.checkForUpdate(), null)
+  assert.equal(await platform.downloadAndApplyUpdate({}), false)
   assert.equal(await platform.readFileByPath('C:\\a.txt'), null)
   assert.deepEqual(await platform.readFilesByPaths(['C:\\a.txt']), [])
   assert.equal(await platform.readLocalImage('C:\\a.md', './a.png'), null)
@@ -60,10 +67,20 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   let dropCallback = null
   let dropUseTarget = undefined
   let closeConfirmed = 0
+  let pinnedState = false
+  let rememberedSides = 0
+  let maximisedCalls = 0
+  let runtimeAlwaysOnTop = null
   const openedLinks = []
   const stored = new Map()
   const sampleBytes = Uint8Array.of(0xe7, 0xa8, 0xbf, 0xe7, 0xba, 0xb8)
   const sampleB64 = platform.bytesToBase64(sampleBytes)
+  const sampleUpdate = {
+    hasUpdate: true,
+    currentVersion: '0.2.1',
+    latestVersion: '0.2.2',
+    assetUrl: 'https://github.com/git-yafaya/foolscap/releases/download/v0.2.2/foolscap-0.2.2-amd64-installer.exe',
+  }
 
   const appBindings = {
     OpenFiles: async () => [{ name: 'a.txt', path: 'C:\\a.txt', bytes: sampleB64, modTime: 123 }],
@@ -76,6 +93,15 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     ReadLocalImage: async (_doc, src) => (src.endsWith('.png') ? 'data:image/png;base64,AAAA' : 'javascript:bad'),
     ConsumeStartupFiles: async () => [{ name: 'cli.md', path: 'C:\\cli.md', bytes: sampleB64, modTime: 321 }],
     ConfirmClose: async () => { closeConfirmed++ },
+    SetAlwaysOnTop: async (pinned) => {
+      pinnedState = Boolean(pinned)
+      return pinnedState
+    },
+    RememberWindowSide: async () => { rememberedSides++ },
+    SnapNearestHalf: async () => 'right',
+    GetAppVersion: async () => 'v0.3.0',
+    CheckForUpdate: async () => sampleUpdate,
+    DownloadAndApplyUpdate: async (info) => info.latestVersion === '0.2.2',
   }
 
   const mockWin = {
@@ -87,7 +113,8 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
         dropUseTarget = useDropTarget
       },
       WindowMinimise: () => {},
-      WindowToggleMaximise: () => {},
+      WindowToggleMaximise: () => { maximisedCalls++ },
+      WindowSetAlwaysOnTop: (pinned) => { runtimeAlwaysOnTop = pinned },
       Quit: () => {},
     },
     go: {
@@ -99,7 +126,25 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
 
   await withWindow(mockWin, null, async () => {
     assert.equal(platform.canReadPaths(), true)
+    assert.equal(platform.canControlWindow(), true)
+    assert.equal(platform.canUpdate(), true)
     assert.equal(platform.windowControls.visible, true)
+
+    assert.equal(await platform.setAlwaysOnTop(true), true)
+    assert.equal(pinnedState, true)
+    assert.equal(await platform.setAlwaysOnTop(false), false)
+    assert.equal(pinnedState, false)
+
+    platform.toggleMaximise()
+    assert.equal(maximisedCalls, 1)
+    await platform.rememberWindowSide()
+    assert.equal(rememberedSides, 1)
+    assert.equal(await platform.snapNearestHalf(), 'right')
+    assert.equal(await platform.getAppVersion(), '0.3.0')
+
+    assert.deepEqual(await platform.checkForUpdate(), sampleUpdate)
+    assert.equal(await platform.downloadAndApplyUpdate(sampleUpdate), true)
+    assert.equal(await platform.downloadAndApplyUpdate({ latestVersion: '0.1.0' }), false)
 
     const [opened] = await platform.openFiles()
     assert.deepEqual(opened.bytes, sampleBytes)
@@ -151,6 +196,16 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     await platform.confirmClose()
     assert.equal(closeConfirmed, 1)
   })
+
+  // 当 Go 未绑定 SetAlwaysOnTop 时，回退调用 Wails runtime.WindowSetAlwaysOnTop
+  await withWindow(
+    { runtime: { WindowSetAlwaysOnTop: (pinned) => { runtimeAlwaysOnTop = pinned } } },
+    null,
+    async () => {
+      assert.equal(await platform.setAlwaysOnTop(true), true)
+      assert.equal(runtimeAlwaysOnTop, true)
+    },
+  )
 
   // 兼容旧版 window.go.main.App 命名空间，且优先使用 window.go.desktop.App
   await withWindow({ go: { main: { App: appBindings } } }, null, async () => {
@@ -313,4 +368,123 @@ test('WebView2 重点快捷键全部拦截默认行为，且忽略输入法组�
     assert.equal(fire('s', { isComposing: true }), false)
     assert.equal(fire('n', { altKey: true }), false)
   })
+})
+
+test('置顶按钮、alwaysOnTop 命令与标题栏双击全屏/三击半屏手势联动', async () => {
+  const makeMockDom = () => {
+    const attrs = new Map()
+    const pin = {
+      hidden: true,
+      title: '窗口置顶',
+      onclick: null,
+      setAttribute: (k, v) => attrs.set(k, v),
+      getAttribute: (k) => attrs.get(k),
+    }
+    const bar = { hidden: true, onclick: null }
+    const titlebarListeners = new Map()
+    const titlebar = {
+      addEventListener: (type, fn) => titlebarListeners.set(type, fn),
+    }
+    const mockDoc = {
+      getElementById: (id) => ({ pin, 'window-controls': bar }[id] ?? null),
+      querySelector: (selector) => (selector === '.titlebar' ? titlebar : null),
+    }
+    return { pin, bar, titlebarListeners, mockDoc }
+  }
+
+  // 1. 不可控窗口（浏览器预览无 ?frame）：隐藏按钮，不注册标题栏手势
+  {
+    const { pin, bar, titlebarListeners, mockDoc } = makeMockDom()
+    await withWindow({}, mockDoc, async () => {
+      const actions = bindWindowControls({ visible: false })
+      assert.equal(bar.hidden, true)
+      assert.equal(pin.hidden, true)
+      assert.equal(actions.enabled, false)
+      assert.equal(titlebarListeners.size, 0)
+    })
+  }
+
+  // 2. 桌面窗口模式：置顶状态切换与标题栏双击/三击手势（忽略交互子元素与非左键）
+  {
+    const { pin, bar, titlebarListeners, mockDoc } = makeMockDom()
+    const events = []
+    let pinned = false
+    const controls = {
+      visible: true,
+      setAlwaysOnTop: async (next) => {
+        pinned = Boolean(next)
+        events.push(`pin:${pinned}`)
+        return pinned
+      },
+      toggleMaximise: () => events.push('maximise'),
+      rememberWindowSide: () => events.push('remember'),
+      snapNearestHalf: async () => {
+        events.push('snap')
+        return 'left'
+      },
+    }
+
+    await withWindow({}, mockDoc, async () => {
+      const actions = bindWindowControls(controls)
+      const workspace = createWorkspace()
+      workspace.addBlank()
+      const preferences = await loadPreferences({
+        platform: { load: async () => null, store: async () => {} },
+        onError: assert.fail,
+      })
+      const commands = createCommands({
+        workspace,
+        files: {},
+        preferences,
+        openSearch: () => {},
+        alwaysOnTop: actions,
+      })
+
+      assert.equal(bar.hidden, false)
+      assert.equal(pin.hidden, false)
+      assert.equal(pin.getAttribute('aria-pressed'), 'false')
+      assert.equal(pin.title, '窗口置顶')
+      assert.equal(commands.alwaysOnTop.disabled(), false)
+      assert.equal(commands.alwaysOnTop.checked(), false)
+
+      // 通过命令开启置顶
+      await commands.alwaysOnTop.run()
+      assert.equal(pin.getAttribute('aria-pressed'), 'true')
+      assert.equal(pin.title, '取消置顶')
+      assert.equal(commands.alwaysOnTop.checked(), true)
+
+      // 点击 #pin 取消置顶
+      pin.onclick()
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      assert.equal(pin.getAttribute('aria-pressed'), 'false')
+      assert.equal(pin.title, '窗口置顶')
+      assert.equal(commands.alwaysOnTop.checked(), false)
+
+      const onMouseDown = titlebarListeners.get('mousedown')
+      const onClick = titlebarListeners.get('click')
+      const emptyTarget = { closest: () => null }
+      const tabTarget = { closest: (sel) => (sel.includes('.tab') ? {} : null) }
+      const buttonTarget = { closest: (sel) => (sel.includes('button') ? {} : null) }
+      const modeTarget = { closest: (sel) => (sel.includes('#mode') ? {} : null) }
+
+      // 空白标题栏：第 1 次按下记边，双击最大化，三击半屏
+      onMouseDown({ button: 0, detail: 1, target: emptyTarget })
+      onMouseDown({ button: 0, detail: 2, target: emptyTarget })
+      onClick({ button: 0, detail: 1, target: emptyTarget })
+      onClick({ button: 0, detail: 2, target: emptyTarget })
+      onClick({ button: 0, detail: 3, target: emptyTarget })
+
+      // 交互子元素与右键点击全部忽略
+      for (const target of [tabTarget, buttonTarget, modeTarget]) {
+        onMouseDown({ button: 0, detail: 1, target })
+        onClick({ button: 0, detail: 2, target })
+        onClick({ button: 0, detail: 3, target })
+      }
+      onMouseDown({ button: 2, detail: 1, target: emptyTarget })
+      onClick({ button: 2, detail: 2, target: emptyTarget })
+      onClick({ button: 2, detail: 3, target: emptyTarget })
+
+      assert.deepEqual(events, ['pin:true', 'pin:false', 'remember', 'maximise', 'snap'])
+    })
+  }
 })

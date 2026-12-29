@@ -6,20 +6,24 @@ package main
 import (
 	"errors"
 	"os"
+	"time"
 
 	"foolscap/internal/setup"
 	"foolscap/internal/setupui"
 )
 
 const (
-	exitCodeOK    = 0
-	exitCodeError = 1
+	exitCodeOK      = 0
+	exitCodeError   = 1
+	waitExitTimeout = 15 * time.Second
 )
 
 type installRunner struct {
 	defaultDir               func(string) string
 	normalizeDir             func(string) string
 	isAppRunning             func() bool
+	waitForExit              func(int, time.Duration) error
+	detectInstallPrefs       func(bool) setup.InstallOptions
 	perform                  func(setup.InstallOptions, []byte, []byte, func(float64, string)) error
 	launchApp                func(string) error
 	hasConflictingUserChoice func() bool
@@ -34,6 +38,8 @@ func defaultInstallRunner() installRunner {
 		defaultDir:               setup.DefaultInstallDir,
 		normalizeDir:             setup.NormalizeSelectedFolder,
 		isAppRunning:             setup.IsAppRunning,
+		waitForExit:              setup.WaitForAppExit,
+		detectInstallPrefs:       setup.DetectExistingInstallPreferences,
 		perform:                  setup.PerformInstall,
 		launchApp:                setup.LaunchInstalledApp,
 		hasConflictingUserChoice: setup.HasConflictingUserChoice,
@@ -52,6 +58,16 @@ func main() {
 func runInstaller(args []string, r installRunner) int {
 	cli := setup.ParseInstallArgs(args)
 	initialDir := r.defaultDir(cli.InstallDir)
+
+	if (cli.WaitPID > 0 || cli.Relaunch) && r.waitForExit != nil {
+		// 仅在静默模式下按等待失败直接返回退出码；交互模式继续进入向导，由界面向用户展示运行中提示与重试入口。
+		if err := r.waitForExit(cli.WaitPID, waitExitTimeout); err != nil && cli.Silent {
+			if errors.Is(err, setup.ErrAppRunning) {
+				return setup.ExitCodeRunning
+			}
+			return exitCodeError
+		}
+	}
 
 	execute := func(opts setup.InstallOptions, report func(float64, string)) error {
 		// 先检查主程序运行状态，避免浪费时间解压载荷。
@@ -76,17 +92,25 @@ func runInstaller(args []string, r installRunner) int {
 		if r.isAppRunning() {
 			return setup.ExitCodeRunning
 		}
-		err := execute(setup.InstallOptions{
-			InstallDir:       initialDir,
+		opts := setup.InstallOptions{
 			DesktopShortcut:  true,
 			RegisterOpenWith: true,
 			SetDefaultApp:    cli.SetDefault,
-		}, nil)
+		}
+		if r.detectInstallPrefs != nil {
+			opts = r.detectInstallPrefs(cli.SetDefault)
+		}
+		opts.InstallDir = initialDir
+		err := execute(opts, nil)
 		if err != nil {
 			if errors.Is(err, setup.ErrAppRunning) {
 				return setup.ExitCodeRunning
 			}
 			return exitCodeError
+		}
+		if cli.Relaunch && r.launchApp != nil {
+			// 更新文件与注册表已成功落盘，自动重启失败不影响安装退出码。
+			_ = r.launchApp(initialDir)
 		}
 		return exitCodeOK
 	}

@@ -5,7 +5,7 @@ import { canRead } from '../core/document.js'
  * 每个命令：run 执行；label 菜单文字；keys 快捷键（默认带 Ctrl）；
  * checked、disabled 返回当前状态，可省略。
  */
-export function createCommands({ workspace, files, preferences, openSearch }) {
+export function createCommands({ workspace, files, preferences, openSearch, alwaysOnTop }) {
   /** 查找在原文里进行，阅读时先切回编辑。 */
   const search = (withReplace) => {
     workspace.update(workspace.active, { reading: false })
@@ -31,6 +31,12 @@ export function createCommands({ workspace, files, preferences, openSearch }) {
     },
     wrap: { label: '自动换行', checked: () => preferences.get('wrap'), run: () => preferences.toggle('wrap') },
     lineNumbers: { label: '显示行号', checked: () => preferences.get('lineNumbers'), run: () => preferences.toggle('lineNumbers') },
+    alwaysOnTop: {
+      label: '窗口置顶',
+      checked: () => Boolean(alwaysOnTop?.isPinned?.()),
+      disabled: () => alwaysOnTop?.enabled === false || !alwaysOnTop?.toggle,
+      run: () => alwaysOnTop?.toggle?.(),
+    },
     zoomIn: { label: '增大字号', keys: ['=', '+', 'shift++'], run: () => preferences.zoom(1) },
     zoomOut: { label: '减小字号', keys: ['-'], run: () => preferences.zoom(-1) },
     zoomReset: { label: '恢复默认字号', keys: ['0'], run: () => preferences.zoom(0) },

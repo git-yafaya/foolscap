@@ -5,6 +5,7 @@ import { createCommands } from '../src/app/commands.js'
 import { createDrafts } from '../src/app/drafts.js'
 import { createFiles } from '../src/app/files.js'
 import { loadPreferences } from '../src/app/preferences.js'
+import { createUpdater } from '../src/app/updater.js'
 import { isDirty } from '../src/core/document.js'
 import { encode } from '../src/core/encoding.js'
 import { DEFAULT_CUSTOM_COLORS } from '../src/core/themes.js'
@@ -111,6 +112,9 @@ test('偏好会存下，字号不超出范围', async () => {
     fontSize: 15,
     wrap: false,
     lineNumbers: true,
+    autoCheckUpdates: true,
+    skippedVersion: '',
+    lastSeenVersion: '',
   })
 })
 
@@ -123,6 +127,9 @@ test('偏好兼容旧存储与损坏字段，并校验 palette 与 customColors 
   assert.equal(legacyPrefs.get('palette'), 'foolscap')
   assert.deepEqual(legacyPrefs.get('customColors'), DEFAULT_CUSTOM_COLORS)
   assert.equal(legacyPrefs.get('fontSize'), 18)
+  assert.equal(legacyPrefs.get('autoCheckUpdates'), true)
+  assert.equal(legacyPrefs.get('skippedVersion'), '')
+  assert.equal(legacyPrefs.get('lastSeenVersion'), '')
 
   // 损坏字段回退到安全默认值，合法部分保留并规范化
   const corrupt = setup()
@@ -133,6 +140,9 @@ test('偏好兼容旧存储与损坏字段，并校验 palette 与 customColors 
     fontSize: 999,
     wrap: 'yes',
     lineNumbers: null,
+    autoCheckUpdates: 'yes',
+    skippedVersion: 123,
+    lastSeenVersion: 456,
   })
   const corruptPrefs = await loadPreferences({ platform: corrupt.platform, onError: assert.fail })
   assert.equal(corruptPrefs.get('theme'), 'system')
@@ -145,6 +155,9 @@ test('偏好兼容旧存储与损坏字段，并校验 palette 与 customColors 
   assert.equal(corruptPrefs.get('fontSize'), 32)
   assert.equal(corruptPrefs.get('wrap'), true)
   assert.equal(corruptPrefs.get('lineNumbers'), true)
+  assert.equal(corruptPrefs.get('autoCheckUpdates'), true)
+  assert.equal(corruptPrefs.get('skippedVersion'), '')
+  assert.equal(corruptPrefs.get('lastSeenVersion'), '')
 
   // 读取抛错时上报 onError 并回退到默认偏好
   const errors = []
@@ -190,6 +203,12 @@ test('偏好兼容旧存储与损坏字段，并校验 palette 与 customColors 
   const leaked = prefs.get('customColors')
   leaked.paper = '#000000'
   assert.equal(prefs.get('customColors').paper, '#181818')
+
+  // lastSeenVersion 正常读写并自动修剪空白
+  prefs.set('lastSeenVersion', ' 0.2.0 ')
+  assert.equal(prefs.get('lastSeenVersion'), '0.2.0')
+  prefs.set('lastSeenVersion', 999)
+  assert.equal(prefs.get('lastSeenVersion'), '0.2.0')
 })
 
 test('快捷键不重复，查找前会退出阅读模式', async () => {
@@ -369,4 +388,211 @@ test('桌面端自动保留草稿时，干净的磁盘文件不重复写入正�
   await browserDrafts.flush()
   const storedBrowser = JSON.parse(browser.storage.drafts)
   assert.equal(storedBrowser.docs[0].text, '浏览器需要保留正文')
+})
+
+test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新落盘并关闭，以及静默启动错误抑制', async () => {
+  const newRelease = {
+    hasUpdate: true,
+    currentVersion: '0.2.1',
+    latestVersion: '0.2.2',
+    assetUrl: 'https://github.com/git-yafaya/foolscap/releases/download/v0.2.2/foolscap-0.2.2-amd64-installer.exe',
+  }
+
+  // 1. 不支持更新的环境：手动提示，静默无声
+  {
+    const ctx = setup()
+    const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
+    const updater = createUpdater({
+      platform: { canUpdate: () => false },
+      preferences,
+      drafts: { flush: async () => {} },
+      confirm: async () => assert.fail('不应弹窗'),
+      notify: ctx.notify,
+    })
+    assert.equal(await updater.checkNow({ manual: false }), false)
+    assert.deepEqual(ctx.notices, [])
+    assert.equal(await updater.checkNow({ manual: true }), false)
+    assert.deepEqual(ctx.notices, ['当前环境不支持自动更新。'])
+    assert.equal(updater.scheduleStartupCheck(), null)
+  }
+
+  // 2. 已是最新版本：手动提示当前版本，静默不打扰
+  {
+    const ctx = setup()
+    const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
+    const updater = createUpdater({
+      platform: {
+        canUpdate: () => true,
+        checkForUpdate: async () => ({ hasUpdate: false, currentVersion: '0.2.1', latestVersion: '0.2.1' }),
+      },
+      preferences,
+      drafts: { flush: async () => {} },
+      confirm: async () => assert.fail('已是最新不应弹窗'),
+      notify: ctx.notify,
+    })
+    await updater.checkNow({ manual: false })
+    assert.deepEqual(ctx.notices, [])
+    await updater.checkNow({ manual: true })
+    assert.deepEqual(ctx.notices, ['当前已是最新版本（v0.2.1）。'])
+  }
+
+  // 3. 跳过此版：写入 skippedVersion，后续静默检查不再提示，但手动检查仍可弹出
+  {
+    const ctx = setup()
+    const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
+    const dialogs = []
+    let choice = 'skip'
+    const updater = createUpdater({
+      platform: {
+        canUpdate: () => true,
+        checkForUpdate: async () => newRelease,
+        downloadAndApplyUpdate: async () => assert.fail('跳过时不应下载'),
+      },
+      preferences,
+      drafts: { flush: async () => assert.fail('跳过时不应落盘') },
+      confirm: async (dialog) => {
+        dialogs.push(dialog)
+        return choice
+      },
+      notify: ctx.notify,
+    })
+    await updater.checkNow({ manual: false })
+    assert.equal(dialogs.length, 1)
+    assert.equal(dialogs[0].title, '发现新版本 v0.2.2')
+    assert.equal(preferences.get('skippedVersion'), '0.2.2')
+
+    // 静默再次检查被跳过
+    await updater.checkNow({ manual: false })
+    assert.equal(dialogs.length, 1)
+
+    // 手动检查仍可弹窗（点稍后则保持不下载）
+    choice = 'cancel'
+    await updater.checkNow({ manual: true })
+    assert.equal(dialogs.length, 2)
+  }
+
+  // 4. 立即更新但 UAC 取消：先刷草稿、不关闭窗口并提示已取消
+  {
+    const ctx = setup()
+    const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
+    const steps = []
+    const updater = createUpdater({
+      platform: {
+        canUpdate: () => true,
+        checkForUpdate: async () => newRelease,
+        downloadAndApplyUpdate: async (info) => {
+          steps.push(`download:${info.latestVersion}`)
+          return false
+        },
+        confirmClose: async () => { steps.push('close') },
+      },
+      preferences,
+      drafts: { flush: async () => { steps.push('flush') } },
+      confirm: async () => 'update',
+      notify: ctx.notify,
+    })
+    assert.equal(await updater.checkNow({ manual: true }), false)
+    assert.deepEqual(steps, ['flush', 'download:0.2.2'])
+    assert.deepEqual(ctx.notices, ['正在下载更新 v0.2.2…', '已取消安装更新。'])
+  }
+
+  // 5. 立即更新且 UAC 通过：严格按 flush -> downloadAndApplyUpdate -> confirmClose 顺序执行
+  {
+    const ctx = setup()
+    const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
+    const steps = []
+    const updater = createUpdater({
+      platform: {
+        canUpdate: () => true,
+        checkForUpdate: async () => newRelease,
+        downloadAndApplyUpdate: async (info) => {
+          steps.push(`download:${info.latestVersion}`)
+          return true
+        },
+        confirmClose: async () => { steps.push('close') },
+      },
+      preferences,
+      drafts: { flush: async () => { steps.push('flush') } },
+      confirm: async () => 'update',
+      notify: ctx.notify,
+    })
+    assert.equal(await updater.checkNow({ manual: true }), true)
+    assert.deepEqual(steps, ['flush', 'download:0.2.2', 'close'])
+    assert.deepEqual(ctx.notices, ['正在下载更新 v0.2.2…'])
+  }
+
+  // 6. 静默启动检查遇网络错误静默吞掉；手动检查将错误抛出交由 guard 提示
+  {
+    const ctx = setup()
+    const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
+    const updater = createUpdater({
+      platform: {
+        canUpdate: () => true,
+        checkForUpdate: async () => { throw new Error('无法连接更新服务器') },
+      },
+      preferences,
+      drafts: { flush: async () => {} },
+      confirm: async () => assert.fail('报错不应弹窗'),
+      notify: ctx.notify,
+      startupDelay: 5,
+    })
+    assert.equal(await updater.checkNow({ manual: false }), false)
+    assert.deepEqual(ctx.notices, [])
+    await assert.rejects(updater.checkNow({ manual: true }), /无法连接更新服务器/)
+
+    // 关闭 autoCheckUpdates 时不安排启动检查
+    preferences.set('autoCheckUpdates', false)
+    assert.equal(updater.scheduleStartupCheck(), null)
+
+    // 开启时安排定时器并在到期后静默执行
+    preferences.set('autoCheckUpdates', true)
+    const timer = updater.scheduleStartupCheck()
+    assert.ok(timer)
+    clearTimeout(timer)
+  }
+
+  // 7. 自定义 promptUpdate 回调优先于 confirm，且缺省当前版本回退到 0.3.0
+  {
+    const ctx = setup()
+    const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
+    const seenInfo = []
+    const steps = []
+    const updater = createUpdater({
+      platform: {
+        canUpdate: () => true,
+        checkForUpdate: async () => newRelease,
+        downloadAndApplyUpdate: async () => {
+          steps.push('download')
+          return true
+        },
+        confirmClose: async () => { steps.push('close') },
+      },
+      preferences,
+      drafts: { flush: async () => { steps.push('flush') } },
+      confirm: async () => assert.fail('提供 promptUpdate 时不应回退到 confirm'),
+      promptUpdate: async (info) => {
+        seenInfo.push(info)
+        return 'update'
+      },
+      notify: ctx.notify,
+    })
+    assert.equal(await updater.checkNow({ manual: true }), true)
+    assert.equal(seenInfo.length, 1)
+    assert.equal(seenInfo[0].latestVersion, '0.2.2')
+    assert.deepEqual(steps, ['flush', 'download', 'close'])
+
+    const fallbackCtx = setup()
+    const fallbackUpdater = createUpdater({
+      platform: {
+        canUpdate: () => true,
+        checkForUpdate: async () => ({ hasUpdate: false }),
+      },
+      preferences,
+      drafts: { flush: async () => {} },
+      confirm: async () => 'cancel',
+      notify: fallbackCtx.notify,
+    })
+    await fallbackUpdater.checkNow({ manual: true })
+    assert.deepEqual(fallbackCtx.notices, ['当前已是最新版本（v0.3.0）。'])
+  }
 })

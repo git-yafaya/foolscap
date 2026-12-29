@@ -3,6 +3,9 @@ import { isDarkColor, sanitizeCustomColors } from '../core/themes.js'
 import { byId, icon } from '../ui/dom.js'
 
 const SEED_PROPERTIES = ['--paper', '--ink', '--accent']
+const TITLEBAR_INTERACTIVE = 'button, .tab, #mode, input, a'
+
+const isTitlebarEmpty = (event) => event.button === 0 && !event.target?.closest?.(TITLEBAR_INTERACTIVE)
 
 /** 将外观偏好应用到根元素；切回预设时清除内联种子色，避免遮挡样式表主题。 */
 export function applyAppearance({ theme, fontSize, palette = 'foolscap', customColors } = {}) {
@@ -26,10 +29,61 @@ export function renderIcons() {
   for (const button of document.querySelectorAll('[data-icon]')) button.innerHTML = icon(button.dataset.icon)
 }
 
-export function bindWindowControls(controls) {
+/** 绑定桌面窗口控制按钮、置顶按钮及标题栏双击全屏/三击贴边半屏手势。 */
+export function bindWindowControls(controls, { onError } = {}) {
+  const visible = Boolean(controls.visible)
   const bar = byId('window-controls')
-  bar.hidden = !controls.visible
-  bar.onclick = ({ target }) => controls[target.closest('button')?.dataset.action]?.()
+  if (bar) {
+    bar.hidden = !visible
+    bar.onclick = ({ target }) => controls[target.closest('button')?.dataset.action]?.()
+  }
+
+  const pin = byId('pin')
+  let pinned = false
+  let toggling = false
+  const syncPin = () => {
+    if (!pin) return
+    pin.setAttribute('aria-pressed', String(pinned))
+    pin.title = pinned ? '取消置顶' : '窗口置顶'
+  }
+  async function togglePin() {
+    if (toggling) return pinned
+    toggling = true
+    try {
+      const applied = await controls.setAlwaysOnTop?.(!pinned)
+      pinned = typeof applied === 'boolean' ? applied : false
+      syncPin()
+      return pinned
+    } finally {
+      toggling = false
+    }
+  }
+  if (pin) {
+    pin.hidden = !visible
+    syncPin()
+    pin.onclick = () => {
+      Promise.resolve(togglePin()).catch((error) => onError?.(error))
+    }
+  }
+
+  const titlebar = document.querySelector?.('.titlebar')
+  if (visible && titlebar) {
+    titlebar.addEventListener('mousedown', (event) => {
+      if (!isTitlebarEmpty(event) || event.detail !== 1) return
+      // 双击前记录窗口离哪侧屏幕边更近，便于紧接着三击时贴边半屏。
+      Promise.resolve(controls.rememberWindowSide?.()).catch(() => {})
+    })
+    titlebar.addEventListener('click', (event) => {
+      if (!isTitlebarEmpty(event)) return
+      if (event.detail === 2) {
+        ;(controls.toggleMaximise ?? controls.maximise)?.()
+      } else if (event.detail === 3) {
+        Promise.resolve(controls.snapNearestHalf?.()).catch((error) => onError?.(error))
+      }
+    })
+  }
+
+  return { enabled: visible, isPinned: () => pinned, toggle: togglePin }
 }
 
 export function bindFileDrop({ platform, onDropFiles, onDropPaths }) {

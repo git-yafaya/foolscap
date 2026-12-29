@@ -3,6 +3,9 @@
 .titlebar button { --wails-draggable: no-drag; }
 /* 与标签文字对齐：标签贴着底边，图标和模式切换跟着下移。 */
 .titlebar > :is(.icon-button, #mode) { margin-top: 6px; }
+.titlebar > .icon-button[aria-pressed='true'] { background: color-mix(in oklab, transparent, var(--accent) 16%); color: var(--accent); }
+.titlebar > .icon-button[aria-pressed='true']:hover { background: color-mix(in oklab, transparent, var(--accent) 24%); color: var(--accent); }
+.titlebar > .icon-button[aria-pressed='true']:active { background: color-mix(in oklab, transparent, var(--accent) 30%); color: var(--accent); }
 .titlebar .spacer { min-width: 24px; }
 
 .tabs { position: relative; display: flex; align-self: stretch; align-items: flex-end; min-width: 0; overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(to right, transparent, #000 var(--fade-left, 0px), #000 calc(100% - var(--fade-right, 0px)), transparent); }

@@ -1,0 +1,98 @@
+//go:build windows
+
+// 本文件测试 Windows 平台窗口半屏贴靠几何、DWM 隐形边框补偿与 ShellExecuteW 提权结果映射。
+package desktop
+
+import (
+	"testing"
+
+	"golang.org/x/sys/windows"
+)
+
+func TestWindowSnapGeometryAndDWMCompensation(t *testing.T) {
+	// 普通显示器 [0, 0, 1920, 1040]
+	primaryWork := winRect{Left: 0, Top: 0, Right: 1920, Bottom: 1040}
+	if isWindowNearRight(winRect{Left: 80, Top: 60, Right: 980, Bottom: 760}, primaryWork) {
+		t.Fatalf("expected window closer to left edge to yield nearRight=false")
+	}
+	if !isWindowNearRight(winRect{Left: 900, Top: 60, Right: 1880, Bottom: 760}, primaryWork) {
+		t.Fatalf("expected window closer to right edge to yield nearRight=true")
+	}
+
+	// 左侧副屏负坐标 [-1920, 0, 0, 1040]
+	leftMonitorWork := winRect{Left: -1920, Top: 0, Right: 0, Bottom: 1040}
+	if !isWindowNearRight(winRect{Left: -900, Top: 50, Right: -40, Bottom: 700}, leftMonitorWork) {
+		t.Fatalf("expected negative-coord window near right edge to yield nearRight=true")
+	}
+	if isWindowNearRight(winRect{Left: -1900, Top: 50, Right: -1000, Bottom: 700}, leftMonitorWork) {
+		t.Fatalf("expected negative-coord window near left edge to yield nearRight=false")
+	}
+
+	// 最大化状态按光标横坐标判断左右半屏
+	if isCursorNearRight(960, primaryWork) {
+		t.Fatalf("expected cursor at center (960) to lean left")
+	}
+	if !isCursorNearRight(961, primaryWork) {
+		t.Fatalf("expected cursor right of center (961) to lean right")
+	}
+	if !isCursorNearRight(-200, leftMonitorWork) || isCursorNearRight(-1500, leftMonitorWork) {
+		t.Fatalf("cursor side detection failed on negative-coord monitor")
+	}
+
+	// DWM 7px 透明边框内缩补偿 + 异常值保护
+	insets := calcDWMInsets(
+		winRect{Left: 100, Top: 100, Right: 1114, Bottom: 807},
+		winRect{Left: 107, Top: 100, Right: 1107, Bottom: 800},
+	)
+	if insets != (dwmInsets{Left: 7, Top: 0, Right: 7, Bottom: 7}) {
+		t.Fatalf("unexpected DWM insets: %+v", insets)
+	}
+	clamped := calcDWMInsets(
+		winRect{Left: 100, Top: 100, Right: 500, Bottom: 500},
+		winRect{Left: 90, Top: 150, Right: 510, Bottom: 400},
+	)
+	if clamped != (dwmInsets{}) {
+		t.Fatalf("expected out-of-range DWM insets to be clamped to 0, got %+v", clamped)
+	}
+
+	// 左半屏与右半屏严格严丝合缝贴合 rcWork
+	lx, ly, lw, lh := calcHalfSnapRect(primaryWork, false, insets)
+	if lx != -7 || ly != 0 || lw != 974 || lh != 1047 {
+		t.Fatalf("unexpected left half rect: (%d,%d,%d,%d)", lx, ly, lw, lh)
+	}
+	rx, ry, rw, rh := calcHalfSnapRect(primaryWork, true, insets)
+	if rx != 953 || ry != 0 || rw != 974 || rh != 1047 {
+		t.Fatalf("unexpected right half rect: (%d,%d,%d,%d)", rx, ry, rw, rh)
+	}
+
+	// 奇数宽度屏幕保证左右半屏之和完整覆盖不留 1px 缝隙
+	oddWork := winRect{Left: 0, Top: 0, Right: 1365, Bottom: 728}
+	_, _, olw, _ := calcHalfSnapRect(oddWork, false, dwmInsets{})
+	orx, _, orw, _ := calcHalfSnapRect(oddWork, true, dwmInsets{})
+	if olw != 682 || orx != 682 || orw != 683 || olw+orw != 1365 {
+		t.Fatalf("odd-width half snap mismatch: leftW=%d rightX=%d rightW=%d", olw, orx, orw)
+	}
+
+	// 无 GUI 窗口的单测进程调用 RememberWindowSide / SnapNearestHalf 应安全无 panic
+	app := NewApp(nil)
+	app.RememberWindowSide()
+	side := app.SnapNearestHalf()
+	if side != sideLeft && side != sideRight {
+		t.Fatalf("unexpected snap side %q", side)
+	}
+}
+
+func TestInterpretShellExecuteResult(t *testing.T) {
+	if ok, err := interpretShellExecuteResult(42, nil); !ok || err != nil {
+		t.Fatalf("expected ret=42 to return (true, nil), got (%v, %v)", ok, err)
+	}
+	if ok, err := interpretShellExecuteResult(seErrAccessDenied, nil); ok || err != nil {
+		t.Fatalf("expected SE_ERR_ACCESSDENIED (5) to return (false, nil), got (%v, %v)", ok, err)
+	}
+	if ok, err := interpretShellExecuteResult(0, windows.ERROR_CANCELLED); ok || err != nil {
+		t.Fatalf("expected ERROR_CANCELLED (1223) to return (false, nil), got (%v, %v)", ok, err)
+	}
+	if ok, err := interpretShellExecuteResult(2, windows.ERROR_FILE_NOT_FOUND); ok || err == nil {
+		t.Fatalf("expected other ShellExecute error to return (false, error), got (%v, %v)", ok, err)
+	}
+}

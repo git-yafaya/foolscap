@@ -11,7 +11,7 @@ export function closeMenu() {
  * 在按钮旁打开菜单，再点一次收起。
  * items 可以是 { label, hint, checked, disabled, run }、{ heading }、'separator' 或现成元素。
  */
-export function openMenu(anchor, items, { filter } = {}) {
+export function openMenu(anchor, items, { filter, maxHeight = MENU_MAX_HEIGHT } = {}) {
   const reopening = openedMenu?.anchor === anchor
   closeMenu()
   if (reopening) return
@@ -22,6 +22,8 @@ export function openMenu(anchor, items, { filter } = {}) {
   const empty = el('p', { className: 'menu-empty', textContent: '没有匹配的语言', hidden: true })
 
   const close = () => {
+    // 通知嵌套弹层（如自绘下拉框）同步收起并解绑全局监听。
+    menu.dispatchEvent?.(new Event('menuclose'))
     menu.remove()
     anchor.setAttribute('aria-expanded', 'false')
     document.removeEventListener('pointerdown', onPointerDown, true)
@@ -66,7 +68,9 @@ export function openMenu(anchor, items, { filter } = {}) {
   menu.append(list, empty)
 
   menu.onkeydown = (event) => {
-    const rows = [...list.querySelectorAll('button:not(:disabled)')].filter((row) => !row.hidden)
+    const rows = [...list.querySelectorAll('button:not(:disabled)')].filter(
+      (row) => !row.hidden && !row.closest?.('[hidden]'),
+    )
     const index = rows.indexOf(document.activeElement)
     if (event.key === 'Escape') close()
     else if (event.key === 'ArrowDown') rows[(index + 1) % rows.length]?.focus()
@@ -78,7 +82,7 @@ export function openMenu(anchor, items, { filter } = {}) {
   }
 
   document.body.append(menu)
-  placeMenu(menu, anchor)
+  placeMenu(menu, anchor, maxHeight)
   anchor.setAttribute('aria-expanded', 'true')
   document.addEventListener('pointerdown', onPointerDown, true)
   window.addEventListener('resize', close)
@@ -90,13 +94,13 @@ export function openMenu(anchor, items, { filter } = {}) {
 const MENU_MAX_HEIGHT = 440
 
 /** 默认在按钮下方右对齐展开；下方放不下（状态栏）时改为向上。 */
-function placeMenu(menu, anchor) {
+function placeMenu(menu, anchor, maxHeight = MENU_MAX_HEIGHT) {
   const gap = 6
   const rect = anchor.getBoundingClientRect()
   const right = Math.max(gap, Math.min(innerWidth - rect.right, innerWidth - menu.offsetWidth - gap))
   const below = innerHeight - rect.bottom
-  const upward = below < Math.min(MENU_MAX_HEIGHT, menu.offsetHeight) + gap && rect.top > below
+  const upward = below < Math.min(maxHeight, menu.offsetHeight) + gap && rect.top > below
   menu.style.right = `${right}px`
   menu.style[upward ? 'bottom' : 'top'] = `${upward ? innerHeight - rect.top + gap : rect.bottom + gap}px`
-  menu.style.maxHeight = `${Math.min(MENU_MAX_HEIGHT, (upward ? rect.top : below) - gap * 2)}px`
+  menu.style.maxHeight = `${Math.min(maxHeight, (upward ? rect.top : below) - gap * 2)}px`
 }

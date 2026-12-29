@@ -10,6 +10,9 @@ const DEFAULTS = {
   fontSize: FONT.default,
   wrap: true,
   lineNumbers: true,
+  autoCheckUpdates: true,
+  skippedVersion: '',
+  lastSeenVersion: '',
 }
 
 const clampFont = (size) => Math.min(FONT.max, Math.max(FONT.min, size))
@@ -26,6 +29,9 @@ function sanitizePreferences(saved) {
     fontSize: typeof raw.fontSize === 'number' && Number.isFinite(raw.fontSize) ? clampFont(raw.fontSize) : DEFAULTS.fontSize,
     wrap: typeof raw.wrap === 'boolean' ? raw.wrap : DEFAULTS.wrap,
     lineNumbers: typeof raw.lineNumbers === 'boolean' ? raw.lineNumbers : DEFAULTS.lineNumbers,
+    autoCheckUpdates: typeof raw.autoCheckUpdates === 'boolean' ? raw.autoCheckUpdates : DEFAULTS.autoCheckUpdates,
+    skippedVersion: typeof raw.skippedVersion === 'string' ? raw.skippedVersion.trim() : DEFAULTS.skippedVersion,
+    lastSeenVersion: typeof raw.lastSeenVersion === 'string' ? raw.lastSeenVersion.trim() : DEFAULTS.lastSeenVersion,
   }
 }
 
@@ -44,7 +50,11 @@ function normalizeEntry(key, value, current) {
       return typeof value === 'number' && Number.isFinite(value) ? clampFont(value) : undefined
     case 'wrap':
     case 'lineNumbers':
+    case 'autoCheckUpdates':
       return typeof value === 'boolean' ? value : undefined
+    case 'skippedVersion':
+    case 'lastSeenVersion':
+      return typeof value === 'string' ? value.trim() : undefined
     default:
       return undefined
   }

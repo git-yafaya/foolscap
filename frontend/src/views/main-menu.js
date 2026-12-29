@@ -3,6 +3,7 @@ import { PALETTES, sanitizeCustomColors } from '../core/themes.js'
 import { byId, el } from '../ui/dom.js'
 import { closeMenu, openMenu } from '../ui/menu.js'
 import { segmented } from '../ui/segmented.js'
+import { select } from '../ui/select.js'
 import { openPaletteDialog } from './palette.js'
 import { shortcutText } from './shortcuts.js'
 
@@ -13,6 +14,7 @@ const LAYOUT = [
 ]
 
 const THEMES = [{ id: 'system', label: '跟随系统' }, { id: 'light', label: '浅色' }, { id: 'dark', label: '深色' }]
+const MAIN_MENU_MAX_HEIGHT = 540
 
 const row = (label, control) => el('div', { className: 'menu-row' }, el('span', { textContent: label }), control)
 
@@ -33,7 +35,7 @@ function customSwatch(colors) {
   return swatch
 }
 
-export function createMainMenu({ commands, preferences }) {
+export function createMainMenu({ commands, preferences, onCheckUpdate, onShowReleaseNotes }) {
   const itemOf = (id) => {
     const command = commands[id]
     return {
@@ -59,62 +61,36 @@ export function createMainMenu({ commands, preferences }) {
     return el('div', { className: 'stepper' }, step('−', commands.zoomOut), value, step('+', commands.zoomIn))
   }
 
-  function paletteSection() {
+  function paletteSelect() {
     const current = preferences.get('palette') || 'foolscap'
     const custom = sanitizeCustomColors(preferences.get('customColors'))
-    const chips = []
-
-    const markActive = (activeId) => {
-      for (const { id, button } of chips) button.setAttribute('aria-checked', String(id === activeId))
-    }
-
-    for (const palette of PALETTES) {
-      const button = el(
-        'button',
+    return select({
+      label: '主题',
+      value: current,
+      options: [
+        ...PALETTES.map((palette) => ({
+          id: palette.id,
+          label: palette.label,
+          leading: () => presetSwatch(palette),
+        })),
+        'separator',
         {
-          type: 'button',
-          className: 'palette-chip',
-          role: 'menuitemradio',
-          aria: { checked: String(current === palette.id) },
-          onclick: () => {
-            preferences.set('palette', palette.id)
-            markActive(palette.id)
+          id: 'custom',
+          label: '自定义…',
+          triggerLabel: '自定义',
+          leading: () => customSwatch(custom),
+          onSelect: () => {
+            closeMenu()
+            openPaletteDialog({ preferences })
           },
         },
-        presetSwatch(palette),
-        el('span', { textContent: palette.label }),
-      )
-      chips.push({ id: palette.id, button })
-    }
-
-    const customButton = el(
-      'button',
-      {
-        type: 'button',
-        className: 'palette-chip',
-        role: 'menuitemradio',
-        aria: { checked: String(current === 'custom'), haspopup: 'dialog' },
-        onclick: () => {
-          closeMenu()
-          openPaletteDialog({ preferences })
-        },
-      },
-      customSwatch(custom),
-      el('span', { textContent: '自定义…' }),
-    )
-    chips.push({ id: 'custom', button: customButton })
-
-    const heading = el('span', { id: 'menu-palette-label', textContent: '主题' })
-    const grid = el(
-      'div',
-      { className: 'palette-grid', role: 'group', aria: { labelledby: 'menu-palette-label' } },
-      ...chips.map(({ button }) => button),
-    )
-    return el('div', { className: 'menu-palette' }, heading, grid)
+      ],
+      onChange: (palette) => preferences.set('palette', palette),
+    })
   }
 
   byId('menu').onclick = ({ currentTarget }) => {
-    openMenu(currentTarget, [
+    const items = [
       ...LAYOUT.flatMap((group) => [...group.map(itemOf), 'separator']),
       row('字号', fontStepper()),
       row('外观', segmented({
@@ -123,7 +99,21 @@ export function createMainMenu({ commands, preferences }) {
         options: THEMES,
         onChange: (theme) => preferences.set('theme', theme),
       })),
-      paletteSection(),
-    ])
+      row('主题', paletteSelect()),
+    ]
+    const footer = []
+    if (onShowReleaseNotes) footer.push({ label: '更新内容…', run: onShowReleaseNotes })
+    if (onCheckUpdate) {
+      footer.push(
+        { label: '检查更新…', run: onCheckUpdate },
+        {
+          label: '自动检查更新',
+          checked: preferences.get('autoCheckUpdates'),
+          run: () => preferences.toggle('autoCheckUpdates'),
+        },
+      )
+    }
+    if (footer.length) items.push('separator', ...footer)
+    openMenu(currentTarget, items, { maxHeight: MAIN_MENU_MAX_HEIGHT })
   }
 }

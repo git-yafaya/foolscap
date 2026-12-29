@@ -1,0 +1,484 @@
+// 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
+
+export const CURRENT_VERSION = '0.3.0'
+
+const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
+
+const NOTICE_HEADING_RE = /注意|破坏|提示|升级|警告|安装|重要|breaking|note|notice|warning|migration|upgrade/i
+const FIX_HEADING_RE = /修复|改进|优化|安全|修补|调整|fix|bug|improv|perf|security|polish/i
+const VERSION_HEADING_RE = /^v?\d+\.\d+\.\d+(?:[-+][0-9A-Za-z.-]+)?(?:\s*[（(].*[)）])?$/i
+const ISO_DATE_RE = /(?<!\d)(\d{4}-\d{2}-\d{2})(?!\d)/
+const BULLET_LINE_RE = /^\s*[-*+]\s+(.*)$/
+const BOLD_ITEM_RE = /^\*\*(.+?)\*\*\s*(?:[：:]\s*|[-—–]\s+)?([\s\S]*)$/
+const COLON_ITEM_RE = /^([^：:，,。！？!?`]{1,20})(?:：\s*|:\s+)([\s\S]+)$/
+const MAX_PLAIN_TITLE_LENGTH = 20
+
+/** 去掉版本号前后空白与可选的 v 前缀。 */
+export function cleanVersion(version) {
+  return String(version ?? '').trim().replace(/^v/i, '')
+}
+
+/** 将 SemVer 字符串拆为可比较的主次修订号与预发布段。 */
+function parseSemVer(raw) {
+  const cleaned = cleanVersion(raw)
+  if (!cleaned) return null
+  const withoutBuild = cleaned.split('+', 1)[0]
+  const dashIndex = withoutBuild.indexOf('-')
+  const core = dashIndex === -1 ? withoutBuild : withoutBuild.slice(0, dashIndex)
+  const prerelease = dashIndex === -1 ? '' : withoutBuild.slice(dashIndex + 1)
+  const parts = core.split('.')
+  if (parts.length !== 3) return null
+  const nums = parts.map((part) => (/^\d+$/.test(part) ? Number(part) : NaN))
+  if (nums.some((n) => !Number.isSafeInteger(n) || n < 0)) return null
+  return { major: nums[0], minor: nums[1], patch: nums[2], prerelease }
+}
+
+/** 按 SemVer 2.0.0 规则比较两个非空预发布标识串，返回 -1 / 0 / 1。 */
+function comparePrerelease(a, b) {
+  const partsA = a.split('.')
+  const partsB = b.split('.')
+  const len = Math.max(partsA.length, partsB.length)
+  for (let i = 0; i < len; i++) {
+    if (i >= partsA.length) return -1
+    if (i >= partsB.length) return 1
+    const pa = partsA[i]
+    const pb = partsB[i]
+    if (pa === pb) continue
+    const numA = /^\d+$/.test(pa)
+    const numB = /^\d+$/.test(pb)
+    if (numA && numB) return Number(pa) < Number(pb) ? -1 : 1
+    if (numA !== numB) return numA ? -1 : 1
+    return pa < pb ? -1 : 1
+  }
+  return 0
+}
+
+/** 比较语义化版本号，仅当 toVer 严格高于 fromVer 时返回 true。 */
+export function isNewerVersion(fromVer, toVer) {
+  const from = parseSemVer(fromVer)
+  const to = parseSemVer(toVer)
+  if (!from || !to) return false
+  if (to.major !== from.major) return to.major > from.major
+  if (to.minor !== from.minor) return to.minor > from.minor
+  if (to.patch !== from.patch) return to.patch > from.patch
+  if (from.prerelease && !to.prerelease) return true
+  if (!from.prerelease && to.prerelease) return false
+  if (from.prerelease && to.prerelease) return comparePrerelease(from.prerelease, to.prerelease) < 0
+  return false
+}
+
+/** 提取 YYYY-MM-DD 发布日期；无法识别时返回去空白后的原文。 */
+function formatReleaseDate(raw) {
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed) return ''
+  const match = trimmed.match(ISO_DATE_RE)
+  return match ? match[1] : trimmed
+}
+
+/** 将含行内反引号代码的字符串切分为纯文本与代码片段，供安全 DOM 渲染使用。 */
+export function tokenizeInlineCode(text) {
+  const source = String(text ?? '')
+  if (!source) return []
+  const tokens = []
+  let lastIndex = 0
+  for (const match of source.matchAll(/`([^`]+)`/g)) {
+    if (match.index > lastIndex) {
+      tokens.push({ type: 'text', value: source.slice(lastIndex, match.index) })
+    }
+    tokens.push({ type: 'code', value: match[1] })
+    lastIndex = match.index + match[0].length
+  }
+  if (lastIndex < source.length) {
+    tokens.push({ type: 'text', value: source.slice(lastIndex) })
+  }
+  return tokens
+}
+
+/** 内置发布日志，按版本从新到旧排列。 */
+export const RELEASES = [
+  {
+    version: '0.3.0',
+    previousVersion: '0.2.0',
+    date: '2026-12-29',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.3.0`,
+    summary: [
+      '稿纸 0.3.0 带来主菜单自绘主题下拉框、「更新内容」双列卡片视图、窗口置顶与半屏贴靠、应用内自动更新，以及多项安装与卸载安全加固。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿与偏好自动保留',
+            body: '覆盖安装或通过应用内更新升级时，未保存草稿、主题配色与编辑器设置都会原样保留。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'feature',
+        label: '新功能',
+        layout: 'cards',
+        items: [
+          {
+            title: '主菜单自绘主题下拉框',
+            body: '将主菜单中的主题选项收拢为紧凑的自绘下拉列表，与字号、外观行对齐；切换五套纸墨主题即时生效，亦可随时进入自定义调色盘。',
+          },
+          {
+            title: '「更新内容」双列卡片视图',
+            body: '支持在主菜单随时打开结构化更新说明，升级后首次启动自动展示版本过渡卡片与本次更新要点。',
+          },
+          {
+            title: '窗口置顶与半屏贴靠',
+            body: '右上角新增窗口置顶按钮；双击标题栏空白处最大化或还原，三击按当前屏幕位置就近贴靠左半屏或右半屏。',
+          },
+          {
+            title: '应用内自动更新',
+            body: '支持检查 GitHub Releases 新版本、代理失败直连回退与 SHA-256 校验；更新前自动落盘未保存草稿，静默升级后自动重开并恢复标签页。',
+          },
+        ],
+      },
+      {
+        kind: 'fix',
+        label: '安全与修复',
+        layout: 'cards',
+        items: [
+          {
+            title: '安装目录权限加固',
+            body: '安装目录与可执行文件应用受保护的 NTFS 访问权限，防止非管理员用户篡改程序文件，同时保留目录中已有用户文件的原有权限。',
+          },
+          {
+            title: '跨账号卸载与目录迁移修复',
+            body: '跨账号 UAC 卸载时准确识别发起交互账号，避免误删提权管理员数据；卸载失败保留重试入口，变更目录重装自动同步文件关联并清理旧程序文件。',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    version: '0.2.0',
+    previousVersion: '0.1.0',
+    date: '2026-12-29',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.2.0`,
+    summary: [
+      '稿纸 0.2.0 新增多套纸墨主题预设与自定义三色调色盘，让日常读写拥有更合眼缘的纸色与墨色。',
+    ],
+    sections: [
+      {
+        kind: 'feature',
+        label: '新功能',
+        layout: 'cards',
+        items: [
+          {
+            title: '五套纸墨主题预设',
+            body: '内置稿纸、象牙白、宣纸、月白、净白五套风格，每套均包含浅色与深色两套配色，自动适配外观模式。',
+          },
+          {
+            title: '自定义三色调色盘',
+            body: '支持自由设置纸张底色、正文墨色与点缀主色，其余界面色值由三色自动推导。',
+          },
+          {
+            title: '可读性保护与实时预览',
+            body: '调整配色时实时预览并校验正文与代码对比度，支持随时切换回预设并持久保存个人偏好。',
+          },
+        ],
+      },
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿与偏好自动保留',
+            body: '覆盖安装保留既有草稿与编辑器设置；安装包未签名，若遇 SmartScreen 提示点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+    ],
+  },
+  {
+    version: '0.1.0',
+    previousVersion: '',
+    date: '2026-12-29',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.1.0`,
+    summary: [
+      '稿纸首个 Windows 桌面版本，提供安静、轻量的本地文本与 Markdown 读写体验。',
+    ],
+    sections: [
+      {
+        kind: 'feature',
+        label: '新功能',
+        layout: 'cards',
+        items: [
+          {
+            title: '语法高亮',
+            body: '根据文件后缀自动识别约 140 种语言，也可在右下角手动切换；超大文件自动跳过高亮以保持流畅。',
+          },
+          {
+            title: '编码与换行保护',
+            body: '支持 UTF-8、UTF-16 与 GBK，保存时沿用原编码与换行符；字符无法无损写入时中止保存，避免写坏文件。',
+          },
+          {
+            title: '草稿自动恢复',
+            body: '关闭窗口时自动保存未落盘草稿，下次打开原样恢复标签页与正文内容。',
+          },
+          {
+            title: '外部修改冲突提醒',
+            body: '检测到文件被其他程序改动后，保存前先弹出确认，防止意外覆盖他人修改。',
+          },
+          {
+            title: 'Markdown 阅读模式',
+            body: '按 `Ctrl+E` 切换排版阅读视图，支持表格、任务清单、代码块复制与相对路径本地图片。',
+          },
+          {
+            title: '右键打开方式',
+            body: '安装后自动注册资源管理器“打开方式”，并可按需勾选设为常见文本与 Markdown 文件的默认程序。',
+          },
+        ],
+      },
+      {
+        kind: 'notice',
+        label: '安装提示',
+        layout: 'list',
+        items: [
+          {
+            title: '系统要求',
+            body: '支持 64 位 Windows 10 与 Windows 11；系统缺少 WebView2 运行时，安装程序会自动联网下载。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包未签名；若 Windows 弹出安全提示，请点击“更多信息”，再点击“仍要运行”。',
+          },
+        ],
+      },
+    ],
+  },
+]
+
+/** 深拷贝内置条目并补全 fromVersion 与 toVersion。 */
+function cloneBuiltIn(entry, previousVersion) {
+  const fromVersion = cleanVersion(previousVersion) || entry.previousVersion || ''
+  return {
+    version: entry.version,
+    fromVersion,
+    toVersion: entry.version,
+    date: entry.date,
+    releaseUrl: entry.releaseUrl,
+    summary: [...entry.summary],
+    sections: entry.sections.map((section) => ({
+      kind: section.kind,
+      label: section.label,
+      layout: section.layout,
+      items: section.items.map((item) => ({ title: item.title, body: item.body })),
+    })),
+  }
+}
+
+/** 按版本号查找内置条目；找不到返回 null。 */
+function findBuiltInEntry(version) {
+  const cleaned = cleanVersion(version)
+  if (!cleaned) return RELEASES[0]
+  return RELEASES.find((entry) => entry.version === cleaned) ?? null
+}
+
+/** 获取指定版本的内置结构化更新说明；未收录的版本返回干净的占位对象。 */
+export function getBuiltInRelease(version = CURRENT_VERSION, previousVersion = '') {
+  const cleaned = cleanVersion(version) || CURRENT_VERSION
+  const entry = findBuiltInEntry(cleaned)
+  if (entry) return cloneBuiltIn(entry, previousVersion)
+  return {
+    version: cleaned,
+    fromVersion: cleanVersion(previousVersion),
+    toVersion: cleaned,
+    date: '',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}${cleaned}`,
+    summary: ['当前版本暂无内置更新说明，可在 GitHub 发布页查看完整变更记录。'],
+    sections: [],
+  }
+}
+
+/** 按分组标题关键词归类分组类型与默认布局。 */
+function classifyHeading(label) {
+  if (NOTICE_HEADING_RE.test(label)) return { kind: 'notice', layout: 'list' }
+  if (FIX_HEADING_RE.test(label)) return { kind: 'fix', layout: 'cards' }
+  return { kind: 'feature', layout: 'cards' }
+}
+
+/** 去掉外层成对斜体星号，便于兼容 NOTICE.md 里的备注段落。 */
+function unwrapItalicNote(text) {
+  const trimmed = text.trim()
+  if (trimmed.length > 2 && trimmed.startsWith('*') && trimmed.endsWith('*') && !trimmed.startsWith('**')) {
+    return trimmed.slice(1, -1).trim()
+  }
+  return trimmed
+}
+
+/** 将一条列表项解析为 { title, body }。 */
+function parseBulletItem(raw) {
+  const trimmed = raw.trim()
+  const boldMatch = trimmed.match(BOLD_ITEM_RE)
+  if (boldMatch) {
+    const title = boldMatch[1].trim().replace(/[：:]\s*$/, '')
+    const body = boldMatch[2].trim()
+    if (body) return { title, body }
+    return { title: '', body: title }
+  }
+  const colonMatch = trimmed.match(COLON_ITEM_RE)
+  if (colonMatch) {
+    const title = colonMatch[1].trim()
+    const body = colonMatch[2].trim()
+    if (title && title.length <= MAX_PLAIN_TITLE_LENGTH && !/^https?$/i.test(title)) {
+      return { title, body }
+    }
+  }
+  return { title: '', body: trimmed }
+}
+
+/** 将 GitHub Release 或 NOTICE Markdown 解析为与内置日志一致的结构化对象。 */
+export function parseReleaseMarkdown({
+  version = CURRENT_VERSION,
+  previousVersion = '',
+  publishedAt = '',
+  markdown = '',
+  releaseUrl = '',
+} = {}) {
+  const cleanedVersion = cleanVersion(version) || CURRENT_VERSION
+  const cleanedPrev = cleanVersion(previousVersion)
+  let date = formatReleaseDate(publishedAt)
+  const resolvedUrl = String(releaseUrl ?? '').trim()
+  const normalized = String(markdown ?? '').replace(/\r\n?/g, '\n').trim()
+
+  if (!normalized) {
+    const builtIn = findBuiltInEntry(cleanedVersion)
+    if (builtIn) {
+      const cloned = cloneBuiltIn(builtIn, cleanedPrev)
+      if (date) cloned.date = date
+      if (resolvedUrl) cloned.releaseUrl = resolvedUrl
+      return cloned
+    }
+    return {
+      version: cleanedVersion,
+      fromVersion: cleanedPrev,
+      toVersion: cleanedVersion,
+      date,
+      releaseUrl: resolvedUrl || `${REPO_RELEASES_TAG_BASE}${cleanedVersion}`,
+      summary: [
+        resolvedUrl
+          ? '此版本暂未提供详细更新说明，可点击下方链接在 GitHub 上查看完整变更。'
+          : '此版本暂未提供详细更新说明。',
+      ],
+      sections: [],
+    }
+  }
+
+  const summary = []
+  const sections = []
+  let currentSection = null
+  let paragraphLines = []
+  let activeBulletLines = null
+
+  const flushParagraph = () => {
+    if (!paragraphLines.length) return
+    const text = unwrapItalicNote(paragraphLines.join(' ').trim())
+    paragraphLines = []
+    if (!text) return
+    if (currentSection) {
+      currentSection.items.push({ title: '', body: text })
+    } else {
+      summary.push(text)
+    }
+  }
+
+  const flushBullet = () => {
+    if (!activeBulletLines) return
+    const joined = activeBulletLines.join(' ').trim()
+    activeBulletLines = null
+    if (!joined) return
+    if (!currentSection) {
+      currentSection = { kind: 'feature', label: '更新内容', layout: 'cards', items: [] }
+      sections.push(currentSection)
+    }
+    currentSection.items.push(parseBulletItem(joined))
+  }
+
+  for (const line of normalized.split('\n')) {
+    const trimmed = line.trim()
+    if (!trimmed) {
+      flushBullet()
+      flushParagraph()
+      continue
+    }
+
+    const headingMatch = trimmed.match(/^(#{1,3})\s+(.+?)\s*#*$/)
+    if (headingMatch) {
+      flushBullet()
+      flushParagraph()
+      const level = headingMatch[1].length
+      const headingText = headingMatch[2].trim()
+      if (!date) {
+        const inlineDate = headingText.match(ISO_DATE_RE)
+        if (inlineDate) date = inlineDate[1]
+      }
+      // 一级标题或类似 "## v0.2.0（2026-12-29）" 的版本头不单独建分组。
+      if (level === 1 || (level === 2 && VERSION_HEADING_RE.test(headingText))) continue
+      const { kind, layout } = classifyHeading(headingText)
+      currentSection = { kind, label: headingText, layout, items: [] }
+      sections.push(currentSection)
+      continue
+    }
+
+    const bulletMatch = line.match(BULLET_LINE_RE)
+    if (bulletMatch) {
+      flushParagraph()
+      flushBullet()
+      activeBulletLines = [bulletMatch[1].trim()]
+      continue
+    }
+
+    if (activeBulletLines && /^\s{2,}/.test(line)) {
+      activeBulletLines.push(trimmed)
+      continue
+    }
+
+    flushBullet()
+    paragraphLines.push(trimmed)
+  }
+
+  flushBullet()
+  flushParagraph()
+
+  const finalSections = sections
+    .filter((section) => section.items.length > 0)
+    .map((section) => {
+      const hasAnyTitle = section.items.some((item) => item.title.length > 0)
+      return {
+        ...section,
+        layout: hasAnyTitle ? section.layout : 'list',
+      }
+    })
+
+  if (!summary.length && !finalSections.length) {
+    return parseReleaseMarkdown({
+      version: cleanedVersion,
+      previousVersion: cleanedPrev,
+      publishedAt: date,
+      markdown: '',
+      releaseUrl: resolvedUrl,
+    })
+  }
+
+  return {
+    version: cleanedVersion,
+    fromVersion: cleanedPrev,
+    toVersion: cleanedVersion,
+    date,
+    summary,
+    sections: finalSections,
+    releaseUrl: resolvedUrl || `${REPO_RELEASES_TAG_BASE}${cleanedVersion}`,
+  }
+}

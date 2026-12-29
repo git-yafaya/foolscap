@@ -1,13 +1,15 @@
 //go:build windows
 
-// 本文件测试安装程序载荷解压、静默模式退出码及图形界面参数 wiring。
+// 本文件测试安装程序载荷解压、静默模式退出码及图形界面回调绑定。
 package main
 
 import (
 	"bytes"
 	"compress/zlib"
 	"errors"
+	"reflect"
 	"testing"
+	"time"
 
 	"foolscap/internal/setup"
 	"foolscap/internal/setupui"
@@ -237,4 +239,253 @@ func TestDefaultInstallRunnerWiring(t *testing.T) {
 	if r.hasConflictingUserChoice == nil || r.openDefaultAppsSettings == nil {
 		t.Fatal("defaultInstallRunner 未接入默认应用冲突检测或设置页打开函数")
 	}
+	if r.waitForExit == nil || r.detectInstallPrefs == nil {
+		t.Fatal("defaultInstallRunner 未接入自动更新退出等待或既有安装偏好探测函数")
+	}
+}
+
+func TestRunInstallerAutoUpdateFlags(t *testing.T) {
+	appZ := compressForTest(t, []byte("APP"))
+	uninstZ := compressForTest(t, []byte("UNINST"))
+
+	t.Run("/S --wait-pid=1234 --relaunch 按顺序等待退出、保留偏好安装并重启主程序", func(t *testing.T) {
+		var order []string
+		var waitedPID int
+		var waitedTimeout time.Duration
+		var detectArg bool
+		var gotOpts setup.InstallOptions
+		var launchedDir string
+
+		code := runInstaller([]string{"/S", "--wait-pid=1234", "--relaunch"}, installRunner{
+			defaultDir:   func(string) string { return `D:\Foolscap` },
+			normalizeDir: setup.NormalizeSelectedFolder,
+			waitForExit: func(pid int, timeout time.Duration) error {
+				order = append(order, "wait")
+				waitedPID = pid
+				waitedTimeout = timeout
+				return nil
+			},
+			isAppRunning: func() bool {
+				order = append(order, "running")
+				return false
+			},
+			detectInstallPrefs: func(cliSetDefault bool) setup.InstallOptions {
+				order = append(order, "detect")
+				detectArg = cliSetDefault
+				return setup.InstallOptions{
+					DesktopShortcut:  false,
+					RegisterOpenWith: true,
+					SetDefaultApp:    true,
+				}
+			},
+			perform: func(opts setup.InstallOptions, _, _ []byte, _ func(float64, string)) error {
+				order = append(order, "perform")
+				gotOpts = opts
+				return nil
+			},
+			launchApp: func(dir string) error {
+				order = append(order, "launch")
+				launchedDir = dir
+				return nil
+			},
+			runUI:          func(setupui.Config) int { return 0 },
+			appCompressed:  appZ,
+			uninstCompress: uninstZ,
+		})
+
+		if code != exitCodeOK {
+			t.Fatalf("期望退出码 0，实际 %d", code)
+		}
+		if waitedPID != 1234 || waitedTimeout != 15*time.Second {
+			t.Fatalf("waitForExit 参数异常：pid=%d timeout=%v", waitedPID, waitedTimeout)
+		}
+		if detectArg {
+			t.Fatal("未传 /DEFAULT 时 detectInstallPrefs 应收到 false")
+		}
+		wantOpts := setup.InstallOptions{
+			InstallDir:       `D:\Foolscap`,
+			DesktopShortcut:  false,
+			RegisterOpenWith: true,
+			SetDefaultApp:    true,
+		}
+		if gotOpts != wantOpts {
+			t.Fatalf("静默升级安装选项 = %+v, want %+v", gotOpts, wantOpts)
+		}
+		if launchedDir != `D:\Foolscap` {
+			t.Fatalf("期望重启路径 D:\\Foolscap，实际 %q", launchedDir)
+		}
+		wantOrder := []string{"wait", "running", "detect", "running", "perform", "launch"}
+		if !reflect.DeepEqual(order, wantOrder) {
+			t.Fatalf("调用顺序 = %v, want %v", order, wantOrder)
+		}
+	})
+
+	t.Run("/S --relaunch 无 --wait-pid 时仍等待单实例锁释放并重启", func(t *testing.T) {
+		waitCalled := false
+		waitedPID := -1
+		launchedDir := ""
+
+		code := runInstaller([]string{"/s", "--RELAUNCH"}, installRunner{
+			defaultDir:   func(string) string { return `E:\Foolscap` },
+			normalizeDir: setup.NormalizeSelectedFolder,
+			waitForExit: func(pid int, timeout time.Duration) error {
+				waitCalled = true
+				waitedPID = pid
+				if timeout != 15*time.Second {
+					t.Fatalf("timeout = %v, want 15s", timeout)
+				}
+				return nil
+			},
+			isAppRunning: func() bool { return false },
+			detectInstallPrefs: func(cliSetDefault bool) setup.InstallOptions {
+				return setup.InstallOptions{DesktopShortcut: true, RegisterOpenWith: true, SetDefaultApp: cliSetDefault}
+			},
+			perform: func(setup.InstallOptions, []byte, []byte, func(float64, string)) error {
+				return nil
+			},
+			launchApp: func(dir string) error {
+				launchedDir = dir
+				return nil
+			},
+			runUI:          func(setupui.Config) int { return 0 },
+			appCompressed:  appZ,
+			uninstCompress: uninstZ,
+		})
+
+		if code != exitCodeOK {
+			t.Fatalf("期望退出码 0，实际 %d", code)
+		}
+		if !waitCalled || waitedPID != 0 {
+			t.Fatalf("waitCalled=%v waitedPID=%d, want true / 0", waitCalled, waitedPID)
+		}
+		if launchedDir != `E:\Foolscap` {
+			t.Fatalf("launchedDir = %q, want E:\\Foolscap", launchedDir)
+		}
+	})
+
+	t.Run("等待旧进程退出超时返回 ExitCodeRunning 且不安装不重启", func(t *testing.T) {
+		performCalled := false
+		launchCalled := false
+		code := runInstaller([]string{"/S", "--wait-pid=1234", "--relaunch"}, installRunner{
+			defaultDir:   func(string) string { return `D:\Foolscap` },
+			normalizeDir: setup.NormalizeSelectedFolder,
+			waitForExit: func(int, time.Duration) error {
+				return setup.ErrAppRunning
+			},
+			isAppRunning: func() bool { return true },
+			perform: func(setup.InstallOptions, []byte, []byte, func(float64, string)) error {
+				performCalled = true
+				return nil
+			},
+			launchApp: func(string) error {
+				launchCalled = true
+				return nil
+			},
+			runUI:          func(setupui.Config) int { return 0 },
+			appCompressed:  appZ,
+			uninstCompress: uninstZ,
+		})
+
+		if code != setup.ExitCodeRunning {
+			t.Fatalf("期望退出码 %d，实际 %d", setup.ExitCodeRunning, code)
+		}
+		if performCalled || launchCalled {
+			t.Fatalf("超时后不应执行安装或重启：perform=%v launch=%v", performCalled, launchCalled)
+		}
+	})
+
+	t.Run("静默更新安装失败时不触发 relaunch", func(t *testing.T) {
+		launchCalled := false
+		code := runInstaller([]string{"/S", "--wait-pid=1234", "--relaunch"}, installRunner{
+			defaultDir:   func(string) string { return `D:\Foolscap` },
+			normalizeDir: setup.NormalizeSelectedFolder,
+			waitForExit:  func(int, time.Duration) error { return nil },
+			isAppRunning: func() bool { return false },
+			detectInstallPrefs: func(cliSetDefault bool) setup.InstallOptions {
+				return setup.InstallOptions{DesktopShortcut: true, RegisterOpenWith: true, SetDefaultApp: cliSetDefault}
+			},
+			perform: func(setup.InstallOptions, []byte, []byte, func(float64, string)) error {
+				return errors.New("disk full")
+			},
+			launchApp: func(string) error {
+				launchCalled = true
+				return nil
+			},
+			runUI:          func(setupui.Config) int { return 0 },
+			appCompressed:  appZ,
+			uninstCompress: uninstZ,
+		})
+
+		if code != exitCodeError {
+			t.Fatalf("期望退出码 %d，实际 %d", exitCodeError, code)
+		}
+		if launchCalled {
+			t.Fatal("安装失败时不应调用 launchApp")
+		}
+	})
+
+	t.Run("普通静默安装不等待旧进程也不重启主程序", func(t *testing.T) {
+		waitCalled := false
+		launchCalled := false
+		detectCalled := false
+		code := runInstaller([]string{"/S"}, installRunner{
+			defaultDir:   func(string) string { return `D:\Foolscap` },
+			normalizeDir: setup.NormalizeSelectedFolder,
+			waitForExit: func(int, time.Duration) error {
+				waitCalled = true
+				return nil
+			},
+			isAppRunning: func() bool { return false },
+			detectInstallPrefs: func(cliSetDefault bool) setup.InstallOptions {
+				detectCalled = true
+				return setup.InstallOptions{DesktopShortcut: false, RegisterOpenWith: false, SetDefaultApp: cliSetDefault}
+			},
+			perform: func(setup.InstallOptions, []byte, []byte, func(float64, string)) error {
+				return nil
+			},
+			launchApp: func(string) error {
+				launchCalled = true
+				return nil
+			},
+			runUI:          func(setupui.Config) int { return 0 },
+			appCompressed:  appZ,
+			uninstCompress: uninstZ,
+		})
+
+		if code != exitCodeOK {
+			t.Fatalf("期望退出码 0，实际 %d", code)
+		}
+		if waitCalled || launchCalled || !detectCalled {
+			t.Fatalf("waitCalled=%v launchCalled=%v detectCalled=%v", waitCalled, launchCalled, detectCalled)
+		}
+	})
+
+	t.Run("交互模式等待旧进程超时后仍继续打开向导界面", func(t *testing.T) {
+		waitCalled := false
+		uiCalled := false
+		code := runInstaller([]string{"--wait-pid=1234"}, installRunner{
+			defaultDir:   func(string) string { return `D:\Foolscap` },
+			normalizeDir: setup.NormalizeSelectedFolder,
+			waitForExit: func(pid int, timeout time.Duration) error {
+				waitCalled = true
+				if pid != 1234 || timeout != 15*time.Second {
+					t.Fatalf("waitForExit 参数异常：pid=%d timeout=%v", pid, timeout)
+				}
+				return setup.ErrAppRunning
+			},
+			isAppRunning: func() bool { return true },
+			perform:      func(setup.InstallOptions, []byte, []byte, func(float64, string)) error { return nil },
+			launchApp:    func(string) error { return nil },
+			runUI: func(setupui.Config) int {
+				uiCalled = true
+				return exitCodeOK
+			},
+			appCompressed:  appZ,
+			uninstCompress: uninstZ,
+		})
+
+		if code != exitCodeOK || !waitCalled || !uiCalled {
+			t.Fatalf("code=%d waitCalled=%v uiCalled=%v", code, waitCalled, uiCalled)
+		}
+	})
 }

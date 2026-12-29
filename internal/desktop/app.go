@@ -75,16 +75,26 @@ type SaveResult struct {
 	Conflict bool   `json:"conflict"`
 }
 
-// App 持有窗口上下文、启动参数队列与应用数据访问锁。
+// App 持有窗口上下文、启动参数队列、窗口状态与更新配置。
 type App struct {
-	mu            sync.Mutex
-	storeMu       sync.Mutex
-	ctx           context.Context
-	startupPaths  []string
-	frontendReady bool
-	allowClose    bool
-	dataDir       string
-	openBrowser   func(ctx context.Context, url string)
+	mu                sync.Mutex
+	storeMu           sync.Mutex
+	ctx               context.Context
+	startupPaths      []string
+	frontendReady     bool
+	allowClose        bool
+	alwaysOnTop       bool
+	lastNearRight     bool
+	hasRememberedSide bool
+	dataDir           string
+	updateAPIURL      string
+	currentVersion    string
+	updateDownloadDir string
+	openBrowser       func(ctx context.Context, url string)
+	setAlwaysOnTopFn  func(ctx context.Context, pinned bool)
+	updateProxyFunc   func(*http.Request) (*url.URL, error)
+	allowUpdateURL    func(*url.URL) bool
+	launchInstaller   func(installerPath, args, workDir string) (bool, error)
 }
 
 // NewApp 创建 App 实例并登记启动时的命令行文件路径。
@@ -386,6 +396,29 @@ func (a *App) ConfirmClose() {
 	if ctx != nil {
 		runtime.Quit(ctx)
 	}
+}
+
+// SetAlwaysOnTop 切换窗口置顶状态并返回当前状态。
+func (a *App) SetAlwaysOnTop(pinned bool) bool {
+	a.mu.Lock()
+	a.alwaysOnTop = pinned
+	ctx := a.ctx
+	fn := a.setAlwaysOnTopFn
+	a.mu.Unlock()
+
+	if fn != nil {
+		fn(ctx, pinned)
+	} else if ctx != nil {
+		runtime.WindowSetAlwaysOnTop(ctx, pinned)
+	}
+	return pinned
+}
+
+// IsAlwaysOnTop 返回当前窗口是否处于置顶状态。
+func (a *App) IsAlwaysOnTop() bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.alwaysOnTop
 }
 
 func (a *App) currentContext() context.Context {

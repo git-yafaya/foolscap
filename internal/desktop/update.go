@@ -1,0 +1,502 @@
+// 本文件实现基于 GitHub Releases 的版本检查、代理失败直连回退、安装包完整性校验与提权更新启动。
+package desktop
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"time"
+
+	"foolscap/internal/setup"
+)
+
+const (
+	defaultUpdateAPIURL    = "https://api.github.com/repos/git-yafaya/foolscap/releases/latest"
+	githubReleaseHost      = "github.com"
+	githubReleasePathStart = "/git-yafaya/foolscap/releases/download/"
+	githubObjectsHost      = "objects.githubusercontent.com"
+	githubReleaseAssetHost = "release-assets.githubusercontent.com"
+	installerAssetSuffix   = "-amd64-installer.exe"
+
+	updateAPITimeout       = 10 * time.Second
+	updateDownloadTimeout  = 60 * time.Second
+	updateDialTimeout      = 5 * time.Second
+	maxResponseHdrTimeout  = 15 * time.Second
+	maxUpdateRedirects     = 5
+	maxUpdateResponseBytes = 2 * 1024 * 1024
+	maxInstallerBytes      = 200 * 1024 * 1024
+	sha256HexLength        = 64
+)
+
+var (
+	errUntrustedUpdateURL  = errors.New("更新安装包来源不受信任，已拒绝下载。")
+	errTooManyUpdateRedirs = errors.New("更新下载重定向次数过多。")
+)
+
+// UpdateInfo 表示 GitHub Releases 最新版本的检查结果与安装包下载信息。
+type UpdateInfo struct {
+	HasUpdate      bool   `json:"hasUpdate"`
+	CurrentVersion string `json:"currentVersion"`
+	LatestVersion  string `json:"latestVersion"`
+	PublishedAt    string `json:"publishedAt"`
+	Notes          string `json:"notes"`
+	AssetURL       string `json:"assetUrl"`
+	AssetName      string `json:"assetName"`
+	SHA256         string `json:"sha256"`
+	ReleaseURL     string `json:"releaseUrl"`
+}
+
+type githubRelease struct {
+	TagName     string        `json:"tag_name"`
+	HTMLURL     string        `json:"html_url"`
+	PublishedAt string        `json:"published_at"`
+	Body        string        `json:"body"`
+	Assets      []githubAsset `json:"assets"`
+}
+
+type githubAsset struct {
+	Name               string `json:"name"`
+	BrowserDownloadURL string `json:"browser_download_url"`
+	Digest             string `json:"digest"`
+}
+
+type semVer struct {
+	major      int
+	minor      int
+	patch      int
+	prerelease string
+}
+
+// GetAppVersion 返回当前应用的规范版本号（不含前缀 v）。
+func (a *App) GetAppVersion() string {
+	return cleanVersionTag(a.effectiveVersion())
+}
+
+// CheckForUpdate 查询 GitHub Releases 最新版本，比对 SemVer 并返回可用安装包的元数据。
+func (a *App) CheckForUpdate() (*UpdateInfo, error) {
+	currentVer := cleanVersionTag(a.effectiveVersion())
+	apiURL := strings.TrimSpace(a.updateAPIURL)
+	if apiURL == "" {
+		apiURL = defaultUpdateAPIURL
+	}
+
+	headers := map[string]string{
+		"Accept":               "application/vnd.github+json",
+		"User-Agent":           "Foolscap/" + currentVer,
+		"X-GitHub-Api-Version": "2022-11-28",
+	}
+
+	resp, closeIdle, err := a.doHTTPWithProxyFallback(context.Background(), http.MethodGet, apiURL, headers, updateAPITimeout, nil)
+	if err != nil {
+		return nil, errors.New("无法连接更新服务器，请检查网络后重试。")
+	}
+	defer closeIdle()
+	defer resp.Body.Close()
+
+	if resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusTooManyRequests {
+		return nil, errors.New("检查更新请求过于频繁，请稍后再试。")
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("检查更新失败（服务器返回 %d）。", resp.StatusCode)
+	}
+
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxUpdateResponseBytes+1))
+	if err != nil {
+		return nil, errors.New("读取版本信息失败，请稍后再试。")
+	}
+	if len(body) > maxUpdateResponseBytes {
+		return nil, errors.New("版本信息响应异常，无法解析更新。")
+	}
+
+	var rel githubRelease
+	if err := json.Unmarshal(body, &rel); err != nil {
+		return nil, errors.New("无法解析更新服务器返回的版本信息。")
+	}
+
+	latestVer := cleanVersionTag(rel.TagName)
+	assetName, assetURL, assetSHA256 := selectInstallerAsset(rel.Assets)
+	hasUpdate := isNewerSemVer(currentVer, latestVer) && assetURL != ""
+
+	return &UpdateInfo{
+		HasUpdate:      hasUpdate,
+		CurrentVersion: currentVer,
+		LatestVersion:  latestVer,
+		PublishedAt:    formatReleaseDate(rel.PublishedAt),
+		Notes:          rel.Body,
+		AssetURL:       assetURL,
+		AssetName:      assetName,
+		SHA256:         assetSHA256,
+		ReleaseURL:     rel.HTMLURL,
+	}, nil
+}
+
+// DownloadAndApplyUpdate 校验下载地址白名单、流式下载并核验 SHA-256 后提权启动静默更新安装程序。
+func (a *App) DownloadAndApplyUpdate(info UpdateInfo) (bool, error) {
+	if _, err := validateUpdateURL(info.AssetURL, a.allowUpdateURL); err != nil {
+		return false, err
+	}
+
+	expectedSHA256 := ""
+	if strings.TrimSpace(info.SHA256) != "" {
+		expectedSHA256 = extractSHA256Digest(info.SHA256)
+		if expectedSHA256 == "" {
+			return false, errors.New("更新安装包的校验摘要格式无效。")
+		}
+	}
+
+	headers := map[string]string{
+		"Accept":     "application/octet-stream",
+		"User-Agent": "Foolscap/" + cleanVersionTag(a.effectiveVersion()),
+	}
+	checkRedirect := func(req *http.Request, via []*http.Request) error {
+		if len(via) >= maxUpdateRedirects {
+			return errTooManyUpdateRedirs
+		}
+		if _, err := validateUpdateURL(req.URL.String(), a.allowUpdateURL); err != nil {
+			return err
+		}
+		return nil
+	}
+
+	resp, closeIdle, err := a.doHTTPWithProxyFallback(context.Background(), http.MethodGet, info.AssetURL, headers, updateDownloadTimeout, checkRedirect)
+	if err != nil {
+		if errors.Is(err, errUntrustedUpdateURL) {
+			return false, errUntrustedUpdateURL
+		}
+		if errors.Is(err, errTooManyUpdateRedirs) {
+			return false, errTooManyUpdateRedirs
+		}
+		return false, errors.New("下载更新安装包失败，请检查网络后重试。")
+	}
+	defer closeIdle()
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return false, fmt.Errorf("下载更新安装包失败（服务器返回 %d）。", resp.StatusCode)
+	}
+
+	targetDir := a.updateDownloadDir
+	if targetDir == "" {
+		targetDir = os.TempDir()
+	}
+	cleanVer := sanitizeVersionForFilename(info.LatestVersion)
+	installerPath := filepath.Join(targetDir, fmt.Sprintf("foolscap-update-%s-installer.exe", cleanVer))
+
+	outFile, err := os.OpenFile(installerPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
+	if err != nil {
+		return false, errors.New("无法在临时目录创建更新安装程序。")
+	}
+
+	completed := false
+	defer func() {
+		if !completed {
+			_ = outFile.Close()
+			_ = os.Remove(installerPath)
+		}
+	}()
+
+	hasher := sha256.New()
+	written, err := io.Copy(io.MultiWriter(outFile, hasher), io.LimitReader(resp.Body, maxInstallerBytes+1))
+	if err != nil {
+		return false, errors.New("下载更新安装包中断，请稍后重试。")
+	}
+	if written == 0 || written > maxInstallerBytes {
+		return false, errors.New("下载的更新安装包大小异常，已中止安装。")
+	}
+	if err := outFile.Close(); err != nil {
+		return false, errors.New("写入更新安装包失败，请检查磁盘空间。")
+	}
+
+	if expectedSHA256 != "" {
+		actualSHA256 := hex.EncodeToString(hasher.Sum(nil))
+		if !strings.EqualFold(actualSHA256, expectedSHA256) {
+			_ = os.Remove(installerPath)
+			return false, errors.New("更新安装包 SHA-256 校验未通过，已自动删除。")
+		}
+	}
+	completed = true
+
+	args := fmt.Sprintf("/S --wait-pid=%d --relaunch", os.Getpid())
+	launcher := a.launchInstaller
+	if launcher == nil {
+		launcher = launchInstallerElevated
+	}
+	started, launchErr := launcher(installerPath, args, targetDir)
+	if !started {
+		_ = os.Remove(installerPath)
+	}
+	return started, launchErr
+}
+
+func (a *App) effectiveVersion() string {
+	if strings.TrimSpace(a.currentVersion) != "" {
+		return a.currentVersion
+	}
+	return setup.Version
+}
+
+// doHTTPWithProxyFallback 优先按环境变量代理发起请求；若代理连接失败则自动回退直连重试一次。
+func (a *App) doHTTPWithProxyFallback(
+	ctx context.Context,
+	method string,
+	rawURL string,
+	headers map[string]string,
+	timeout time.Duration,
+	checkRedirect func(*http.Request, []*http.Request) error,
+) (*http.Response, func(), error) {
+	proxyFunc := a.updateProxyFunc
+	if proxyFunc == nil {
+		proxyFunc = http.ProxyFromEnvironment
+	}
+
+	probeReq, err := buildUpdateRequest(ctx, method, rawURL, headers)
+	if err != nil {
+		return nil, func() {}, err
+	}
+
+	proxyURL, _ := proxyFunc(probeReq)
+	if proxyURL != nil {
+		proxyTransport := newUpdateTransport(proxyFunc, timeout)
+		proxyClient := &http.Client{
+			Transport:     proxyTransport,
+			Timeout:       timeout,
+			CheckRedirect: checkRedirect,
+		}
+		resp, reqErr := proxyClient.Do(probeReq)
+		if reqErr == nil {
+			return resp, proxyTransport.CloseIdleConnections, nil
+		}
+		proxyTransport.CloseIdleConnections()
+		if ctx.Err() != nil ||
+			errors.Is(reqErr, errUntrustedUpdateURL) ||
+			errors.Is(reqErr, errTooManyUpdateRedirs) {
+			return nil, func() {}, reqErr
+		}
+		// 代理阶段发生任意传输错误（如本机代理未启动、localhost 解析差异或 CONNECT 502/EOF）时自动回退直连重试一次。
+	}
+
+	directReq, err := buildUpdateRequest(ctx, method, rawURL, headers)
+	if err != nil {
+		return nil, func() {}, err
+	}
+	directTransport := newUpdateTransport(nil, timeout)
+	directClient := &http.Client{
+		Transport:     directTransport,
+		Timeout:       timeout,
+		CheckRedirect: checkRedirect,
+	}
+	resp, err := directClient.Do(directReq)
+	if err != nil {
+		directTransport.CloseIdleConnections()
+		return nil, func() {}, err
+	}
+	return resp, directTransport.CloseIdleConnections, nil
+}
+
+func buildUpdateRequest(ctx context.Context, method, rawURL string, headers map[string]string) (*http.Request, error) {
+	req, err := http.NewRequestWithContext(ctx, method, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	for k, v := range headers {
+		req.Header.Set(k, v)
+	}
+	return req, nil
+}
+
+func newUpdateTransport(proxyFunc func(*http.Request) (*url.URL, error), timeout time.Duration) *http.Transport {
+	headerTimeout := min(timeout, maxResponseHdrTimeout)
+	return &http.Transport{
+		Proxy: proxyFunc,
+		DialContext: (&net.Dialer{
+			Timeout:   updateDialTimeout,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		TLSHandshakeTimeout:   updateDialTimeout,
+		ResponseHeaderTimeout: headerTimeout,
+		ForceAttemptHTTP2:     true,
+	}
+}
+
+// validateUpdateURL 校验更新下载地址是否属于受信任的 GitHub 官方发布地址白名单。
+func validateUpdateURL(rawURL string, extraAllow func(*url.URL) bool) (*url.URL, error) {
+	trimmed := strings.TrimSpace(rawURL)
+	if trimmed == "" {
+		return nil, errors.New("更新安装包下载地址为空。")
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return nil, errors.New("更新安装包下载地址无效。")
+	}
+	if extraAllow != nil && extraAllow(parsed) {
+		return parsed, nil
+	}
+	if !isAllowedGitHubUpdateURL(parsed) {
+		return nil, errUntrustedUpdateURL
+	}
+	return parsed, nil
+}
+
+func isAllowedGitHubUpdateURL(u *url.URL) bool {
+	if u == nil || !strings.EqualFold(u.Scheme, "https") || u.Opaque != "" || u.User != nil || u.Port() != "" {
+		return false
+	}
+	if strings.Contains(u.Path, "..") || strings.Contains(u.RawPath, "..") ||
+		strings.Contains(u.Path, `\`) || strings.Contains(u.RawPath, `\`) {
+		return false
+	}
+
+	host := strings.ToLower(u.Hostname())
+	cleanPath := path.Clean(u.Path)
+	switch host {
+	case githubReleaseHost:
+		return strings.HasPrefix(cleanPath, githubReleasePathStart) && len(cleanPath) > len(githubReleasePathStart)
+	case githubObjectsHost, githubReleaseAssetHost:
+		return strings.HasPrefix(cleanPath, "/") && cleanPath != "/"
+	default:
+		return false
+	}
+}
+
+func selectInstallerAsset(assets []githubAsset) (name, downloadURL, sha256Hex string) {
+	for _, asset := range assets {
+		if !strings.HasSuffix(strings.ToLower(strings.TrimSpace(asset.Name)), installerAssetSuffix) {
+			continue
+		}
+		return strings.TrimSpace(asset.Name), strings.TrimSpace(asset.BrowserDownloadURL), extractSHA256Digest(asset.Digest)
+	}
+	return "", "", ""
+}
+
+func extractSHA256Digest(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.HasPrefix(strings.ToLower(trimmed), "sha256:") {
+		trimmed = strings.TrimSpace(trimmed[len("sha256:"):])
+	}
+	if !isValidSHA256Hex(trimmed) {
+		return ""
+	}
+	return strings.ToLower(trimmed)
+}
+
+func isValidSHA256Hex(s string) bool {
+	if len(s) != sha256HexLength {
+		return false
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) {
+			return false
+		}
+	}
+	return true
+}
+
+func cleanVersionTag(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if strings.HasPrefix(trimmed, "v") || strings.HasPrefix(trimmed, "V") {
+		return trimmed[1:]
+	}
+	return trimmed
+}
+
+// formatReleaseDate 从 GitHub Release 的 published_at 时间戳中提取 YYYY-MM-DD 日期，无效时返回空串。
+func formatReleaseDate(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if ts, err := time.Parse(time.RFC3339, trimmed); err == nil {
+		return ts.Format("2006-01-02")
+	}
+	if d, err := time.Parse("2006-01-02", trimmed); err == nil {
+		return d.Format("2006-01-02")
+	}
+	return ""
+}
+
+func sanitizeVersionForFilename(ver string) string {
+	cleaned := cleanVersionTag(ver)
+	var b strings.Builder
+	for i := 0; i < len(cleaned); i++ {
+		c := cleaned[i]
+		if (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '.' || c == '_' || c == '-' {
+			b.WriteByte(c)
+		}
+	}
+	result := strings.Trim(b.String(), "._-")
+	if result == "" {
+		return "latest"
+	}
+	return result
+}
+
+func parseSemVer(raw string) (semVer, bool) {
+	core := cleanVersionTag(raw)
+	if core == "" {
+		return semVer{}, false
+	}
+	core, _, _ = strings.Cut(core, "+")
+	core, pre, _ := strings.Cut(core, "-")
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return semVer{}, false
+	}
+	var nums [3]int
+	for i, part := range parts {
+		if part == "" {
+			return semVer{}, false
+		}
+		for j := 0; j < len(part); j++ {
+			if part[j] < '0' || part[j] > '9' {
+				return semVer{}, false
+			}
+		}
+		val, err := strconv.Atoi(part)
+		if err != nil || val < 0 {
+			return semVer{}, false
+		}
+		nums[i] = val
+	}
+	return semVer{
+		major:      nums[0],
+		minor:      nums[1],
+		patch:      nums[2],
+		prerelease: pre,
+	}, true
+}
+
+// isNewerSemVer 比较语义化版本号，仅当 latest 严格高于 current 时返回 true。
+func isNewerSemVer(current, latest string) bool {
+	cur, okCur := parseSemVer(current)
+	lat, okLat := parseSemVer(latest)
+	if !okCur || !okLat {
+		return false
+	}
+	if lat.major != cur.major {
+		return lat.major > cur.major
+	}
+	if lat.minor != cur.minor {
+		return lat.minor > cur.minor
+	}
+	if lat.patch != cur.patch {
+		return lat.patch > cur.patch
+	}
+	// 同主次修订号下，正式版高于预发布版；其余情况不视为更新。
+	return cur.prerelease != "" && lat.prerelease == ""
+}
