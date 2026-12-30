@@ -51,7 +51,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   assert.equal(platform.canReadPaths(), false)
   assert.equal(platform.canControlWindow(), false)
   assert.equal(platform.canUpdate(), false)
-  assert.equal(await platform.getAppVersion(), '0.8.5')
+  assert.equal(await platform.getAppVersion(), '0.8.6')
   assert.equal(await platform.getPreviousVersion(), '')
   assert.equal(await platform.setAlwaysOnTop(true), false)
   assert.equal(await platform.snapNearestHalf(), null)
@@ -150,7 +150,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     },
     RememberWindowSide: async () => { rememberedSides++ },
     SnapNearestHalf: async () => 'right',
-    GetAppVersion: async () => 'v0.8.5',
+    GetAppVersion: async () => 'v0.8.6',
     GetPreviousVersion: async () => 'v0.2.0',
     ListSystemFonts: async () => ['Cascadia Mono', 'Microsoft YaHei UI'],
     GetFontsState: async () => ({ downloadedIds: ['jetbrains-mono'], imported: [{ id: 'imp-1', label: '楷体', family: 'KaiTi', format: 'truetype' }] }),
@@ -204,7 +204,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     await platform.rememberWindowSide()
     assert.equal(rememberedSides, 1)
     assert.equal(await platform.snapNearestHalf(), 'right')
-    assert.equal(await platform.getAppVersion(), '0.8.5')
+    assert.equal(await platform.getAppVersion(), '0.8.6')
     assert.equal(await platform.getPreviousVersion(), '0.2.0')
 
     assert.deepEqual(await platform.checkForUpdate(), sampleUpdate)

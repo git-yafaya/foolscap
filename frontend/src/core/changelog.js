@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.8.5'
+export const CURRENT_VERSION = '0.8.6'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,43 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.8.6',
+    previousVersion: '0.8.5',
+    date: '2026-12-30',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.8.6`,
+    summary: [
+      '稿纸 0.8.6 全新重绘应用图标为折角稿纸风格，并同步统一桌面程序与任务栏图标、关于与更新内容弹窗，以及 Windows 11 浅/深色原生安装与卸载界面的视觉呈现。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、红笔标注、快捷键与字体缓存自动保留',
+            body: '覆盖安装或应用内更新升级后，未保存草稿、红笔标注、主题配色、双字体搭配及本地字体缓存均自动兼容并原样保留。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'feature',
+        label: '视觉焕新',
+        layout: 'cards',
+        items: [
+          {
+            title: '折角稿纸全新应用图标',
+            body: '重绘多尺寸 `icon.ico`、`appicon.png` 与前端矢量 `icon.svg`，采用温润折角纸页与青翠光标点缀；同步升级「关于稿纸」与「更新内容」弹窗图标及原生安装/卸载向导在浅色与深色模式下的无重影矢量描边渲染。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.8.5',
     previousVersion: '0.8.4',

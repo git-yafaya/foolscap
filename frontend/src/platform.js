@@ -708,7 +708,7 @@ export async function snapNearestHalf() {
   return (await goApp()?.SnapNearestHalf?.()) ?? null
 }
 
-const FALLBACK_APP_VERSION = '0.8.5'
+const FALLBACK_APP_VERSION = '0.8.6'
 
 /** 获取桌面端内嵌的当前版本号；浏览器预览回退到内置版本。 */
 export async function getAppVersion() {
