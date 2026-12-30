@@ -31,7 +31,7 @@ input::selection { background: var(--selection); }
 .menu-submenu-trigger[aria-expanded='true'] { background: var(--hover); }
 .menu-item .menu-submenu-arrow { display: inline-grid; flex: none; place-items: center; width: 14px; height: 14px; margin-left: 16px; color: var(--muted); }
 .menu-item .menu-submenu-arrow svg { width: 14px; height: 14px; margin: 0; color: inherit; }
-.submenu-panel { position: fixed; inset: auto; z-index: 12; min-width: 264px; margin: 0; padding: 6px 8px; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--ink); box-shadow: 0 8px 28px rgb(0 0 0 / 0.16); animation: fade var(--ease); }
+.submenu-panel { position: fixed; inset: auto; z-index: 12; min-width: 264px; margin: 0; padding: 6px 8px; overflow-y: auto; border: 1px solid var(--line); border-radius: 10px; background: var(--raised); color: var(--ink); box-shadow: 0 8px 28px rgb(0 0 0 / 0.16); animation: fade var(--ease); }
 .submenu-panel .menu-row { padding: 0 4px 0 8px; }
 .submenu-panel hr { margin: 5px 6px; border: 0; border-top: 1px solid var(--line); }
 .submenu-panel.action-panel { min-width: 220px; padding: 5px; }

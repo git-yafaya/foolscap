@@ -196,6 +196,7 @@ function createDom({ width = 1280, height = 800 } = {}) {
       const evt = {
         type: event.type,
         key: event.key,
+        pointerType: event.pointerType,
         target: event.target ?? this,
         defaultPrevented: false,
         propagationStopped: false,
@@ -768,8 +769,8 @@ test('主菜单“红笔 ›”“设置 ›”二级浮层、兄弟子菜单互
       },
       onOpenAbout: () => {},
     })
-    // 为红笔列表和自动换行绑定自定义快捷键，验证二级菜单动态显示 <kbd>
-    preferences.set('keybindings', { redPenList: 'alt+l', wrap: 'alt+z' })
+    // 为红笔列表、自动换行与快捷键入口绑定自定义快捷键，验证二级菜单动态显示 <kbd>
+    preferences.set('keybindings', { redPenList: 'alt+l', wrap: 'alt+z', shortcuts: 'ctrl+,' })
 
     menuButton.click()
     const menu = env.doc.querySelector('.menu')
@@ -817,6 +818,7 @@ test('主菜单“红笔 ›”“设置 ›”二级浮层、兄弟子菜单互
     assert.equal(settingItems[0].getAttribute('aria-checked'), 'true')
     assert.equal(settingItems[1].getAttribute('role'), 'menuitemcheckbox')
     assert.equal(settingItems[1].getAttribute('aria-checked'), 'true')
+    assert.equal(settingItems[2].querySelector('kbd')?.textContent, 'Ctrl+,', '快捷键… 已绑定自定义快捷键时应显示 <kbd>')
 
     // 键盘 Home / End / ArrowLeft 归还焦点
     settingItems[0].focus()
@@ -879,6 +881,102 @@ test('主菜单“红笔 ›”“设置 ›”二级浮层、兄弟子菜单互
     await new Promise((r) => setTimeout(r, 150))
     assert.equal(rpHover.panel.hidden, true, '悬停切换兄弟子菜单应收起原面板')
     assert.equal(setHover.panel.hidden, false)
+    closeMenu()
+  })
+})
+
+test('二级子菜单悬停普通项平滑收起、对角移入面板防闪关、悬停后防误关与矮窗口 maxHeight 裁切', async () => {
+  await withDom({ width: 1280, height: 800 }, async (env) => {
+    const { menuButton, preferences } = await setupMainMenu(env, { onOpenAbout: () => {} })
+    // 解除 shortcuts 绑定后，“设置 › 快捷键…” 不应渲染空 <kbd>
+    preferences.set('keybindings', { shortcuts: '' })
+
+    menuButton.click()
+    const menu = env.doc.querySelector('.menu')
+    const rp = findSubmenu(menu, '红笔')
+    const settings = findSubmenu(menu, '设置')
+    const saveItem = [...menu.querySelectorAll('.menu-item')].find(
+      (b) => !b.closest('.menu-submenu') && b.querySelector('span')?.textContent === '保存',
+    )
+    assert.ok(saveItem)
+
+    // 1. 悬停普通菜单项经宽限期 (~140ms) 收起已展开的二级子菜单
+    rp.trigger.click()
+    assert.equal(rp.panel.hidden, false)
+    saveItem.dispatchEvent({ type: 'pointerover', pointerType: 'mouse' })
+    assert.equal(rp.panel.hidden, false, '进入普通项瞬间仍在宽限期内，不应立即闪关')
+    await new Promise((r) => setTimeout(r, 170))
+    assert.equal(rp.panel.hidden, true, '停留在普通菜单项超过宽限期后应收起已展开子菜单')
+    assert.equal(rp.trigger.getAttribute('aria-expanded'), 'false')
+
+    // 2. 对角移动经过普通项后在宽限期内进入二级面板，取消收起计时器、不闪烁关闭
+    rp.trigger.click()
+    assert.equal(rp.panel.hidden, false)
+    saveItem.dispatchEvent({ type: 'pointerover', pointerType: 'mouse' })
+    await new Promise((r) => setTimeout(r, 50))
+    rp.panel.onpointerenter({ pointerType: 'mouse' })
+    await new Promise((r) => setTimeout(r, 160))
+    assert.equal(rp.panel.hidden, false, '斜向移入二级面板应立即取消收起计时器')
+
+    // 3. 离开普通项回到当前已展开子菜单的触发项，同样取消收起计时器
+    saveItem.dispatchEvent({ type: 'pointerover', pointerType: 'mouse' })
+    await new Promise((r) => setTimeout(r, 50))
+    rp.trigger.onpointerenter({ pointerType: 'mouse' })
+    await new Promise((r) => setTimeout(r, 160))
+    assert.equal(rp.panel.hidden, false, '回到已展开子菜单触发项应保持展开')
+
+    // 4. 触屏 pointerover 不触发悬停收起
+    saveItem.dispatchEvent({ type: 'pointerover', pointerType: 'touch' })
+    await new Promise((r) => setTimeout(r, 170))
+    assert.equal(rp.panel.hidden, false)
+
+    // 5. 悬停防误关守卫：刚由悬停展开 (<250ms) 立即点击触发项保持展开，再次点击或超过 250ms 后点击才收起
+    closeMenu()
+    menuButton.click()
+    const menu2 = env.doc.querySelector('.menu')
+    const settings2 = findSubmenu(menu2, '设置')
+    assert.equal(settings2.panel.querySelectorAll('.menu-item')[2].querySelector('kbd'), null)
+
+    settings2.trigger.onpointerenter({ pointerType: 'mouse' })
+    await new Promise((r) => setTimeout(r, 145))
+    assert.equal(settings2.panel.hidden, false, '悬停展开设置子菜单')
+    settings2.trigger.click()
+    assert.equal(settings2.panel.hidden, false, '悬停展开后 250ms 内点击触发项应保持展开，避免误关')
+    settings2.trigger.click()
+    assert.equal(settings2.panel.hidden, true, '确认展开后再次点击触发项应正常收起')
+
+    settings2.trigger.onpointerenter({ pointerType: 'mouse' })
+    await new Promise((r) => setTimeout(r, 145))
+    assert.equal(settings2.panel.hidden, false)
+    await new Promise((r) => setTimeout(r, 270))
+    settings2.trigger.click()
+    assert.equal(settings2.panel.hidden, true, '悬停展开超过 250ms 后点击触发项应正常收起')
+
+    // 手动点击展开（非悬停）不受防误关延迟影响，立即再点即收起
+    settings2.trigger.click()
+    assert.equal(settings2.panel.hidden, false)
+    settings2.trigger.click()
+    assert.equal(settings2.panel.hidden, true)
+
+    // 6. 关闭主菜单立即清理尚未触发的悬停展开/收起计时器，不会在菜单销毁后误展开
+    settings2.trigger.onpointerenter({ pointerType: 'mouse' })
+    closeMenu()
+    await new Promise((r) => setTimeout(r, 160))
+    assert.equal(settings2.panel.hidden, true)
+  })
+
+  // 7. 矮窗口下二级面板设置 maxHeight 并贴合视口边距，配合 CSS overflow-y: auto 滚动不裁切底部
+  await withDom({ width: 800, height: 360 }, async (env) => {
+    const { menuButton } = await setupMainMenu(env, { onOpenAbout: () => {} })
+    menuButton.click()
+    const menu = env.doc.querySelector('.menu')
+    const display = findSubmenu(menu, '显示')
+    display.trigger._rect = { left: 10, top: 240, right: 230, bottom: 270, width: 220, height: 30 }
+    display.panel.offsetHeight = 460
+    display.trigger.click()
+    assert.equal(display.panel.hidden, false)
+    assert.equal(display.panel.style.maxHeight, '348px', '矮窗口应按视口高度减去上下边距设置 maxHeight')
+    assert.equal(Number.parseInt(display.panel.style.top, 10), 6, '超高面板应贴合顶部边距避免溢出底部')
     closeMenu()
   })
 })

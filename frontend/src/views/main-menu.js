@@ -319,10 +319,12 @@ export function createMainMenu({
   function settingsSubmenu(keybindings) {
     const autoPairItem = itemOf('autoPair', keybindings)
     const restoreItem = itemOf('restoreSession', keybindings)
+    const shortcutsItem = itemOf('shortcuts', keybindings)
     const autoPairBtn = autoPairItem ? createMenuItem(autoPairItem) : null
     const restoreBtn = restoreItem ? createMenuItem(restoreItem) : null
     const shortcutsBtn = createMenuItem({
-      label: '快捷键…',
+      label: shortcutsItem?.label ?? '快捷键…',
+      hint: shortcutsItem?.hint ?? '',
       run: () => openShortcutsDialog({ commands, preferences, confirm }),
     })
     const toggles = [autoPairBtn, restoreBtn].filter(Boolean)

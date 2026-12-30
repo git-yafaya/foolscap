@@ -243,6 +243,7 @@ export function openAnnotationsListDialog({
   docName = '未命名',
   items = [],
   readOnly = false,
+  markShortcut = 'Ctrl+R',
   onJump,
   onEdit,
   onApply,
@@ -278,10 +279,13 @@ export function openAnnotationsListDialog({
     subtitle.textContent = `${docName}（共 ${currentItems.length} 条）`
     clearButton.hidden = currentItems.length === 0
     if (!currentItems.length) {
+      const emptyText = markShortcut
+        ? `当前文档暂无红笔标注。选中文字后按 ${markShortcut} 划线，或点击悬浮工具条添加更改与备注。`
+        : '当前文档暂无红笔标注。选中文字后可通过悬浮工具条或右键添加划线、更改与备注。'
       listContainer.replaceChildren(
         el('p', {
           className: 'annotations-empty',
-          textContent: '当前文档暂无红笔标注。选中文字后按 Ctrl+R 划线，或点击悬浮工具条添加更改与备注。',
+          textContent: emptyText,
         }),
       )
       return

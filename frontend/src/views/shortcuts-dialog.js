@@ -23,7 +23,7 @@ const COMMAND_GROUPS = [
   },
   {
     title: '视图与窗口',
-    ids: ['reading', 'wrap', 'lineNumbers', 'autoPair', 'restoreSession', 'alwaysOnTop', 'zoomIn', 'zoomOut', 'zoomReset'],
+    ids: ['reading', 'wrap', 'lineNumbers', 'autoPair', 'restoreSession', 'alwaysOnTop', 'zoomIn', 'zoomOut', 'zoomReset', 'shortcuts'],
   },
 ]
 

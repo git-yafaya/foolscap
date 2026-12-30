@@ -84,5 +84,11 @@ export function createStatusbar({ workspace, onReopen, onGoToLine, onOpenAnnotat
         annotationsButton.setAttribute('aria-label', `当前文档有 ${n} 条红笔标注，点击查看列表`)
       }
     },
+    /** 同步状态栏交互按钮（跳转到行、红笔标注列表）的动态快捷键悬停提示。 */
+    syncShortcutHints({ goToLine = '', redPenList = '' } = {}) {
+      const position = byId('position')
+      if (position) position.title = goToLine ? `跳转到行 (${goToLine})` : '跳转到行'
+      if (annotationsButton) annotationsButton.title = redPenList ? `查看红笔标注列表 (${redPenList})` : '查看红笔标注列表'
+    },
   }
 }

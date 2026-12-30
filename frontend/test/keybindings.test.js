@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
+import { createCommands } from '../src/app/commands.js'
+import { createRedPenController } from '../src/app/red-pen-controller.js'
 import {
   RESERVED_EDIT_SHORTCUTS,
   captureShortcutFromEvent,
@@ -10,8 +12,12 @@ import {
   sanitizeBindingString,
   sanitizeKeybindingsMap,
 } from '../src/core/keybindings.js'
+import { createWorkspace } from '../src/core/workspace.js'
+import { openAnnotationsListDialog } from '../src/views/annotations.js'
+import { createRedPenToolbar } from '../src/views/redpen-toolbar.js'
 import { openShortcutsDialog } from '../src/views/shortcuts-dialog.js'
 import { bindShortcuts, shortcutText } from '../src/views/shortcuts.js'
+import { createStatusbar } from '../src/views/statusbar.js'
 
 /** 构造轻量内存 DOM，支持快捷键设置框、录键事件捕获、冲突确认与动态分发测试。 */
 function createMockEnv() {
@@ -44,6 +50,20 @@ function createMockEnv() {
       this.hidden = false
       this.autofocus = false
       this.value = ''
+      this.title = ''
+      this.dataset = {}
+      this.style = { setProperty() {} }
+      this.classList = {
+        contains: (name) => this.className.split(/\s+/).filter(Boolean).includes(name),
+        toggle: (name, force) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean))
+          const next = force === undefined ? !set.has(name) : Boolean(force)
+          if (next) set.add(name)
+          else set.delete(name)
+          this.className = [...set].join(' ')
+          return next
+        },
+      }
     }
     get id() { return this.attributes.get('id') ?? '' }
     set id(v) { this.setAttribute('id', v) }
@@ -109,7 +129,8 @@ function createMockEnv() {
       this.dispatchEvent({ type: 'close', target: this })
     }
     matches(selector) {
-      // 支持 tag.cls[attr="val"] / .cls / dialog[open] / dialog.shortcuts-dialog[open]
+      // 支持 #id / tag.cls[attr="val"] / .cls / dialog[open] / dialog.shortcuts-dialog[open]
+      if (selector.startsWith('#')) return this.id === selector.slice(1)
       let rest = selector
       const attrMatches = [...rest.matchAll(/\[([^=\]]+)(?:="([^"]*)")?\]/g)]
       rest = rest.replace(/\[[^\]]+\]/g, '')
@@ -155,8 +176,11 @@ function createMockEnv() {
     createElement: (tag) => new MockElement(tag),
     createElementNS: (ns, tag) => new MockElement(tag, ns),
     createTextNode: (data) => new MockText(data),
+    getElementById: (id) => body.querySelector(`#${id}`),
     querySelector: (selector) => body.querySelector(selector),
     querySelectorAll: (selector) => body.querySelectorAll(selector),
+    addEventListener: () => {},
+    removeEventListener: () => {},
   }
   const window = {
     addEventListener: (type, fn) => {
@@ -436,5 +460,125 @@ test('openShortcutsDialog 支持搜索、录键、冲突替换、保护编辑键
     dialog.querySelector('button.primary').click()
     assert.equal(await promise, 'close')
     assert.equal(env.document.querySelector('dialog.shortcuts-dialog'), null)
+  })
+})
+
+test('快捷键… 命令可绑定全局触发与分组展示，且状态栏、红笔工具栏与空列表提示均动态同步自定义按键', async () => {
+  await withMockEnv(async (env) => {
+    const workspace = createWorkspace()
+    workspace.addBlank()
+
+    // 挂载状态栏与红笔按钮最小 DOM
+    for (const [tag, id] of [
+      ['button', 'position'],
+      ['span', 'count'],
+      ['button', 'annotations'],
+      ['button', 'language'],
+      ['button', 'encoding'],
+      ['button', 'eol'],
+      ['button', 'redpen'],
+      ['div', 'editor'],
+      ['article', 'reader'],
+    ]) {
+      const node = env.document.createElement(tag)
+      node.id = id
+      env.document.body.append(node)
+    }
+
+    let keybindings = {}
+    const preferences = {
+      get: (key) => (key === 'keybindings' ? { ...keybindings } : undefined),
+      set: (key, val) => {
+        if (key === 'keybindings') keybindings = { ...val }
+      },
+    }
+    let openedShortcutsCount = 0
+    const commands = createCommands({
+      workspace,
+      files: {},
+      preferences,
+      openSearch: () => {},
+      openShortcuts: () => { openedShortcutsCount++ },
+    })
+
+    // 1. commands.shortcuts 默认无绑定，归入“视图与窗口”分组（不落入“其他”），绑定 Ctrl+, 后可全局触发
+    assert.equal(commands.shortcuts.label, '快捷键…')
+    assert.equal(commands.shortcuts.keys, undefined)
+    assert.equal(shortcutText(commands.shortcuts, 'shortcuts', keybindings), '')
+
+    const dlgPromise = openShortcutsDialog({ commands, preferences, confirm: async () => 'replace' })
+    const dlg = env.document.querySelector('dialog.shortcuts-dialog')
+    const sections = dlg.querySelectorAll('section.shortcuts-group')
+    const groupTitles = sections.map((s) => s.querySelector('h3.shortcuts-group-title')?.textContent)
+    assert.equal(groupTitles.includes('其他'), false, 'shortcuts 命令应归入“视图与窗口”，不应落入“其他”分组')
+    const viewGroup = sections.find((s) => s.querySelector('h3.shortcuts-group-title')?.textContent === '视图与窗口')
+    assert.ok(viewGroup.querySelector('button.shortcuts-key-btn[data-command-id="shortcuts"]'))
+    dlg.close('close')
+    await dlgPromise
+
+    keybindings = { shortcuts: 'ctrl+,' }
+    assert.equal(shortcutText(commands.shortcuts, 'shortcuts', keybindings), 'Ctrl+,')
+    bindShortcuts(commands, preferences)
+    const onKeyDown = env.winListeners.get('keydown')[0]
+    const evComma = makeKeyEvent({ key: ',', ctrlKey: true })
+    onKeyDown(evComma)
+    assert.equal(evComma.prevented, true)
+    assert.equal(openedShortcutsCount, 1)
+
+    // 2. 状态栏 #position 与 #annotations 悬停提示随快捷键改动与清除动态更新
+    const statusbar = createStatusbar({ workspace })
+    const positionBtn = env.document.getElementById('position')
+    const annotationsBtn = env.document.getElementById('annotations')
+    statusbar.syncShortcutHints({ goToLine: 'Alt+G', redPenList: 'Alt+L' })
+    assert.equal(positionBtn.title, '跳转到行 (Alt+G)')
+    assert.equal(annotationsBtn.title, '查看红笔标注列表 (Alt+L)')
+    statusbar.syncShortcutHints({ goToLine: '', redPenList: '' })
+    assert.equal(positionBtn.title, '跳转到行')
+    assert.equal(annotationsBtn.title, '查看红笔标注列表')
+
+    // 3. 顶部 #redpen 与划词红笔工具条在初始化及 syncTooltips 时实时反映自定义/清空快捷键
+    keybindings = { redPenMark: 'alt+m', redPenNote: 'alt+n' }
+    const getShortcutHint = (id) => shortcutText(commands[id], id, keybindings)
+    const toolbar = createRedPenToolbar({ workspace, getShortcutHint })
+    const redpenBtn = env.document.getElementById('redpen')
+    const markBarBtn = env.document.querySelector('button.redpen-toolbar-btn')
+    const noteBarBtn = env.document.querySelectorAll('button.redpen-toolbar-btn')[2]
+    assert.equal(redpenBtn.title, '红笔标注 (Alt+M)')
+    assert.equal(markBarBtn.title, '红笔划线 (Alt+M)')
+    assert.equal(noteBarBtn.title, '红笔备注 (Alt+N)')
+
+    keybindings = { redPenMark: '', redPenNote: '' }
+    toolbar.syncTooltips()
+    assert.equal(redpenBtn.title, '红笔标注')
+    assert.equal(markBarBtn.title, '红笔划线')
+    assert.equal(noteBarBtn.title, '红笔备注')
+
+    // 4. 红笔标注空列表提示与控制器 openList() 动态透传 redPenMark 快捷键（自定义与解除绑定均自然呈现）
+    const listArgs = []
+    const controller = createRedPenController({
+      workspace,
+      annotations: { forDoc: () => [], dormantForDoc: () => [] },
+      openListDialog: (opts) => listArgs.push(opts),
+      getShortcutHint,
+    })
+    keybindings = { redPenMark: 'alt+m' }
+    controller.openList()
+    assert.equal(listArgs.at(-1).markShortcut, 'Alt+M')
+
+    const pCustom = openAnnotationsListDialog({ docName: 'a.md', items: [], markShortcut: 'Alt+M' })
+    const emptyCustom = env.document.querySelector('p.annotations-empty')?.textContent ?? ''
+    assert.ok(emptyCustom.includes('Alt+M') && !emptyCustom.includes('Ctrl+R'))
+    env.document.querySelector('dialog.annotations-list-dialog').close('close')
+    await pCustom
+
+    keybindings = { redPenMark: '' }
+    controller.openList()
+    assert.equal(listArgs.at(-1).markShortcut, '')
+
+    const pUnbound = openAnnotationsListDialog({ docName: 'a.md', items: [], markShortcut: '' })
+    const emptyUnbound = env.document.querySelector('p.annotations-empty')?.textContent ?? ''
+    assert.ok(!emptyUnbound.includes('Ctrl+R') && emptyUnbound.includes('悬浮工具条'))
+    env.document.querySelector('dialog.annotations-list-dialog').close('close')
+    await pUnbound
   })
 })

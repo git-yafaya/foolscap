@@ -438,6 +438,7 @@ test('createTabs：拖出标题栏触发 detaching 与分离回调、右键“�
     const detached = []
     const copied = []
     const revealed = []
+    let closeShortcutHint = 'Alt+W'
     const tabs = createTabs({
       workspace,
       onClose: () => {},
@@ -446,6 +447,7 @@ test('createTabs：拖出标题栏触发 detaching 与分离回调、右键“�
       canRevealInExplorer: () => true,
       onDetachTab: (d, pos) => detached.push({ name: d.name, pos }),
       canSpawnWindow: () => true,
+      getShortcutHint: (id) => (id === 'close' ? closeShortcutHint : ''),
     })
 
     const doc1 = {
@@ -474,11 +476,19 @@ test('createTabs：拖出标题栏触发 detaching 与分离回调、右键“�
     emitWin('pointerup', { type: 'pointerup', clientX: 150, clientY: 110, screenX: 600, screenY: 318 })
     assert.deepEqual(detached, [{ name: 'second.lua', pos: { screenX: 520, screenY: 300, hasPos: true } }])
 
-    // 2. 标签右键菜单包含“在新窗口中打开”
+    // 2. 标签右键菜单包含“在新窗口中打开”，且“关闭标签页”动态显示或省略自定义快捷键
     tab2.oncontextmenu({ preventDefault() {}, clientX: 140, clientY: 24 })
     const tabMenu = doc.querySelector('.menu')
-    const menuLabels = tabMenu.querySelectorAll('.menu-item').map((b) => b.querySelector('span')?.textContent)
+    const tabMenuItems = tabMenu.querySelectorAll('.menu-item')
+    const menuLabels = tabMenuItems.map((b) => b.querySelector('span')?.textContent)
     assert.ok(menuLabels.includes('在新窗口中打开'))
+    assert.equal(tabMenuItems[0].querySelector('kbd')?.textContent, 'Alt+W')
+    closeMenu()
+
+    closeShortcutHint = ''
+    tab2.oncontextmenu({ preventDefault() {}, clientX: 140, clientY: 24 })
+    const unboundCloseItem = doc.querySelector('.menu').querySelectorAll('.menu-item')[0]
+    assert.equal(unboundCloseItem.querySelector('kbd'), null, '解除关闭标签页快捷键后不应渲染 <kbd>')
     closeMenu()
 
     // 3. 单标签模式：隐藏 #tabs 与 #new，显示完整文件名 #doc-title 与脏圆点，右键支持复制路径与定位

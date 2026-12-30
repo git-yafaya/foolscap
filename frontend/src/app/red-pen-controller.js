@@ -214,6 +214,7 @@ export function createRedPenController({
       docName: doc.name,
       items: [...anchoredItems, ...dormantItems],
       readOnly: Boolean(doc.lossy),
+      markShortcut: hintOf('redPenMark', 'Ctrl+R'),
       onJump: async (item) => {
         if (item.dormant) return
         if (doc.reading && (await content?.scrollToAnnotation?.(item.id, item.from))) return

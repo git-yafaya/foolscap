@@ -11,6 +11,7 @@ export function createCommands({
   preferences,
   openSearch,
   openGoToLine,
+  openShortcuts,
   selectNextOccurrence,
   printPage,
   alwaysOnTop,
@@ -86,5 +87,6 @@ export function createCommands({
     zoomIn: { label: '增大字号', keys: ['=', '+', 'shift++'], run: () => preferences.zoom(1) },
     zoomOut: { label: '减小字号', keys: ['-'], run: () => preferences.zoom(-1) },
     zoomReset: { label: '恢复默认字号', keys: ['0'], run: () => preferences.zoom(0) },
+    shortcuts: { label: '快捷键…', run: () => openShortcuts?.() },
   }
 }

@@ -21,6 +21,7 @@ import { openGoToLineDialog } from './views/goto-line.js'
 import { createMainMenu } from './views/main-menu.js'
 import { createRedPenToolbar } from './views/redpen-toolbar.js'
 import { openReleaseNotesDialog } from './views/release-notes.js'
+import { openShortcutsDialog } from './views/shortcuts-dialog.js'
 import { bindShortcuts, shortcutText } from './views/shortcuts.js'
 import { createStatusbar } from './views/statusbar.js'
 import { createTabs } from './views/tabs.js'
@@ -69,6 +70,7 @@ const tabs = createTabs({
   canRevealInExplorer: platform.canRevealInExplorer,
   onDetachTab: guard((doc, pos) => files.detachTab(doc, pos)),
   canSpawnWindow: platform.canSpawnWindow,
+  getShortcutHint,
 })
 const statusbar = createStatusbar({
   workspace,
@@ -92,6 +94,7 @@ commands = createCommands({
   preferences,
   openSearch: editor.openSearch,
   openGoToLine: () => openGoToLineDialog({ currentLine: statusbar.getCurrentLine(), totalLines: editor.lineCount(), onJump: editor.goToLine }),
+  openShortcuts: () => openShortcutsDialog({ commands, preferences, confirm: confirmDialog }),
   selectNextOccurrence: () => { workspace.update(workspace.active, { reading: false }); editor.selectNextOccurrence?.() },
   printPage: () => contentView.print(),
   alwaysOnTop: windowActions,
@@ -161,9 +164,10 @@ preferences.subscribe(editor.setPreferences)
 preferences.subscribe(({ tabMode, keybindings }) => {
   tabs.setTabMode(tabMode)
   contentView.setShortcut(shortcutText(commands.reading, 'reading', keybindings))
-  const goToHint = shortcutText(commands.goToLine, 'goToLine', keybindings)
-  const posBtn = byId('position')
-  if (posBtn) posBtn.title = goToHint ? `跳转到行 (${goToHint})` : '跳转到行'
+  statusbar.syncShortcutHints({
+    goToLine: shortcutText(commands.goToLine, 'goToLine', keybindings),
+    redPenList: shortcutText(commands.redPenList, 'redPenList', keybindings),
+  })
   redPenToolbar.syncTooltips()
 })
 

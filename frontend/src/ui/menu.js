@@ -42,9 +42,27 @@ export function openMenu(anchor, items, { filter, maxHeight = MENU_MAX_HEIGHT, p
   })
   const empty = el('p', { className: 'menu-empty', textContent: '没有匹配的语言', hidden: true })
 
+  let submenuCloseTimer = null
+  const cancelSubmenuClose = () => {
+    if (!submenuCloseTimer) return
+    clearTimeout(submenuCloseTimer)
+    submenuCloseTimer = null
+  }
+  const scheduleSubmenuClose = () => {
+    if (submenuCloseTimer) return
+    submenuCloseTimer = setTimeout(() => {
+      submenuCloseTimer = null
+      for (const sub of list.querySelectorAll('.menu-submenu')) sub.close?.()
+    }, SUBMENU_CLOSE_DELAY)
+    submenuCloseTimer?.unref?.()
+  }
+
   const close = () => {
-    // 通知嵌套弹层（如自绘下拉框）同步收起并解绑全局监听。
+    cancelSubmenuClose()
+    for (const sub of list.querySelectorAll('.menu-submenu')) sub.close?.()
+    // 通知嵌套弹层（如自绘下拉框与二级子菜单）同步收起并解绑全局监听。
     menu.dispatchEvent?.(new Event('menuclose'))
+    menu.removeEventListener('submenukeep', cancelSubmenuClose)
     menu.remove()
     if (!point) anchor?.setAttribute?.('aria-expanded', 'false')
     document.removeEventListener('pointerdown', onPointerDown, true)
@@ -55,6 +73,20 @@ export function openMenu(anchor, items, { filter, maxHeight = MENU_MAX_HEIGHT, p
   const onPointerDown = ({ target }) => {
     if (!menu.contains(target) && (point || !anchor?.contains?.(target))) close()
   }
+
+  menu.addEventListener('submenukeep', cancelSubmenuClose)
+  list.addEventListener('pointerover', (event) => {
+    if (event?.pointerType === 'touch') return
+    const target = event?.target
+    if (!target) return
+    if (target.closest?.('.menu-submenu')) {
+      cancelSubmenuClose()
+      return
+    }
+    if (!target.closest?.('.menu-item')) return
+    const hasOpenSubmenu = [...list.querySelectorAll('.menu-submenu')].some((sub) => sub.isOpen?.())
+    if (hasOpenSubmenu) scheduleSubmenuClose()
+  })
 
   for (const item of items) {
     if (item === 'separator') list.append(el('hr'))
@@ -104,7 +136,10 @@ export function openMenu(anchor, items, { filter, maxHeight = MENU_MAX_HEIGHT, p
 const MENU_MAX_HEIGHT = 440
 const SUBMENU_GAP = 6
 const SUBMENU_MARGIN = 6
+const SUBMENU_MIN_HEIGHT = 120
 const SUBMENU_HOVER_DELAY = 120
+const SUBMENU_CLOSE_DELAY = 140
+const SUBMENU_HOVER_CLICK_GUARD = 250
 let nextSubmenuId = 0
 
 /** 在鼠标右键坐标处展开上下文菜单，并按视口边界自动翻转与裁切高度。 */
@@ -151,14 +186,18 @@ function placeMenu(menu, anchor, maxHeight = MENU_MAX_HEIGHT) {
   menu.style.maxHeight = `${Math.min(maxHeight, (upward ? rect.top : below) - gap * 2)}px`
 }
 
-/** 定位二级浮层面板：优先顺着箭头在主菜单右侧展开，右侧空间不足时翻到左侧并贴合视口边界。 */
+/** 定位二级浮层面板：优先顺着箭头在主菜单右侧展开，右侧空间不足时翻到左侧并按视口高度限制最大高度。 */
 function placeSubmenu(panel, trigger, hostMenu) {
   const anchorRect = (hostMenu ?? trigger).getBoundingClientRect()
   const trigRect = trigger.getBoundingClientRect()
   const viewportWidth = window.innerWidth || document.documentElement?.clientWidth || 0
   const viewportHeight = window.innerHeight || document.documentElement?.clientHeight || 0
+  const maxHeight = viewportHeight > 0 ? Math.max(SUBMENU_MIN_HEIGHT, viewportHeight - SUBMENU_MARGIN * 2) : 0
+  panel.style.maxHeight = maxHeight > 0 ? `${maxHeight}px` : ''
+
   const panelWidth = panel.offsetWidth || 260
-  const panelHeight = panel.offsetHeight || 120
+  const rawHeight = panel.offsetHeight || 120
+  const panelHeight = maxHeight > 0 ? Math.min(rawHeight, maxHeight) : rawHeight
 
   const rightSpace = viewportWidth - anchorRect.right - SUBMENU_GAP - SUBMENU_MARGIN
   const leftSpace = anchorRect.left - SUBMENU_GAP - SUBMENU_MARGIN
@@ -183,6 +222,7 @@ export function submenu({ label, content, onOpen, panelClass = '' }) {
   let isOpen = false
   let hostMenu = null
   let hoverTimer = null
+  let openedByHoverAt = 0
 
   const clearHoverTimer = () => {
     if (!hoverTimer) return
@@ -253,8 +293,14 @@ export function submenu({ label, content, onOpen, panelClass = '' }) {
     if (!root.contains(target) && !panel.contains(target)) close({ restoreFocus: false })
   }
 
+  const cancelHostSubmenuClose = () => {
+    const host = hostMenu ?? root.closest?.('.menu')
+    host?.dispatchEvent?.(new Event('submenukeep'))
+  }
+
   function close({ restoreFocus = false } = {}) {
     clearHoverTimer()
+    openedByHoverAt = 0
     if (!isOpen) return
     isOpen = false
     // 通知面板内嵌套弹层（如主题下拉框）同步收起并清理监听。
@@ -271,10 +317,11 @@ export function submenu({ label, content, onOpen, panelClass = '' }) {
     if (restoreFocus) trigger.focus()
   }
 
-  function open({ focusInside = false } = {}) {
+  function open({ focusInside = false, byHover = false } = {}) {
     clearHoverTimer()
     if (isOpen) return
     hostMenu = root.closest?.('.menu') ?? null
+    cancelHostSubmenuClose()
     // 展开当前二级浮层前，先收起同一主菜单下已展开的兄弟二级浮层，避免多个浮层重叠。
     if (hostMenu) {
       for (const sibling of hostMenu.querySelectorAll('.menu-submenu')) {
@@ -282,6 +329,7 @@ export function submenu({ label, content, onOpen, panelClass = '' }) {
       }
     }
     isOpen = true
+    openedByHoverAt = byHover ? Date.now() : 0
     panel.hidden = false
     showTopLayer()
     placeSubmenu(panel, trigger, hostMenu)
@@ -296,22 +344,38 @@ export function submenu({ label, content, onOpen, panelClass = '' }) {
   }
 
   trigger.onpointerenter = (event) => {
-    if (event?.pointerType === 'touch' || isOpen) return
+    if (event?.pointerType === 'touch') return
+    cancelHostSubmenuClose()
+    if (isOpen) return
     clearHoverTimer()
     hoverTimer = setTimeout(() => {
       hoverTimer = null
-      if (!root.parentNode || !root.closest?.('.menu')) return
-      open({ focusInside: false })
+      const host = root.closest?.('.menu')
+      if (!root.parentNode || !host?.parentNode) return
+      open({ focusInside: false, byHover: true })
     }, SUBMENU_HOVER_DELAY)
     hoverTimer?.unref?.()
   }
 
   trigger.onpointerleave = clearHoverTimer
 
+  panel.onpointerenter = (event) => {
+    if (event?.pointerType === 'touch') return
+    cancelHostSubmenuClose()
+  }
+
   trigger.onclick = () => {
     clearHoverTimer()
-    if (isOpen) close({ restoreFocus: true })
-    else open({ focusInside: false })
+    if (isOpen) {
+      // 刚通过悬停展开后立即点击触发项时保持展开，避免用户打算点开子菜单却意外收起。
+      if (openedByHoverAt && Date.now() - openedByHoverAt < SUBMENU_HOVER_CLICK_GUARD) {
+        openedByHoverAt = 0
+        return
+      }
+      close({ restoreFocus: true })
+    } else {
+      open({ focusInside: false })
+    }
   }
 
   root.onkeydown = (event) => {
@@ -353,6 +417,7 @@ export function submenu({ label, content, onOpen, panelClass = '' }) {
     }
   }
 
+  root.isOpen = () => isOpen
   root.close = () => close({ restoreFocus: false })
   return root
 }

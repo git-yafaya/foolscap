@@ -54,9 +54,9 @@ export function createRedPenToolbar({ workspace, editor, content, onAction, onTo
     return btn
   }
 
-  const markBtn = makeButton('mark', '划线', '红笔划线 (Ctrl+R)')
+  const markBtn = makeButton('mark', '划线', '红笔划线')
   const replaceBtn = makeButton('replace', '更改', '红笔更改建议')
-  const noteBtn = makeButton('note', '备注', '红笔备注 (Ctrl+Shift+R)')
+  const noteBtn = makeButton('note', '备注', '红笔备注')
   const buttons = [markBtn, replaceBtn, noteBtn]
 
   const sep = () => el('span', { className: 'redpen-toolbar-sep', role: 'separator', aria: { orientation: 'vertical' } })
@@ -94,6 +94,7 @@ export function createRedPenToolbar({ workspace, editor, content, onAction, onTo
     noteBtn.title = noteHint ? `红笔备注 (${noteHint})` : '红笔备注'
     if (topButton) topButton.title = markHint ? `红笔标注 (${markHint})` : '红笔标注'
   }
+  syncTooltips()
 
   /** 同步标题栏红笔按钮的朱砂圆点提示与无障碍名称。 */
   function syncCount(count) {

@@ -19,6 +19,7 @@ export function createTabs({
   canRevealInExplorer,
   onDetachTab,
   canSpawnWindow,
+  getShortcutHint,
 }) {
   const bar = byId('tabs')
   const newButton = byId('new')
@@ -78,8 +79,9 @@ export function createTabs({
   /** 按鼠标右键坐标打开标签页上下文菜单。 */
   function openTabContextMenu(doc, tab, event) {
     event.preventDefault()
+    const closeHint = typeof getShortcutHint === 'function' ? getShortcutHint('close') : 'Ctrl+W'
     const items = [
-      { label: '关闭标签页', hint: 'Ctrl+W', run: () => onClose(doc) },
+      { label: '关闭标签页', ...(closeHint ? { hint: closeHint } : {}), run: () => onClose(doc) },
       {
         label: '关闭其他标签页',
         disabled: workspace.docs.length <= 1,
