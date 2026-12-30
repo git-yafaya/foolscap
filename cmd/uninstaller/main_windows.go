@@ -21,6 +21,7 @@ const (
 	mbOK            = 0x00000000
 	mbIconError     = 0x00000010
 	mbSetForeground = 0x00010000
+	mbTopmost       = 0x00040000
 )
 
 var (
@@ -33,6 +34,7 @@ type uninstallRunner struct {
 	scheduleDelete   func() error
 	resolveDir       func(setup.UninstallCLIArgs) string
 	isAppRunning     func() bool
+	estimateUserData func() (uint64, bool)
 	perform          func(setup.UninstallOptions, func(float64, string)) (setup.UninstallOutcome, error)
 	showStartupError func(title, msg string)
 	runUI            func(setupui.Config) int
@@ -44,6 +46,7 @@ func defaultUninstallRunner() uninstallRunner {
 		scheduleDelete:   setup.ScheduleSelfDeleteIfTemp,
 		resolveDir:       setup.ResolveUninstallDir,
 		isAppRunning:     setup.IsAppRunning,
+		estimateUserData: setup.EstimateUserDataBytes,
 		perform:          setup.PerformUninstallDetailed,
 		showStartupError: showNativeErrorDialog,
 		runUI:            setupui.Run,
@@ -63,8 +66,23 @@ func showNativeErrorDialog(title, msg string) {
 		0,
 		uintptr(unsafe.Pointer(msgPtr)),
 		uintptr(unsafe.Pointer(titlePtr)),
-		mbOK|mbIconError|mbSetForeground,
+		mbOK|mbIconError|mbSetForeground|mbTopmost,
 	)
+}
+
+// formatPurgeSubLabel 根据估算的用户数据体积构造卸载界面复选框副文案。
+func formatPurgeSubLabel(bytes uint64, ok bool) string {
+	if !ok {
+		return `个人偏好、草稿、下载字体与红笔标注（%AppData%\Foolscap）`
+	}
+	const minShownBytes uint64 = 100 * 1024
+	if bytes == 0 {
+		return `个人偏好、草稿、下载字体与红笔标注（当前无数据）`
+	}
+	if bytes < minShownBytes {
+		return `个人偏好、草稿、下载字体与红笔标注（不足 0.1 MB）`
+	}
+	return fmt.Sprintf("个人偏好、草稿、下载字体与红笔标注（约 %s）", setup.FormatByteSize(bytes))
 }
 
 func main() {
@@ -121,10 +139,17 @@ func runUninstaller(args []string, r uninstallRunner) int {
 		outcome   setup.UninstallOutcome
 	)
 
+	purgeSubLabel := ""
+	if r.estimateUserData != nil {
+		bytes, ok := r.estimateUserData()
+		purgeSubLabel = formatPurgeSubLabel(bytes, ok)
+	}
+
 	return r.runUI(setupui.Config{
 		Mode:            setupui.ModeUninstall,
 		Version:         setup.Version,
 		InitialDir:      installDir,
+		PurgeSubLabel:   purgeSubLabel,
 		CheckAppRunning: r.isAppRunning,
 		OnExecute: func(opts setupui.Options, report func(float64, string)) error {
 			res, err := r.perform(setup.UninstallOptions{

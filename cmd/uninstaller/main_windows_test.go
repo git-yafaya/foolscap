@@ -249,3 +249,79 @@ func TestRunUninstallerInteractiveWiring(t *testing.T) {
 		})
 	}
 }
+
+func TestDefaultUninstallRunnerAndPurgeSizeFormatting(t *testing.T) {
+	r := defaultUninstallRunner()
+	if r.estimateUserData == nil {
+		t.Fatal("defaultUninstallRunner 未接入用户数据体积估算函数")
+	}
+	if (mbSetForeground | mbTopmost) == mbSetForeground {
+		t.Fatal("卸载启动错误弹窗标志必须包含 MB_TOPMOST")
+	}
+
+	cases := []struct {
+		name  string
+		bytes uint64
+		ok    bool
+		want  string
+	}{
+		{
+			name:  "无法估算时展示路径说明",
+			bytes: 0,
+			ok:    false,
+			want:  `个人偏好、草稿、下载字体与红笔标注（%AppData%\Foolscap）`,
+		},
+		{
+			name:  "零字节展示无数据",
+			bytes: 0,
+			ok:    true,
+			want:  "个人偏好、草稿、下载字体与红笔标注（当前无数据）",
+		},
+		{
+			name:  "小于100KB展示不足0.1MB",
+			bytes: 40 * 1024,
+			ok:    true,
+			want:  "个人偏好、草稿、下载字体与红笔标注（不足 0.1 MB）",
+		},
+		{
+			name:  "正常体积展示格式化大小",
+			bytes: 12*1024*1024 + 512*1024,
+			ok:    true,
+			want:  "个人偏好、草稿、下载字体与红笔标注（约 12 MB）",
+		},
+		{
+			name:  "兆字节一位小数展示",
+			bytes: 3*1024*1024 + 512*1024,
+			ok:    true,
+			want:  "个人偏好、草稿、下载字体与红笔标注（约 3.5 MB）",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := formatPurgeSubLabel(tc.bytes, tc.ok); got != tc.want {
+				t.Fatalf("formatPurgeSubLabel(%d, %v) = %q, want %q", tc.bytes, tc.ok, got, tc.want)
+			}
+		})
+	}
+
+	// 验证 runUninstaller 将估算结果透传至 setupui.Config.PurgeSubLabel。
+	var gotSubLabel string
+	code := runUninstaller([]string{`--run-from-temp=D:\Foolscap`}, uninstallRunner{
+		maybeRelaunch:    func() (bool, int, error) { return false, 0, nil },
+		scheduleDelete:   func() error { return nil },
+		resolveDir:       func(cli setup.UninstallCLIArgs) string { return cli.OrigInstallDir },
+		isAppRunning:     func() bool { return false },
+		estimateUserData: func() (uint64, bool) { return 4 * 1024 * 1024, true },
+		perform:          func(setup.UninstallOptions, func(float64, string)) (setup.UninstallOutcome, error) { return setup.UninstallOutcome{}, nil },
+		runUI: func(cfg setupui.Config) int {
+			gotSubLabel = cfg.PurgeSubLabel
+			return 0
+		},
+	})
+	if code != 0 {
+		t.Fatalf("期望退出码 0，实际 %d", code)
+	}
+	if gotSubLabel != "个人偏好、草稿、下载字体与红笔标注（约 4.0 MB）" {
+		t.Fatalf("PurgeSubLabel = %q, want 约 4.0 MB 文案", gotSubLabel)
+	}
+}

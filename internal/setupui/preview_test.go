@@ -33,6 +33,7 @@ func TestRenderPreviewPNGs(t *testing.T) {
 			fileName: "install_ready_3opts.png",
 			cfg: Config{
 				Mode:       ModeInstall,
+				Theme:      ThemeLight,
 				Version:    "0.1.0",
 				InitialDir: `D:\Foolscap`,
 			},
@@ -44,6 +45,7 @@ func TestRenderPreviewPNGs(t *testing.T) {
 			fileName: "install_warn_3opts.png",
 			cfg: Config{
 				Mode:       ModeInstall,
+				Theme:      ThemeLight,
 				Version:    "0.1.0",
 				InitialDir: `D:\Foolscap`,
 			},
@@ -55,6 +57,7 @@ func TestRenderPreviewPNGs(t *testing.T) {
 			fileName: "install_done_default.png",
 			cfg: Config{
 				Mode:       ModeInstall,
+				Theme:      ThemeLight,
 				Version:    "0.1.0",
 				InitialDir: `D:\Foolscap`,
 			},
@@ -66,6 +69,7 @@ func TestRenderPreviewPNGs(t *testing.T) {
 			fileName: "install_done.png",
 			cfg: Config{
 				Mode:       ModeInstall,
+				Theme:      ThemeLight,
 				Version:    "0.1.0",
 				InitialDir: `D:\Foolscap`,
 			},
@@ -76,6 +80,7 @@ func TestRenderPreviewPNGs(t *testing.T) {
 			fileName: "install_progress.png",
 			cfg: Config{
 				Mode:       ModeInstall,
+				Theme:      ThemeLight,
 				Version:    "0.1.0",
 				InitialDir: `D:\Foolscap`,
 			},
@@ -86,6 +91,7 @@ func TestRenderPreviewPNGs(t *testing.T) {
 			fileName: "uninstall_ready.png",
 			cfg: Config{
 				Mode:       ModeUninstall,
+				Theme:      ThemeLight,
 				Version:    "0.1.0",
 				InitialDir: `D:\Foolscap`,
 			},
@@ -96,6 +102,7 @@ func TestRenderPreviewPNGs(t *testing.T) {
 			fileName: "uninstall_running_warn.png",
 			cfg: Config{
 				Mode:       ModeUninstall,
+				Theme:      ThemeLight,
 				Version:    "0.1.0",
 				InitialDir: `D:\Foolscap`,
 			},
@@ -106,6 +113,7 @@ func TestRenderPreviewPNGs(t *testing.T) {
 			fileName: "uninstall_done.png",
 			cfg: Config{
 				Mode:       ModeUninstall,
+				Theme:      ThemeLight,
 				Version:    "0.1.0",
 				InitialDir: `D:\Foolscap`,
 			},
@@ -589,6 +597,7 @@ func TestDoneDetailTextOverrideAndRender(t *testing.T) {
 
 			if err := RenderPreviewPNG(Config{
 				Mode:       ModeUninstall,
+				Theme:      ThemeLight,
 				Version:    "0.1.0",
 				InitialDir: `D:\Foolscap`,
 			}, "done", dpi, defaultPath); err != nil {
@@ -597,6 +606,7 @@ func TestDoneDetailTextOverrideAndRender(t *testing.T) {
 
 			if err := RenderPreviewPNG(Config{
 				Mode:       ModeUninstall,
+				Theme:      ThemeLight,
 				Version:    "0.1.0",
 				InitialDir: `D:\Foolscap`,
 				DoneDetailText: func(opts Options) string {
@@ -688,6 +698,7 @@ func TestDoneDetailTextOverrideAndRender(t *testing.T) {
 		defaultPromptCustomPath := filepath.Join(outDir, "install_done_default_custom.png")
 		if err := RenderPreviewPNG(Config{
 			Mode:       ModeInstall,
+			Theme:      ThemeLight,
 			Version:    "0.1.0",
 			InitialDir: `D:\Foolscap`,
 			DoneDetailText: func(opts Options) string {

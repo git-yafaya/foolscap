@@ -250,8 +250,78 @@ func TestDefaultInstallRunnerWiring(t *testing.T) {
 	if r.detectDirFromPID == nil || r.logf == nil {
 		t.Fatal("defaultInstallRunner 未接入旧进程目录探测或自动更新日志函数")
 	}
+	if r.readInstalledVersion == nil || r.queryDirSpace == nil {
+		t.Fatal("defaultInstallRunner 未接入已安装版本读取或目标磁盘空间预检函数")
+	}
 	if (mbSetForeground | mbTopmost) == mbSetForeground {
 		t.Fatal("错误弹窗标志必须包含 MB_TOPMOST")
+	}
+}
+
+func TestRunInstallerInteractiveUpgradeAndSpaceWiring(t *testing.T) {
+	appZ := compressForTest(t, []byte("APP"))
+	uninstZ := compressForTest(t, []byte("UNINST"))
+
+	var gotCfg setupui.Config
+	var queriedDir string
+	code := runInstaller(nil, installRunner{
+		defaultDir:           func(string) string { return `D:\Foolscap` },
+		normalizeDir:         setup.NormalizeSelectedFolder,
+		readInstalledVersion: func() string { return "0.8.2" },
+		queryDirSpace: func(dir string) setup.DriveSpaceInfo {
+			queriedDir = dir
+			return setup.DriveSpaceInfo{
+				FreeBytes:   50 * 1024 * 1024 * 1024,
+				HasFreeInfo: true,
+			}
+		},
+		detectInstallPrefs: func(cliSetDefault bool) setup.InstallOptions {
+			if cliSetDefault {
+				t.Fatal("未传 /DEFAULT 时 cliSetDefault 应为 false")
+			}
+			return setup.InstallOptions{
+				DesktopShortcut:  false,
+				RegisterOpenWith: true,
+				SetDefaultApp:    true,
+			}
+		},
+		isAppRunning: func() bool { return false },
+		perform:      func(setup.InstallOptions, []byte, []byte, func(float64, string)) error { return nil },
+		launchApp:    func(string) error { return nil },
+		runUI: func(cfg setupui.Config) int {
+			gotCfg = cfg
+			if cfg.QueryDirSpace == nil {
+				t.Fatal("交互安装配置未接入 QueryDirSpace")
+			}
+			sp := cfg.QueryDirSpace(cfg.InitialDir)
+			if sp.RequiredBytes < defaultEstimatedInstallBytes || !sp.HasFreeInfo || sp.FreeBytes != 50*1024*1024*1024 {
+				t.Fatalf("QueryDirSpace 返回信息异常：%+v", sp)
+			}
+			return 0
+		},
+		appCompressed:  appZ,
+		uninstCompress: uninstZ,
+	})
+	if code != 0 {
+		t.Fatalf("期望退出码 0，实际 %d", code)
+	}
+	if gotCfg.ExistingVersion != "0.8.2" {
+		t.Fatalf("ExistingVersion = %q, want 0.8.2", gotCfg.ExistingVersion)
+	}
+	if !gotCfg.HasInitialPrefs || gotCfg.InitialDesktop || !gotCfg.InitialOpenWith || !gotCfg.InitialDefaultApp {
+		t.Fatalf("既有安装偏好未正确透传到界面配置：Has=%v D=%v O=%v Def=%v",
+			gotCfg.HasInitialPrefs, gotCfg.InitialDesktop, gotCfg.InitialOpenWith, gotCfg.InitialDefaultApp)
+	}
+	if queriedDir != `D:\Foolscap` {
+		t.Fatalf("QueryDirSpace 应查询初始安装目录，实际 %q", queriedDir)
+	}
+
+	// 验证磁盘预计占用估算下限与按压缩包大小放大的行为。
+	if got := estimateInstallRequiredBytes(make([]byte, 100), make([]byte, 100)); got != defaultEstimatedInstallBytes {
+		t.Fatalf("小载荷应取下限 %d，实际 %d", defaultEstimatedInstallBytes, got)
+	}
+	if got := estimateInstallRequiredBytes(make([]byte, 7*1024*1024), make([]byte, 2*1024*1024)); got != 27*1024*1024 {
+		t.Fatalf("大载荷应按 3 倍压缩大小向上取整 MiB：got=%d want=%d", got, 27*1024*1024)
 	}
 }
 

@@ -15,8 +15,18 @@ import (
 const (
 	// minInstallFreeBytes 要求候选非系统固定磁盘至少具备 30 MB 可用空间。
 	minInstallFreeBytes uint64 = 30 * 1024 * 1024
-	fallbackProgramDir         = `C:\Program Files`
+	// MinInstallRequiredBytes 为交互安装界面空间预检的安全可用空间下限（32 MiB）。
+	MinInstallRequiredBytes uint64 = 32 * 1024 * 1024
+	fallbackProgramDir             = `C:\Program Files`
 )
+
+// DriveSpaceInfo 描述目标安装目录所在磁盘卷的可用空间、只读状态与内联提示信息。
+type DriveSpaceInfo struct {
+	FreeBytes   uint64
+	HasFreeInfo bool
+	ReadOnly    bool
+	Warning     string
+}
 
 type pathProbeDeps struct {
 	readInstalledDir func() string
@@ -187,6 +197,72 @@ func isInsideOrEqualDir(target, base string) bool {
 		prefix += `\`
 	}
 	return len(ct) > len(prefix) && strings.EqualFold(ct[:len(prefix)], prefix)
+}
+
+// QueryInstallDirSpace 校验安装目录并查询所在磁盘卷的只读标志与可用空间，不足 32 MiB 或路径异常时返回内联警告。
+func QueryInstallDirSpace(rawDir string) DriveSpaceInfo {
+	return queryInstallDirSpaceWith(rawDir, MinInstallRequiredBytes, queryVolumeFlags, queryDiskFreeBytes)
+}
+
+func queryInstallDirSpaceWith(
+	rawDir string,
+	minRequired uint64,
+	getVolumeFlags func(root string) (uint32, bool),
+	getFreeBytes func(root string) (uint64, bool),
+) DriveSpaceInfo {
+	if err := ValidateInstallDir(rawDir); err != nil {
+		return DriveSpaceInfo{Warning: err.Error()}
+	}
+	root := normalizeDriveRoot(cleanInstallDir(rawDir))
+	if root == "" {
+		return DriveSpaceInfo{Warning: "安装位置无效，请选择完整的本地目录路径。"}
+	}
+	if getVolumeFlags != nil {
+		if flags, ok := getVolumeFlags(root); ok && (flags&windows.FILE_READ_ONLY_VOLUME) != 0 {
+			return DriveSpaceInfo{
+				ReadOnly: true,
+				Warning:  fmt.Sprintf("目标磁盘 %s 为只读卷，无法写入安装文件。", root),
+			}
+		}
+	}
+	if getFreeBytes == nil {
+		return DriveSpaceInfo{}
+	}
+	freeBytes, ok := getFreeBytes(root)
+	if !ok {
+		return DriveSpaceInfo{
+			Warning: fmt.Sprintf("无法读取目标磁盘 %s 的可用空间，请检查路径或重新选择目录。", root),
+		}
+	}
+	info := DriveSpaceInfo{
+		FreeBytes:   freeBytes,
+		HasFreeInfo: true,
+	}
+	if minRequired > 0 && freeBytes < minRequired {
+		info.Warning = fmt.Sprintf("目标磁盘 %s 可用空间不足（仅剩 %s，至少需要 %s）。", root, FormatByteSize(freeBytes), FormatByteSize(minRequired))
+	}
+	return info
+}
+
+// FormatByteSize 将字节数格式化为简洁易读的容量文本（如 15 MB、128.4 GB）。
+func FormatByteSize(bytes uint64) string {
+	const (
+		kb = 1024
+		mb = 1024 * kb
+		gb = 1024 * mb
+	)
+	switch {
+	case bytes >= gb:
+		return fmt.Sprintf("%.1f GB", float64(bytes)/float64(gb))
+	case bytes >= 10*mb:
+		return fmt.Sprintf("%.0f MB", float64(bytes)/float64(mb))
+	case bytes >= mb:
+		return fmt.Sprintf("%.1f MB", float64(bytes)/float64(mb))
+	case bytes >= kb:
+		return fmt.Sprintf("%.0f KB", float64(bytes)/float64(kb))
+	default:
+		return fmt.Sprintf("%d B", bytes)
+	}
 }
 
 // ValidateInstallDir 校验目标安装目录为合法的本地绝对子目录，禁止空路径、相对路径、设备/UNC 路径与卷根目录。

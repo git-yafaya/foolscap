@@ -17,10 +17,11 @@ import (
 )
 
 const (
-	exitCodeOK        = 0
-	exitCodeError     = 1
-	waitExitTimeout   = 15 * time.Second
-	manualDownloadURL = "https://github.com/git-yafaya/foolscap/releases/latest"
+	exitCodeOK                   = 0
+	exitCodeError                = 1
+	waitExitTimeout              = 15 * time.Second
+	defaultEstimatedInstallBytes = 15 * 1024 * 1024
+	manualDownloadURL            = "https://github.com/git-yafaya/foolscap/releases/latest"
 
 	mbOK            = 0x00000000
 	mbIconError     = 0x00000010
@@ -37,6 +38,8 @@ type installRunner struct {
 	defaultDir               func(string) string
 	normalizeDir             func(string) string
 	detectDirFromPID         func(int) string
+	readInstalledVersion     func() string
+	queryDirSpace            func(string) setup.DriveSpaceInfo
 	isAppRunning             func() bool
 	waitForExit              func(int, time.Duration) error
 	detectInstallPrefs       func(bool) setup.InstallOptions
@@ -57,6 +60,8 @@ func defaultInstallRunner() installRunner {
 		defaultDir:               setup.DefaultInstallDir,
 		normalizeDir:             setup.NormalizeSelectedFolder,
 		detectDirFromPID:         setup.DetectInstalledDirFromPID,
+		readInstalledVersion:     setup.ReadInstalledVersion,
+		queryDirSpace:            setup.QueryInstallDirSpace,
 		isAppRunning:             setup.IsAppRunning,
 		waitForExit:              setup.WaitForAppExit,
 		detectInstallPrefs:       setup.DetectExistingInstallPreferences,
@@ -71,6 +76,16 @@ func defaultInstallRunner() installRunner {
 		appCompressed:            compressedAppPayload,
 		uninstCompress:           compressedUninstallPayload,
 	}
+}
+
+// estimateInstallRequiredBytes 根据压缩载荷大小估算解压后的磁盘占用，下限取 15 MB。
+func estimateInstallRequiredBytes(appCompressed, uninstCompressed []byte) uint64 {
+	const mib uint64 = 1024 * 1024
+	est := uint64(len(appCompressed)+len(uninstCompressed)) * 3
+	if est < defaultEstimatedInstallBytes {
+		return defaultEstimatedInstallBytes
+	}
+	return ((est + mib - 1) / mib) * mib
 }
 
 func showNativeErrorDialog(title, msg string) {
@@ -249,9 +264,15 @@ func runInstaller(args []string, r installRunner) int {
 		return exitCodeOK
 	}
 
-	return r.runUI(setupui.Config{
+	var existingVer string
+	if r.readInstalledVersion != nil {
+		existingVer = r.readInstalledVersion()
+	}
+
+	uiCfg := setupui.Config{
 		Mode:               setupui.ModeInstall,
 		Version:            setup.Version,
+		ExistingVersion:    existingVer,
 		InitialDir:         initialDir,
 		NormalizePickedDir: r.normalizeDir,
 		CheckAppRunning:    r.isAppRunning,
@@ -272,5 +293,26 @@ func runInstaller(args []string, r installRunner) int {
 				_ = r.openDefaultAppsSettings()
 			}
 		},
-	})
+	}
+	if r.detectInstallPrefs != nil {
+		prefs := r.detectInstallPrefs(cli.SetDefault)
+		uiCfg.HasInitialPrefs = true
+		uiCfg.InitialDesktop = prefs.DesktopShortcut
+		uiCfg.InitialOpenWith = prefs.RegisterOpenWith
+		uiCfg.InitialDefaultApp = prefs.SetDefaultApp
+	}
+	if r.queryDirSpace != nil {
+		requiredBytes := estimateInstallRequiredBytes(r.appCompressed, r.uninstCompress)
+		uiCfg.QueryDirSpace = func(dir string) setupui.SpaceInfo {
+			info := r.queryDirSpace(dir)
+			return setupui.SpaceInfo{
+				RequiredBytes: requiredBytes,
+				FreeBytes:     info.FreeBytes,
+				HasFreeInfo:   info.HasFreeInfo,
+				Warning:       info.Warning,
+			}
+		}
+	}
+
+	return r.runUI(uiCfg)
 }

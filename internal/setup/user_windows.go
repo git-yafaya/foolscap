@@ -37,10 +37,11 @@ var (
 
 // InitiatingUser 描述触发当前安装或卸载流程的实际交互账号信息。
 type InitiatingUser struct {
-	SameAccount bool   // 当前进程令牌 SID 与交互桌面 Shell 用户 SID 一致时为 true
-	SID         string // 交互用户 SID（同账号时为当前进程 SID）
-	AppDataDir  string // 已验证的交互用户 Roaming %AppData% 路径（Resolved 为 true 时有效）
-	Resolved    bool   // 是否已可靠解析并验证发起用户的 AppDataDir
+	SameAccount     bool   // 当前进程令牌 SID 与交互桌面 Shell 用户 SID 一致时为 true
+	SID             string // 交互用户 SID（同账号时为当前进程 SID）
+	AppDataDir      string // 已验证的交互用户 Roaming %AppData% 路径（Resolved 为 true 时有效）
+	LocalAppDataDir string // 已验证的交互用户 Local %LocalAppData% 路径（可选，存在时有效）
+	Resolved        bool   // 是否已可靠解析并验证发起用户的 AppDataDir
 }
 
 // ErrInitiatingUserUnresolved 表示无法确定跨账号发起用户的注册表配置单元。
@@ -68,8 +69,10 @@ type userResolveDeps struct {
 	currentTokenSID      func() string
 	isElevated           func() bool
 	currentUserConfigDir func() (string, error)
+	currentLocalAppData  func() string
 	findShellUser        func() (*shellUserHandle, error)
 	knownRoamingAppData  func(token windows.Token) (string, error)
+	knownLocalAppData    func(token windows.Token) (string, error)
 	tokenProfileDir      func(token windows.Token) (string, error)
 	profileListAppData   func(sid string) (string, error)
 	wtsSessionSID        func() (string, error)
@@ -107,12 +110,19 @@ func defaultUserResolveDeps() userResolveDeps {
 		currentTokenSID:      queryCurrentProcessSID,
 		isElevated:           func() bool { return windows.GetCurrentProcessToken().IsElevated() },
 		currentUserConfigDir: os.UserConfigDir,
+		currentLocalAppData:  detectCurrentLocalAppDataDir,
 		findShellUser:        findInteractiveShellUser,
 		knownRoamingAppData: func(token windows.Token) (string, error) {
 			if token == 0 {
 				return "", fmt.Errorf("无效的用户令牌")
 			}
 			return token.KnownFolderPath(windows.FOLDERID_RoamingAppData, 0)
+		},
+		knownLocalAppData: func(token windows.Token) (string, error) {
+			if token == 0 {
+				return "", fmt.Errorf("无效的用户令牌")
+			}
+			return token.KnownFolderPath(windows.FOLDERID_LocalAppData, 0)
 		},
 		tokenProfileDir: func(token windows.Token) (string, error) {
 			if token == 0 {
@@ -126,11 +136,27 @@ func defaultUserResolveDeps() userResolveDeps {
 	}
 }
 
+func detectCurrentLocalAppDataDir() string {
+	if raw := strings.TrimSpace(os.Getenv("LOCALAPPDATA")); raw != "" {
+		return cleanInstallDir(raw)
+	}
+	if dir, err := windows.KnownFolderPath(windows.FOLDERID_LocalAppData, 0); err == nil && strings.TrimSpace(dir) != "" {
+		return cleanInstallDir(dir)
+	}
+	return ""
+}
+
 func resolveInitiatingUserWith(deps userResolveDeps) InitiatingUser {
 	currentSID := strings.TrimSpace(deps.currentTokenSID())
 	adminAppData := ""
 	if cfgDir, err := deps.currentUserConfigDir(); err == nil {
 		adminAppData = cleanInstallDir(cfgDir)
+	}
+	adminLocalAppData := ""
+	if deps.currentLocalAppData != nil {
+		adminLocalAppData = cleanInstallDir(deps.currentLocalAppData())
+	} else if sibling := deriveSiblingLocalAppData(adminAppData); sibling != "" && deps.statDir != nil && deps.statDir(sibling) {
+		adminLocalAppData = sibling
 	}
 
 	shellUser, err := deps.findShellUser()
@@ -140,10 +166,11 @@ func resolveInitiatingUserWith(deps userResolveDeps) InitiatingUser {
 		if shellSID != "" {
 			if currentSID != "" && strings.EqualFold(shellSID, currentSID) {
 				return InitiatingUser{
-					SameAccount: true,
-					SID:         currentSID,
-					AppDataDir:  adminAppData,
-					Resolved:    adminAppData != "",
+					SameAccount:     true,
+					SID:             currentSID,
+					AppDataDir:      adminAppData,
+					LocalAppDataDir: adminLocalAppData,
+					Resolved:        adminAppData != "",
 				}
 			}
 			return resolveCrossAccountUser(shellSID, shellUser.token, adminAppData, deps)
@@ -153,10 +180,11 @@ func resolveInitiatingUserWith(deps userResolveDeps) InitiatingUser {
 	// 未找到交互桌面 Shell 时：未提权说明未发生跨账号 UAC，可安全视为当前账号。
 	if !deps.isElevated() {
 		return InitiatingUser{
-			SameAccount: true,
-			SID:         currentSID,
-			AppDataDir:  adminAppData,
-			Resolved:    adminAppData != "",
+			SameAccount:     true,
+			SID:             currentSID,
+			AppDataDir:      adminAppData,
+			LocalAppDataDir: adminLocalAppData,
+			Resolved:        adminAppData != "",
 		}
 	}
 
@@ -166,10 +194,11 @@ func resolveInitiatingUserWith(deps userResolveDeps) InitiatingUser {
 		if wtsSID != "" {
 			if currentSID != "" && strings.EqualFold(wtsSID, currentSID) {
 				return InitiatingUser{
-					SameAccount: true,
-					SID:         currentSID,
-					AppDataDir:  adminAppData,
-					Resolved:    adminAppData != "",
+					SameAccount:     true,
+					SID:             currentSID,
+					AppDataDir:      adminAppData,
+					LocalAppDataDir: adminLocalAppData,
+					Resolved:        adminAppData != "",
 				}
 			}
 			return resolveCrossAccountUser(wtsSID, 0, adminAppData, deps)
@@ -185,9 +214,55 @@ func resolveInitiatingUserWith(deps userResolveDeps) InitiatingUser {
 	}
 }
 
-// resolveCrossAccountUser 按 KnownFolder → 用户配置目录 → ProfileList 顺序解析异账号 Roaming %AppData%，
+func deriveSiblingLocalAppData(roamingDir string) string {
+	cleaned := cleanInstallDir(roamingDir)
+	if cleaned == "" || !strings.EqualFold(filepath.Base(cleaned), "Roaming") {
+		return ""
+	}
+	parent := filepath.Dir(cleaned)
+	if parent == "" || !strings.EqualFold(filepath.Base(parent), "AppData") {
+		return ""
+	}
+	return cleanInstallDir(filepath.Join(parent, "Local"))
+}
+
+// resolveCrossAccountUser 按 KnownFolder → 用户配置目录 → ProfileList 顺序解析异账号 Roaming %AppData% 与 Local %LocalAppData%，
 // 并强制校验目标目录真实存在且绝不与当前管理员目录相同。
 func resolveCrossAccountUser(targetSID string, targetToken windows.Token, adminAppData string, deps userResolveDeps) InitiatingUser {
+	adminLocalAppData := ""
+	if deps.currentLocalAppData != nil {
+		adminLocalAppData = cleanInstallDir(deps.currentLocalAppData())
+	} else {
+		adminLocalAppData = deriveSiblingLocalAppData(adminAppData)
+	}
+
+	resolveLocalDir := func(roamingDir string) string {
+		tryLocal := func(raw string) string {
+			dir := cleanInstallDir(raw)
+			if dir == "" || strings.Contains(dir, "%") || !filepath.IsAbs(dir) || isVolumeRoot(dir) {
+				return ""
+			}
+			if adminLocalAppData != "" && samePath(dir, adminLocalAppData) {
+				return ""
+			}
+			if deps.statDir != nil && !deps.statDir(dir) {
+				return ""
+			}
+			return dir
+		}
+		if targetToken != 0 && deps.knownLocalAppData != nil {
+			if dir, err := deps.knownLocalAppData(targetToken); err == nil {
+				if okDir := tryLocal(dir); okDir != "" {
+					return okDir
+				}
+			}
+		}
+		if sibling := deriveSiblingLocalAppData(roamingDir); sibling != "" {
+			return tryLocal(sibling)
+		}
+		return ""
+	}
+
 	tryCandidate := func(rawDir string) (InitiatingUser, bool) {
 		dir := cleanInstallDir(rawDir)
 		if dir == "" || strings.Contains(dir, "%") || !filepath.IsAbs(dir) {
@@ -200,10 +275,11 @@ func resolveCrossAccountUser(targetSID string, targetToken windows.Token, adminA
 			return InitiatingUser{}, false
 		}
 		return InitiatingUser{
-			SameAccount: false,
-			SID:         targetSID,
-			AppDataDir:  dir,
-			Resolved:    true,
+			SameAccount:     false,
+			SID:             targetSID,
+			AppDataDir:      dir,
+			LocalAppDataDir: resolveLocalDir(dir),
+			Resolved:        true,
 		}, true
 	}
 

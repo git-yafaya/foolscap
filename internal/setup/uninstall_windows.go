@@ -23,6 +23,8 @@ const (
 	uninstRemoveAttempts            = 20
 	uninstRemoveInterval            = 100 * time.Millisecond
 	delayedDeleteWaitSeconds        = 2
+	maxUserDataScanEntries          = 2000
+	maxUserDataScanDepth            = 6
 	userDataSkippedCrossAccountNote = "已从本机移除稿纸；当前为跨账号管理员授权，未自动清理原账号数据（位于 %AppData%\\Foolscap）。"
 )
 
@@ -167,7 +169,7 @@ func performUninstallWith(opts UninstallOptions, report func(float64, string), d
 		user := resolveUserFn()
 		appDataDir := cleanInstallDir(user.AppDataDir)
 		if user.Resolved && appDataDir != "" {
-			if err := purgeUserDataInDir(appDataDir, removeAllFn); err != nil {
+			if err := purgeUserDataInDirs(appDataDir, user.LocalAppDataDir, removeAllFn); err != nil {
 				return outcome, err
 			}
 			outcome.UserDataPurged = true
@@ -238,21 +240,137 @@ func defaultUninstallDeps() uninstallDeps {
 }
 
 func purgeUserDataInDir(appDataDir string, removeAllFn func(string) error) error {
-	cfgDir := cleanInstallDir(appDataDir)
-	if cfgDir == "" {
-		return fmt.Errorf("当前用户数据目录为空，已取消清理。")
+	return purgeUserDataInDirs(appDataDir, "", removeAllFn)
+}
+
+// purgeUserDataInDirs 清理 %AppData%\Foolscap、%AppData%\foolscap.exe 与 %LOCALAPPDATA%\Foolscap，
+// 对所有目标均做空路径、卷根目录与符号链接/重解析点安全防护。
+func purgeUserDataInDirs(roamingAppData, localAppData string, removeAllFn func(string) error) error {
+	roamingDir := cleanInstallDir(roamingAppData)
+	if roamingDir == "" || !filepath.IsAbs(roamingDir) || isVolumeRoot(roamingDir) {
+		return fmt.Errorf("当前用户数据目录无效，已取消清理。")
 	}
-	// 删除草稿偏好目录（%AppData%\Foolscap）与 WebView2 用户数据目录（%AppData%\foolscap.exe）。
+
 	targets := []string{
-		filepath.Join(cfgDir, AppDataDirName),
-		filepath.Join(cfgDir, ExeName),
+		filepath.Join(roamingDir, AppDataDirName),
+		filepath.Join(roamingDir, ExeName),
 	}
+	if localDir := cleanInstallDir(localAppData); localDir != "" && filepath.IsAbs(localDir) && !isVolumeRoot(localDir) && !samePath(localDir, roamingDir) {
+		targets = append(targets, filepath.Join(localDir, AppDataDirName))
+	}
+
 	for _, target := range targets {
-		if err := removeAllFn(target); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("清理用户数据目录“%s”失败：%w", target, err)
+		if err := safeRemoveUserDataTarget(target, removeAllFn); err != nil {
+			return err
 		}
 	}
 	return nil
+}
+
+// safeRemoveUserDataTarget 拒绝操作卷根目录；若目标为符号链接或目录联接，仅移除链接本身而不递归进入目标外路径。
+func safeRemoveUserDataTarget(target string, removeAllFn func(string) error) error {
+	cleanTarget := cleanInstallDir(target)
+	if cleanTarget == "" || !filepath.IsAbs(cleanTarget) || isVolumeRoot(cleanTarget) {
+		return fmt.Errorf("用户数据目录路径无效，已取消清理。")
+	}
+	if linfo, err := os.Lstat(cleanTarget); err == nil {
+		if (linfo.Mode()&os.ModeSymlink) != 0 || isReparsePoint(cleanTarget) {
+			if rmErr := os.Remove(cleanTarget); rmErr != nil && !errors.Is(rmErr, os.ErrNotExist) {
+				return fmt.Errorf("清理用户数据目录“%s”失败：%w", cleanTarget, rmErr)
+			}
+			return nil
+		}
+	}
+	if err := removeAllFn(cleanTarget); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("清理用户数据目录“%s”失败：%w", cleanTarget, err)
+	}
+	return nil
+}
+
+// EstimateUserDataBytes 有界估算发起用户的稿纸数据与缓存总大小（涵盖 Roaming 与 LocalAppData），跳过符号链接防越界与慢扫。
+func EstimateUserDataBytes() (uint64, bool) {
+	user := ResolveInitiatingUser()
+	if !user.Resolved || cleanInstallDir(user.AppDataDir) == "" {
+		return 0, false
+	}
+	dirs := userDataDirectories(user.AppDataDir, user.LocalAppDataDir)
+	return estimateUserDataBytesInDirs(dirs, maxUserDataScanEntries, maxUserDataScanDepth), true
+}
+
+func userDataDirectories(roamingAppData, localAppData string) []string {
+	var dirs []string
+	roaming := cleanInstallDir(roamingAppData)
+	if roaming != "" && filepath.IsAbs(roaming) && !isVolumeRoot(roaming) {
+		dirs = append(dirs, filepath.Join(roaming, AppDataDirName), filepath.Join(roaming, ExeName))
+	}
+	if local := cleanInstallDir(localAppData); local != "" && filepath.IsAbs(local) && !isVolumeRoot(local) && !samePath(local, roaming) {
+		dirs = append(dirs, filepath.Join(local, AppDataDirName))
+	}
+	return dirs
+}
+
+func estimateUserDataBytesInDirs(roots []string, maxEntries, maxDepth int) uint64 {
+	if maxEntries <= 0 {
+		maxEntries = maxUserDataScanEntries
+	}
+	if maxDepth <= 0 {
+		maxDepth = maxUserDataScanDepth
+	}
+	var total uint64
+	visited := 0
+
+	var walk func(dir string, depth int)
+	walk = func(dir string, depth int) {
+		if visited >= maxEntries || depth > maxDepth {
+			return
+		}
+		cleanDir := cleanInstallDir(dir)
+		if cleanDir == "" || !filepath.IsAbs(cleanDir) || isVolumeRoot(cleanDir) {
+			return
+		}
+		linfo, err := os.Lstat(cleanDir)
+		if err != nil || (linfo.Mode()&os.ModeSymlink) != 0 || isReparsePoint(cleanDir) {
+			return
+		}
+		if !linfo.IsDir() {
+			if linfo.Size() > 0 {
+				total += uint64(linfo.Size())
+			}
+			visited++
+			return
+		}
+		entries, err := os.ReadDir(cleanDir)
+		if err != nil {
+			return
+		}
+		for _, entry := range entries {
+			if visited >= maxEntries {
+				return
+			}
+			visited++
+			fullPath := filepath.Join(cleanDir, entry.Name())
+			if (entry.Type()&os.ModeSymlink) != 0 || isReparsePoint(fullPath) {
+				continue
+			}
+			if entry.IsDir() {
+				if depth < maxDepth {
+					walk(fullPath, depth+1)
+				}
+				continue
+			}
+			if info, infoErr := entry.Info(); infoErr == nil && info.Size() > 0 {
+				total += uint64(info.Size())
+			}
+		}
+	}
+
+	for _, root := range roots {
+		if visited >= maxEntries {
+			break
+		}
+		walk(root, 0)
+	}
+	return total
 }
 
 func removeFileIgnoreNotExist(path string) error {

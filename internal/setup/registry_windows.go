@@ -467,6 +467,12 @@ func readUserChoiceProgID(store regStore, ext string) (string, bool) {
 	return "", false
 }
 
+// ReadInstalledVersion 读取系统中已登记的稿纸安装版本号（不含前导 v），未安装时返回空字符串。
+func ReadInstalledVersion() string {
+	displayVer, _ := readExistingUninstallVersions(winRegStore{})
+	return displayVer
+}
+
 // readExistingUninstallVersions 读取 HKLM 卸载注册表项中既有的 DisplayVersion 与 PreviousVersion。
 func readExistingUninstallVersions(store regStore) (displayVersion, previousVersion string) {
 	if val, err := store.getString(regHKLM, UninstallRegKey, "DisplayVersion"); err == nil {

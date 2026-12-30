@@ -786,3 +786,40 @@ func (c *offscreenCanvas) measureTextWidth(text string, logicalSize float32, wei
 	)
 	return bounds.W / c.scale
 }
+
+// measureWrappedTextHeight 测量文本在给定逻辑宽度上限内自动换行后的逻辑高度。
+func (c *offscreenCanvas) measureWrappedTextHeight(text string, maxWidth float32, logicalSize float32, weight int32) float32 {
+	if text == "" || maxWidth <= 0 {
+		return 0
+	}
+	font := c.getFont(logicalSize, weight)
+	if font == 0 {
+		return 0
+	}
+
+	sf := createTypographicFormat(0)
+	if sf == 0 {
+		return 0
+	}
+	defer procGdipDeleteStringFormat.Call(sf)
+
+	u16 := windows.StringToUTF16(text)
+	charLen := len(u16) - 1
+	if charLen <= 0 {
+		return 0
+	}
+	layoutRect := gpRectF{X: 0, Y: 0, W: maxWidth * c.scale, H: 4000 * c.scale}
+	var bounds gpRectF
+	procGdipMeasureString.Call(
+		c.graphics,
+		uintptr(unsafe.Pointer(&u16[0])),
+		uintptr(int32(charLen)),
+		font,
+		uintptr(unsafe.Pointer(&layoutRect)),
+		sf,
+		uintptr(unsafe.Pointer(&bounds)),
+		0,
+		0,
+	)
+	return bounds.H / c.scale
+}
