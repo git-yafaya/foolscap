@@ -20,7 +20,6 @@ const nonNegativeScroll = (value) => {
   return Number.isFinite(n) && n > 0 ? Math.round(n) : 0
 }
 
-
 /** 计算保存对话框的建议文件名，使未命名文档与“另存为”自动匹配当前语言的标准后缀。 */
 function resolveSaveName(doc, { saveAs }) {
   if (!doc.path) {
@@ -363,6 +362,21 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
     let useSaveAs = saveAs
     let force = false
     let overwriteDest = false
+    // 该标签所指向的文件已被另一标签另存为/改名覆盖时，直接保存前必须显式询问，防止 modTime 相同或为空时静默覆盖。
+    if (!saveAs && !renameTo && doc.path && doc.overwrittenByOtherTab) {
+      workspace.activate(doc)
+      const choice = await confirm({
+        title: `“${doc.name}”已被另一标签页覆盖`,
+        message: '继续保存会覆盖磁盘上的新内容。',
+        actions: [
+          { id: 'cancel', label: '取消' },
+          { id: 'overwrite', label: '仍然保存', kind: 'danger' },
+        ],
+      })
+      if (choice !== 'overwrite') return false
+      force = true
+    }
+
     const runSave = () =>
       platform.saveFile({
         name,
@@ -421,12 +435,12 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
       ? workspace.docs.filter((other) => other !== doc && samePath(other.path, target.path))
       : []
     workspace.update(doc, change)
-    // 另存为或改名覆盖其他已打开标签的路径时：干净标签直接关闭，有未保存改动的保留并标记未保存。
+    // 另存为或改名覆盖其他已打开标签的路径时：干净标签直接关闭，有未保存改动的保留原 modTime 并标记待冲突确认。
     let keptDirtyConflict = false
     for (const otherDoc of conflictingTabs) {
       if (!workspace.docs.includes(otherDoc)) continue
       if (isDirty(otherDoc)) {
-        workspace.update(otherDoc, { saved: null, modTime: null })
+        workspace.update(otherDoc, { saved: null, overwrittenByOtherTab: true })
         keptDirtyConflict = true
       } else {
         workspace.remove(otherDoc)
@@ -675,6 +689,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
       modTime: reloaded.modTime,
       promptedExternalModTime: null,
       externalDeleted: false,
+      overwrittenByOtherTab: false,
       ...(doc.languagePinned ? {} : { language: reloaded.language }),
     })
     return mixedEol
@@ -713,6 +728,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
               saved: { content: doc.content, encoding: doc.encoding, eol: doc.eol },
               modTime: reloaded.modTime ?? stat.modTime,
               externalDeleted: false,
+              overwrittenByOtherTab: false,
               promptedExternalModTime: null,
             })
             continue

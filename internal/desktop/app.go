@@ -804,7 +804,42 @@ func validateSingleFileName(raw string) (string, error) {
 	return name, nil
 }
 
+// atomicReplaceError 记录原子替换失败时目标文件的完整性以及为防止数据丢失而保留的磁盘副本路径。
+type atomicReplaceError struct {
+	Err           error
+	DstIntact     bool
+	RetainedPaths []string
+}
+
+func (e *atomicReplaceError) Error() string {
+	if e == nil {
+		return ""
+	}
+	if len(e.RetainedPaths) == 0 {
+		if e.Err != nil {
+			return e.Err.Error()
+		}
+		return "atomic file replace failed"
+	}
+	return fmt.Sprintf("%v (retained: %s)", e.Err, strings.Join(e.RetainedPaths, ", "))
+}
+
+func (e *atomicReplaceError) Unwrap() error {
+	if e == nil {
+		return nil
+	}
+	return e.Err
+}
+
 func formatSaveWriteError(targetPath string, err error) error {
+	var repErr *atomicReplaceError
+	if errors.As(err, &repErr) && len(repErr.RetainedPaths) > 0 {
+		pathsText := strings.Join(repErr.RetainedPaths, "、")
+		if !repErr.DstIntact {
+			return fmt.Errorf("保存“%s”时替换文件失败，未能自动恢复原文件，为防止数据丢失已保留文件：%s", filepath.Base(targetPath), pathsText)
+		}
+		return fmt.Errorf("无法保存“%s”，原文件未受影响，备份文件已保留在：%s", filepath.Base(targetPath), pathsText)
+	}
 	if os.IsPermission(err) {
 		return fmt.Errorf("没有权限写入“%s”，文件可能为只读或正在被占用。", filepath.Base(targetPath))
 	}
@@ -1149,17 +1184,34 @@ func resolveSymlinkTargetWithFS(
 
 // writeFileAtomic 先解析目标符号链接并在真实目标所在目录创建临时文件落盘，再原子替换目标文件。
 func writeFileAtomic(targetPath string, data []byte) (os.FileInfo, error) {
+	return writeFileAtomicWith(targetPath, data, replaceFileAtomic, os.Lstat)
+}
+
+func writeFileAtomicWith(
+	targetPath string,
+	data []byte,
+	replaceFn func(src, dst string) error,
+	lstatFn func(string) (os.FileInfo, error),
+) (os.FileInfo, error) {
+	if replaceFn == nil {
+		replaceFn = replaceFileAtomic
+	}
+	if lstatFn == nil {
+		lstatFn = os.Lstat
+	}
 	writeTarget, err := resolveSymlinkWriteTarget(targetPath)
 	if err != nil {
 		return nil, err
 	}
 
 	perm := os.FileMode(0o666)
+	existedBefore := false
 	if existing, err := os.Stat(writeTarget); err == nil {
 		if existing.IsDir() {
 			return nil, fmt.Errorf("target %s is a directory", writeTarget)
 		}
 		perm = existing.Mode().Perm()
+		existedBefore = true
 	} else if !os.IsNotExist(err) {
 		return nil, err
 	}
@@ -1171,10 +1223,13 @@ func writeFileAtomic(targetPath string, data []byte) (os.FileInfo, error) {
 	}
 	tmpPath := tmpFile.Name()
 	committed := false
+	keepTemp := false
 	defer func() {
 		if !committed {
 			_ = tmpFile.Close()
-			_ = os.Remove(tmpPath)
+			if !keepTemp {
+				_ = os.Remove(tmpPath)
+			}
 		}
 	}()
 
@@ -1191,12 +1246,41 @@ func writeFileAtomic(targetPath string, data []byte) (os.FileInfo, error) {
 	}
 	_ = os.Chmod(tmpPath, perm)
 
-	if err := replaceFileAtomic(tmpPath, writeTarget); err != nil {
+	if err := replaceFn(tmpPath, writeTarget); err != nil {
+		var repErr *atomicReplaceError
+		if errors.As(err, &repErr) {
+			// 仅当明确确认原文件完好且临时文件不在保留列表中时，才允许删除临时文件。
+			if !repErr.DstIntact || containsFilePath(repErr.RetainedPaths, tmpPath) {
+				keepTemp = true
+			}
+			return nil, err
+		}
+		if existedBefore {
+			// 未返回结构化状态时自行核查磁盘：无法确认原文件完好则保留临时文件并告知路径。
+			if _, stErr := lstatFn(writeTarget); stErr != nil {
+				keepTemp = true
+				return nil, &atomicReplaceError{
+					Err:           err,
+					DstIntact:     false,
+					RetainedPaths: []string{tmpPath},
+				}
+			}
+		}
 		return nil, err
 	}
 	committed = true
 
 	return os.Stat(writeTarget)
+}
+
+func containsFilePath(paths []string, target string) bool {
+	cleanTarget := filepath.Clean(target)
+	for _, p := range paths {
+		if strings.EqualFold(filepath.Clean(p), cleanTarget) {
+			return true
+		}
+	}
+	return false
 }
 
 // validateExternalURL 只允许 http、https 和 mailto 协议。

@@ -41,17 +41,85 @@ function formatReplacementPreview(replacement) {
   return flat.length > MAX_REPLACE_BADGE_CHARS ? `${flat.slice(0, MAX_REPLACE_BADGE_CHARS - 1)}…` : flat
 }
 
-/** 追踪当前文档红笔标注的 StateField，编辑正文时自动重算偏移，并通过 invertedEffects 接入撤销与重做栈。 */
+/** 追踪当前文档红笔标注的 StateField，编辑正文时自动重算偏移，并通过增量 invertedEffects 接入撤销与重做栈。 */
 export const redPenState = StateField.define({
   create: () => [],
   update(value, tr) {
-    // 撤销/重做可能将多次事务的倒置效果合并到同一事务，必须应用最后一条恢复快照。
-    let restored = null
+    // 撤销/重做增量合并：先将当前列表随本次文本变更映射，再按序应用各条事务的局部恢复/移除/偏移还原，
+    // 保留之后新增的标注、保留所有存活标注的最新备注/建议，且绝不复活用户手动删掉的标注。
+    const restoreDeltas = []
     for (const effect of tr.effects) {
-      if (effect.is(restoreAnnotationsEffect)) restored = effect.value
+      if (effect.is(restoreAnnotationsEffect) && effect.value) {
+        restoreDeltas.push(effect.value)
+      }
     }
-    if (restored !== null) {
-      return normalizeList(tr.state.doc, restored)
+    if (restoreDeltas.length) {
+      const { doc } = tr.state
+      const len = doc.length
+      const byId = new Map()
+
+      for (const item of value) {
+        if (!tr.docChanged) {
+          byId.set(item.id, item)
+          continue
+        }
+        const nextFrom = tr.changes.mapPos(item.from, 1)
+        const nextTo = tr.changes.mapPos(item.to, -1)
+        if (nextTo <= nextFrom || nextFrom >= len) continue
+        const clampedTo = Math.min(len, nextTo, nextFrom + MAX_QUOTE_LENGTH)
+        const nextQuote = doc.sliceString(nextFrom, clampedTo)
+        if (!nextQuote.trim()) continue
+        byId.set(item.id, {
+          ...item,
+          from: nextFrom,
+          to: clampedTo,
+          quote: detachString(nextQuote),
+          prefix: detachString(doc.sliceString(Math.max(0, nextFrom - CONTEXT_SLICE), nextFrom)),
+          suffix: detachString(doc.sliceString(clampedTo, Math.min(len, clampedTo + CONTEXT_SLICE))),
+        })
+      }
+
+      for (const delta of restoreDeltas) {
+        if (Array.isArray(delta)) {
+          return normalizeList(doc, delta)
+        }
+        if (Array.isArray(delta.removeIds)) {
+          for (const id of delta.removeIds) byId.delete(id)
+        }
+        if (Array.isArray(delta.restore)) {
+          for (const raw of delta.restore) {
+            const clean = sanitizeAnnotation(raw)
+            if (clean && !byId.has(clean.id)) byId.set(clean.id, clean)
+          }
+        }
+        if (Array.isArray(delta.positions)) {
+          for (const pos of delta.positions) {
+            const existing = byId.get(pos.id)
+            if (!existing) continue
+            byId.set(pos.id, { ...existing, from: pos.from, to: pos.to })
+          }
+        }
+      }
+
+      const merged = []
+      for (const item of byId.values()) {
+        const from = Math.max(0, Math.min(len, Math.trunc(Number(item.from) || 0)))
+        const to = Math.max(0, Math.min(len, Math.trunc(Number(item.to) || 0), from + MAX_QUOTE_LENGTH))
+        if (to <= from) continue
+        const quote = doc.sliceString(from, to)
+        if (!quote.trim()) continue
+        const clean = sanitizeAnnotation({
+          ...item,
+          from,
+          to,
+          quote: detachString(quote),
+          prefix: detachString(doc.sliceString(Math.max(0, from - CONTEXT_SLICE), from)),
+          suffix: detachString(doc.sliceString(to, Math.min(len, to + CONTEXT_SLICE))),
+        })
+        if (clean) merged.push(clean)
+      }
+      merged.sort((a, b) => a.from - b.from || a.to - b.to || a.createdAt - b.createdAt)
+      return merged
     }
 
     let setList = null
@@ -122,12 +190,32 @@ export const redPenState = StateField.define({
     invertedEffects.of((tr) => {
       const prev = tr.startState.field(redPenState, false)
       const next = tr.state.field(redPenState, false)
-      if (!prev || prev === next) return []
+      if (!prev || !next || prev === next) return []
       const tracked =
         tr.docChanged ||
         tr.effects.some((effect) => effect.is(removeAnnotationEffect) || effect.is(restoreAnnotationsEffect))
       if (!tracked) return []
-      return [restoreAnnotationsEffect.of(prev.map((item) => ({ ...item })))]
+
+      const prevById = new Map(prev.map((item) => [item.id, item]))
+      const nextById = new Map(next.map((item) => [item.id, item]))
+      const restore = []
+      const positions = []
+      const removeIds = []
+
+      for (const item of prev) {
+        const after = nextById.get(item.id)
+        if (!after) {
+          restore.push({ ...item })
+        } else if (after.from !== item.from || after.to !== item.to) {
+          positions.push({ id: item.id, from: item.from, to: item.to })
+        }
+      }
+      for (const item of next) {
+        if (!prevById.has(item.id)) removeIds.push(item.id)
+      }
+
+      if (!restore.length && !positions.length && !removeIds.length) return []
+      return [restoreAnnotationsEffect.of({ restore, positions, removeIds })]
     }),
 })
 

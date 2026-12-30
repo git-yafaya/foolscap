@@ -4,8 +4,10 @@ import { readFile } from 'node:fs/promises'
 import { test } from 'node:test'
 import { history, isolateHistory, redo, undo } from '@codemirror/commands'
 import { EditorState, Text } from '@codemirror/state'
+import { createAnnotations } from '../src/app/annotations.js'
 import { createBlank, fromDraft, isPristine, openDocument, toDraft, toText } from '../src/core/document.js'
 import { decode, encode } from '../src/core/encoding.js'
+import { createWorkspace } from '../src/core/workspace.js'
 import {
   RAW_BYTES_RELEASE_THRESHOLD,
   fileBaseName,
@@ -804,6 +806,430 @@ test('#24 views/reader-annotations: 阅读模式重复文字在加粗、链接�
     applyReaderAnnotations(readerDom, [ann])
     assert.equal(strongEl.children[0]?.tagName, 'MARK', '阅读模式红笔应高亮加粗中的第二处“重要”而非第一行')
     assert.equal(p1.children[0], t1, '第一行的“重要”不应被误标')
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document
+    else globalThis.document = prevDoc
+    if (prevNF === undefined) delete globalThis.NodeFilter
+    else globalThis.NodeFilter = prevNF
+  }
+})
+
+test('#53 撤销输入按 ID 增量合并红笔标注：保留后加标注与修改后的备注，绝不复活手动删除的标注，且 #27 场景不退化', async () => {
+  // 1. #53 完整复现流程（含 createAnnotations 磁盘持久化与重新打开验证）
+  const disk = new Map()
+  const platformMock = {
+    loadAnnotationsStore: async () => ({
+      status: disk.has('annotations') ? 'ok' : 'missing',
+      backupPath: '',
+      files: disk.has('annotations') ? JSON.parse(disk.get('annotations')) : {},
+    }),
+    patchAnnotationsStore: async ({ updates = {}, deletes = [], itemPatches = {} }) => {
+      const files = disk.has('annotations') ? JSON.parse(disk.get('annotations')) : {}
+      for (const k of deletes) delete files[k]
+      for (const [k, list] of Object.entries(updates)) {
+        if (list.length) files[k] = list
+        else delete files[k]
+      }
+      for (const [k, patch] of Object.entries(itemPatches)) {
+        const cur = new Map((files[k] ?? []).map((item) => [item.id, item]))
+        for (const id of patch.deletedIds ?? []) cur.delete(id)
+        for (const item of patch.upserts ?? []) cur.set(item.id, item)
+        const next = [...cur.values()].sort((a, b) => a.from - b.from || a.to - b.to || a.createdAt - b.createdAt)
+        if (next.length) files[k] = next
+        else delete files[k]
+      }
+      disk.set('annotations', JSON.stringify(files))
+    },
+  }
+
+  const ws = createWorkspace()
+  const doc = openDocument({
+    name: 'note.md',
+    path: 'D:\\note.md',
+    bytes: encode('第一处关键内容，以及第二处补充说明。', 'utf-8', '\n'),
+  }).doc
+  ws.add(doc)
+  ws.activate(doc)
+
+  const ann = createAnnotations({ workspace: ws, platform: platformMock })
+  await ann.init()
+  const first = ann.addMark(doc, { from: 3, to: 7 }, { kind: 'mark' })
+  await ann.flush()
+
+  // 构造带 history() + redPenState 的编辑器状态，并双向同步 annotations（与 editor.js / main.js 一致）
+  let state = EditorState.create({
+    doc: doc.content,
+    extensions: [history(), redPenState],
+  })
+  const syncToEditor = (list) => {
+    state = state.update({ effects: setAnnotationsEffect.of(list) }).state
+  }
+  syncToEditor(ann.forDoc(doc))
+  ann.subscribe((d, list) => {
+    if (d === doc) syncToEditor(list)
+  })
+  const dispatch = (trSpec) => {
+    const prevList = state.field(redPenState)
+    const tr = trSpec instanceof Object && 'state' in trSpec && trSpec.state ? trSpec : state.update(trSpec)
+    state = tr.state
+    if (tr.docChanged) ws.update(doc, { content: state.doc })
+    const nextList = state.field(redPenState)
+    if (prevList !== nextList) ann.syncMapped(doc, nextList)
+  }
+
+  // 步骤 2：在第一处标注前输入一个字
+  dispatch({ changes: { from: 0, to: 0, insert: '前' }, annotations: isolateHistory.of('full') })
+  assert.equal(doc.content.toString(), '前第一处关键内容，以及第二处补充说明。')
+  assert.equal(ann.forDoc(doc)[0].from, 4)
+
+  // 步骤 3：在另一处添加新标注，并修改原有标注的备注
+  const secondFrom = doc.content.toString().indexOf('补充说明')
+  const second = ann.addMark(doc, { from: secondFrom, to: secondFrom + 4 }, { kind: 'note', note: '新加的' })
+  ann.updateNote(doc, first.id, '改过的备注')
+  assert.equal(ann.forDoc(doc).length, 2)
+
+  // 步骤 4：按 Ctrl+Z 撤销步骤 2 的输入（正文回到已保存态）
+  assert.equal(undo({ state, dispatch }), true)
+  assert.equal(doc.content.toString(), '第一处关键内容，以及第二处补充说明。')
+
+  const afterUndo = ann.forDoc(doc)
+  assert.equal(afterUndo.length, 2, '撤销更早输入后，两处标注都必须保留')
+  const afterFirst = afterUndo.find((x) => x.id === first.id)
+  const afterSecond = afterUndo.find((x) => x.id === second.id)
+  assert.equal(afterFirst.from, 3)
+  assert.equal(afterFirst.to, 7)
+  assert.equal(afterFirst.quote, '关键内容')
+  assert.equal(afterFirst.note, '改过的备注', '修改后的备注不能被旧撤销记录覆盖')
+  assert.equal(afterSecond.from, secondFrom - 1)
+  assert.equal(afterSecond.to, secondFrom + 3)
+  assert.equal(afterSecond.quote, '补充说明')
+  assert.equal(afterSecond.note, '新加的')
+
+  // 落盘后模拟重新打开文件：两处标注及修改后的备注完全一致
+  await ann.flush()
+  const wsReopen = createWorkspace()
+  const annReopen = createAnnotations({ workspace: wsReopen, platform: platformMock })
+  await annReopen.init()
+  const reopenedDoc = openDocument({
+    name: 'note.md',
+    path: 'D:\\note.md',
+    bytes: encode('第一处关键内容，以及第二处补充说明。', 'utf-8', '\n'),
+  }).doc
+  wsReopen.add(reopenedDoc)
+  const reopenedList = annReopen.forDoc(reopenedDoc)
+  assert.equal(reopenedList.length, 2)
+  assert.equal(reopenedList.find((x) => x.id === first.id)?.note, '改过的备注')
+  assert.equal(reopenedList.find((x) => x.id === second.id)?.note, '新加的')
+
+  // 2. 手动删除的标注绝不会因撤销更早的输入而复活
+  const manualStateInit = EditorState.create({
+    doc: '前缀：重点词与后文。',
+    extensions: [history(), redPenState],
+  })
+  let s2 = manualStateInit
+  const d2 = (tr) => { s2 = tr.state ? tr.state : s2.update(tr).state }
+  const mA = createAnnotationFromText(s2.doc, { from: 3, to: 6, note: '将被手动删除', id: 'rp_manual' })
+  d2({ effects: setAnnotationsEffect.of([mA]) })
+  // 输入前导字并截短标注边界，随后手动删除 mA
+  d2({ changes: { from: 0, to: 0, insert: '甲' }, annotations: isolateHistory.of('full') })
+  d2({ changes: { from: 4, to: 5, insert: '' }, annotations: isolateHistory.of('full') })
+  d2({ effects: setAnnotationsEffect.of([]) })
+  assert.equal(s2.field(redPenState).length, 0)
+  // 连续撤销两次更早的输入：mA 不得复活，重做亦然
+  assert.equal(undo({ state: s2, dispatch: d2 }), true)
+  assert.deepEqual(s2.field(redPenState), [])
+  assert.equal(undo({ state: s2, dispatch: d2 }), true)
+  assert.deepEqual(s2.field(redPenState), [])
+  assert.equal(redo({ state: s2, dispatch: d2 }), true)
+  assert.deepEqual(s2.field(redPenState), [])
+  assert.equal(redo({ state: s2, dispatch: d2 }), true)
+  assert.deepEqual(s2.field(redPenState), [])
+
+  // 3. 连续分组删除、边界回退与连续撤销/重做：保留中途修改的备注与新增标注，并精确还原被删标注
+  let s3 = EditorState.create({
+    doc: 'Xhello world',
+    extensions: [history(), redPenState],
+  })
+  const d3 = (tr) => { s3 = tr.state ? tr.state : s3.update(tr).state }
+  const gA = createAnnotationFromText(s3.doc, { from: 1, to: 6, kind: 'replace', replacement: 'HI', id: 'rp_gA' })
+  const gB = createAnnotationFromText(s3.doc, { from: 7, to: 12, kind: 'note', note: '旧尾注', id: 'rp_gB' })
+  d3({ effects: setAnnotationsEffect.of([gA, gB]) })
+
+  // 同一个 history 组内连续 3 次按键把 'X' 与 'hello' 删空（触发 gA 删除）
+  d3({ changes: { from: 0, to: 1, insert: '' } })
+  d3({ changes: { from: 0, to: 2, insert: '' } })
+  d3({ changes: { from: 0, to: 3, insert: '' } })
+  assert.equal(s3.doc.toString(), ' world')
+  assert.deepEqual(s3.field(redPenState).map((x) => x.id), ['rp_gB'])
+
+  // 修改 gB 备注并在空格后新增一条标注 gC
+  const curB = s3.field(redPenState)[0]
+  const gC = createAnnotationFromText(s3.doc, { from: 1, to: 4, note: '后加片段', id: 'rp_gC' })
+  d3({ effects: setAnnotationsEffect.of([{ ...curB, note: '新尾注' }, gC]) })
+
+  // 一次 Ctrl+Z：恢复 Xhello 与 rp_gA（完整偏移 1..6），同时保留 rp_gB 的“新尾注”和后加的 rp_gC
+  assert.equal(undo({ state: s3, dispatch: d3 }), true)
+  assert.equal(s3.doc.toString(), 'Xhello world')
+  const u3 = s3.field(redPenState)
+  assert.deepEqual(u3.map((x) => x.id), ['rp_gA', 'rp_gC', 'rp_gB'])
+  assert.equal(u3.find((x) => x.id === 'rp_gA').quote, 'hello')
+  assert.equal(u3.find((x) => x.id === 'rp_gA').from, 1)
+  assert.equal(u3.find((x) => x.id === 'rp_gA').to, 6)
+  assert.equal(u3.find((x) => x.id === 'rp_gB').note, '新尾注')
+  assert.equal(u3.find((x) => x.id === 'rp_gC').quote, 'wor')
+
+  // 一次 Ctrl+Y 重做：再次删掉 Xhello 与 rp_gA，同时保留 rp_gB“新尾注”与 rp_gC
+  assert.equal(redo({ state: s3, dispatch: d3 }), true)
+  assert.equal(s3.doc.toString(), ' world')
+  const r3 = s3.field(redPenState)
+  assert.deepEqual(r3.map((x) => x.id), ['rp_gC', 'rp_gB'])
+  assert.equal(r3.find((x) => x.id === 'rp_gB').note, '新尾注')
+  assert.equal(r3.find((x) => x.id === 'rp_gC').quote, 'wor')
+
+  // 4. 原子“采纳更改”后又新增标注，Ctrl+Z 恢复被采纳的标注且保留后加标注，Ctrl+Y 同步重做
+  assert.equal(undo({ state: s3, dispatch: d3 }), true)
+  d3({
+    changes: { from: 1, to: 6, insert: 'HI' },
+    effects: removeAnnotationEffect.of('rp_gA'),
+    annotations: isolateHistory.of('full'),
+  })
+  const gD = createAnnotationFromText(s3.doc, { from: 0, to: 1, note: '采纳后新增', id: 'rp_gD' })
+  d3({ effects: setAnnotationsEffect.of([...s3.field(redPenState), gD]) })
+
+  assert.equal(undo({ state: s3, dispatch: d3 }), true)
+  assert.equal(s3.doc.toString(), 'Xhello world')
+  assert.ok(s3.field(redPenState).some((x) => x.id === 'rp_gA' && x.replacement === 'HI'))
+  assert.ok(s3.field(redPenState).some((x) => x.id === 'rp_gD' && x.note === '采纳后新增'))
+  assert.equal(redo({ state: s3, dispatch: d3 }), true)
+  assert.equal(s3.doc.toString(), 'XHI world')
+  assert.ok(!s3.field(redPenState).some((x) => x.id === 'rp_gA'))
+  assert.ok(s3.field(redPenState).some((x) => x.id === 'rp_gD' && x.note === '采纳后新增'))
+})
+
+test('#54 views/reader-annotations: 跨粗体/斜体/行内代码/链接/删除线选区精准映射不误落第二处，半截跨格式返回 ambiguous，且第二处正常标注采纳', () => {
+  // 1. #54 复现用例：跨粗体“重要**事项**” + 后文纯文本“后面重要事项。”
+  const boldCross = '重要**事项**在前。\n\n后面重要事项。'
+  const hit1 = locateQuoteInContent(boldCross, '重要事项', '', '在前。\n后面重要事项。', null, {
+    markdown: true,
+    occurrenceIndex: 0,
+    totalRenderedOccurrences: 2,
+  })
+  assert.deepEqual(hit1, { from: 0, to: 8, text: '重要事项' })
+  assert.equal(boldCross.slice(hit1.from, hit1.to), '重要**事项**')
+  // 采纳更改后生成干净 Markdown，不留孤立 **，第二处完全不受影响
+  const applied1 = boldCross.slice(0, hit1.from) + '核心任务' + boldCross.slice(hit1.to)
+  assert.equal(applied1, '核心任务在前。\n\n后面重要事项。')
+
+  // 选中第 2 处（纯文本）仍精准命中第 2 处（偏移 15-19）
+  const secondOff = boldCross.lastIndexOf('重要事项')
+  const hit2 = locateQuoteInContent(boldCross, '重要事项', '重要事项在前。\n后面', '。', null, {
+    markdown: true,
+    occurrenceIndex: 1,
+    totalRenderedOccurrences: 2,
+  })
+  assert.deepEqual(hit2, { from: secondOff, to: secondOff + 4, text: '重要事项' })
+  assert.equal(boldCross.slice(0, hit2.from) + '次要任务' + boldCross.slice(hit2.to), '重要**事项**在前。\n\n后面次要任务。')
+
+  // 无上下文也无序号时不得误落到第 2 处，应返回 ambiguous
+  assert.deepEqual(locateQuoteInContent(boldCross, '重要事项', '', ''), {
+    from: 0,
+    to: 0,
+    text: '重要事项',
+    ambiguous: true,
+  })
+
+  // 2. 斜体（* 与符合 CommonMark 边界规则的 _）、行内代码、链接（URL 含同名文字）、删除线与行内 HTML 均精准命中第 1 处且采纳后无残余标记
+  const formatCases = [
+    ['斜体 *', '重要*事项*在前。\n\n后面重要事项。', '重要事项', '重要*事项*', '在前。\n后面重要事项。', '重要事项在前。\n后面', '核心任务在前。\n\n后面重要事项。'],
+    ['斜体 _', '重要 _事项_ 在前。\n\n后面重要 事项。', '重要 事项', '重要 _事项_', ' 在前。\n后面重要 事项。', '重要 事项 在前。\n后面', '核心任务 在前。\n\n后面重要 事项。'],
+    ['行内代码', '重要`事项`在前。\n\n后面重要事项。', '重要事项', '重要`事项`', '在前。\n后面重要事项。', '重要事项在前。\n后面', '核心任务在前。\n\n后面重要事项。'],
+    ['链接', '重要[事项](https://example.com/重要事项)在前。\n\n后面重要事项。', '重要事项', '重要[事项](https://example.com/重要事项)', '在前。\n后面重要事项。', '重要事项在前。\n后面', '核心任务在前。\n\n后面重要事项。'],
+    ['删除线', '重要~~事项~~在前。\n\n后面重要事项。', '重要事项', '重要~~事项~~', '在前。\n后面重要事项。', '重要事项在前。\n后面', '核心任务在前。\n\n后面重要事项。'],
+    ['行内 HTML', '重要<b>事项</b>在前。\n\n后面重要事项。', '重要事项', '重要<b>事项</b>', '在前。\n后面重要事项。', '重要事项在前。\n后面', '核心任务在前。\n\n后面重要事项。'],
+  ]
+  for (const [label, md, selected, expectedRaw, afterCtx1, beforeCtx2, expectedAfterApply] of formatCases) {
+    const firstHit = locateQuoteInContent(md, selected, '', afterCtx1, null, {
+      markdown: true,
+      occurrenceIndex: 0,
+      totalRenderedOccurrences: 2,
+    })
+    assert.equal(firstHit.ambiguous, undefined, `${label} 应能精准定位第 1 处`)
+    assert.equal(md.slice(firstHit.from, firstHit.to), expectedRaw, `${label} 应完整包含行内格式起止标记`)
+    assert.equal(md.slice(0, firstHit.from) + '核心任务' + md.slice(firstHit.to), expectedAfterApply)
+
+    const plainPos = md.lastIndexOf(selected)
+    const secondHit = locateQuoteInContent(md, selected, beforeCtx2, '。', null, {
+      markdown: true,
+      occurrenceIndex: 1,
+      totalRenderedOccurrences: 2,
+    })
+    assert.deepEqual(secondHit, { from: plainPos, to: plainPos + selected.length, text: selected }, `${label} 第 2 处应正常定位`)
+  }
+
+  // 3. 半截切开格式标记（重要**事项说明** 中仅选中“重要事项”）：不得破坏格式留孤立 **，更不得误落第 2 处
+  const partialCross = '重要**事项说明**在前。\n\n后面重要事项。'
+  const partialHit = locateQuoteInContent(partialCross, '重要事项', '', '说明在前。\n后面重要事项。', null, {
+    markdown: true,
+    occurrenceIndex: 0,
+    totalRenderedOccurrences: 2,
+  })
+  assert.deepEqual(partialHit, { from: 0, to: 0, text: '重要事项', ambiguous: true })
+  // 同一文档中选中第 2 处无格式“重要事项”依然正常成功
+  const partialSecondOff = partialCross.lastIndexOf('重要事项')
+  const partialSecondHit = locateQuoteInContent(partialCross, '重要事项', '重要事项说明在前。\n后面', '。', null, {
+    markdown: true,
+    occurrenceIndex: 1,
+    totalRenderedOccurrences: 2,
+  })
+  assert.deepEqual(partialSecondHit, { from: partialSecondOff, to: partialSecondOff + 4, text: '重要事项' })
+
+  // 4. 非 Markdown / 唯一原始匹配但阅读页出现次数不一致且前后文不符时，返回 ambiguous 绝不猜错位置
+  assert.deepEqual(
+    locateQuoteInContent('开头不同。\n后面重要事项。', '重要事项', '', '在前。', null, {
+      markdown: false,
+      occurrenceIndex: 0,
+      totalRenderedOccurrences: 2,
+    }),
+    { from: 0, to: 0, text: '重要事项', ambiguous: true },
+  )
+
+  // 5. 多行 HTML 注释中的重复文字不干扰定位，且词中下划线 foo_bar_baz 保持原样可见
+  const commentMd = '<!--\n重要事项\n-->\n\n后面重要事项。'
+  const visibleOnly = commentMd.lastIndexOf('重要事项')
+  assert.deepEqual(
+    locateQuoteInContent(commentMd, '重要事项', '后面', '。', null, {
+      markdown: true,
+      occurrenceIndex: 0,
+      totalRenderedOccurrences: 1,
+    }),
+    { from: visibleOnly, to: visibleOnly + 4, text: '重要事项' },
+  )
+  const snakeMd = '变量 foo_bar_baz 说明'
+  assert.deepEqual(
+    locateQuoteInContent(snakeMd, 'foo_bar_baz', '变量 ', ' 说明', null, { markdown: true }),
+    { from: 3, to: 14, text: 'foo_bar_baz' },
+  )
+
+  // 6. 端到端 DOM 选区与阅读高亮验证：选中跨 <strong> 的第 1 处“重要事项” -> getReaderSelectionRange 命中 0..8，
+  // 且 applyReaderAnnotations 把红笔高亮准确画在第 1 行而非第 2 处
+  const prevDoc = globalThis.document
+  const prevNF = globalThis.NodeFilter
+  const makeTextNode = (value) => ({
+    nodeType: 3,
+    nodeValue: value,
+    parentElement: { closest: () => null },
+    parentNode: null,
+    splitText(offset) {
+      const rest = makeTextNode(this.nodeValue.slice(offset))
+      this.nodeValue = this.nodeValue.slice(0, offset)
+      rest.parentNode = this.parentNode
+      if (this.parentNode) {
+        const idx = this.parentNode.children.indexOf(this)
+        this.parentNode.children.splice(idx + 1, 0, rest)
+      }
+      return rest
+    },
+  })
+  const makeEl = (tag, children = []) => {
+    const elNode = {
+      nodeType: 1,
+      tagName: tag.toUpperCase(),
+      className: '',
+      dataset: {},
+      title: '',
+      children: [...children],
+      parentNode: null,
+      append(child) {
+        child.parentNode = this
+        this.children.push(child)
+      },
+      insertBefore(newNode, refNode) {
+        newNode.parentNode = this
+        const idx = this.children.indexOf(refNode)
+        if (idx >= 0) this.children.splice(idx, 0, newNode)
+        else this.children.push(newNode)
+      },
+      contains(target) {
+        return target === this || this.children.some((c) => c === target || c.contains?.(target))
+      },
+      querySelector: () => null,
+      querySelectorAll(sel) {
+        if (sel === 'mark.redpen-mark') {
+          const out = []
+          const walk = (n) => {
+            for (const c of n.children ?? []) {
+              if (c.tagName === 'MARK') out.push(c)
+              walk(c)
+            }
+          }
+          walk(this)
+          return out
+        }
+        return []
+      },
+    }
+    for (const c of elNode.children) c.parentNode = elNode
+    return elNode
+  }
+
+  const n1 = makeTextNode('重要')
+  const n2 = makeTextNode('事项')
+  const n3 = makeTextNode('在前。\n')
+  const strongEl = makeEl('strong', [n2])
+  const p1 = makeEl('p', [n1, strongEl, n3])
+  const n4 = makeTextNode('后面重要事项。')
+  const p2 = makeEl('p', [n4])
+  const readerDom = makeEl('article', [p1, p2])
+
+  const collectTextNodes = (root) => {
+    const out = []
+    const walk = (n) => {
+      for (const c of n.children ?? []) {
+        if (c.nodeType === 3) out.push(c)
+        else walk(c)
+      }
+    }
+    walk(root)
+    return out
+  }
+
+  globalThis.NodeFilter = { SHOW_TEXT: 4 }
+  globalThis.document = {
+    createElement: (tag) => makeEl(tag),
+    createTreeWalker(root) {
+      const nodes = collectTextNodes(root)
+      let i = 0
+      return { nextNode: () => nodes[i++] ?? null }
+    },
+    getSelection: () => ({
+      rangeCount: 1,
+      isCollapsed: false,
+      anchorNode: n1,
+      anchorOffset: 0,
+      focusNode: n2,
+      focusOffset: 2,
+      toString: () => '重要事项',
+      getRangeAt: () => ({ startContainer: n1, startOffset: 0, endContainer: n2, endOffset: 2 }),
+    }),
+  }
+
+  try {
+    const mdDoc = { reading: true, language: 'Markdown', content: toText(boldCross) }
+    const sel = getReaderSelectionRange(readerDom, mdDoc, null)
+    assert.deepEqual(sel, { from: 0, to: 8, text: '重要事项' })
+
+    const annCross = createAnnotationFromText(mdDoc.content, {
+      from: sel.from,
+      to: sel.to,
+      kind: 'replace',
+      replacement: '核心任务',
+      id: 'rp_cross_1',
+    })
+    assert.equal(annCross.quote, '重要**事项**')
+    applyReaderAnnotations(readerDom, [annCross])
+    assert.equal(p1.children[0]?.tagName, 'MARK', '第 1 行“重要”应被红笔高亮')
+    assert.equal(strongEl.children[0]?.tagName, 'MARK', '第 1 行加粗“事项”应被红笔高亮')
+    assert.equal(p2.children[0], n4, '第 2 处“后面重要事项。”不得被误标')
   } finally {
     if (prevDoc === undefined) delete globalThis.document
     else globalThis.document = prevDoc

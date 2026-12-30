@@ -1694,9 +1694,164 @@ test('#41 另存为覆盖已打开文件：原标签干净直接关闭，原标�
     assert.equal(workspace.docs.length, 2)
     assert.equal(isDirty(docA), false)
     assert.equal(isDirty(docB), true)
-    assert.equal(docB.modTime, null)
+    assert.equal(docB.modTime, 100)
+    assert.equal(docB.overwrittenByOtherTab, true)
     assert.equal(docB.content.toString(), '乙的未保存改动')
     assert.ok(notices.some((m) => m.includes('b.txt') && m.includes('未保存')))
+  }
+})
+
+test('#55 另存为覆盖已打开脏标签后，旧标签再次 Ctrl+S 必先询问（含同 modTime 与空 modTime），普通/首次保存无多余询问', async () => {
+  // 1. 常规场景（modTime 100 -> 300）：取消则磁盘与两标签均不变；确认“仍然保存”才覆盖并关闭干净的 docA
+  {
+    let diskContent = '乙原内容'
+    let diskMod = 100
+    const prompts = []
+    const requests = []
+    let nextChoice = 'cancel'
+    const platform = {
+      load: async () => null,
+      store: async () => {},
+      saveFile: async (req) => {
+        requests.push(req)
+        diskContent = new TextDecoder().decode(req.bytes)
+        diskMod = req.saveAs ? 300 : 400
+        return { name: 'b.md', path: 'C:\\dir\\b.md', modTime: diskMod, conflict: false }
+      },
+    }
+    const workspace = createWorkspace()
+    const files = createFiles({
+      workspace,
+      platform,
+      confirm: async (dialog) => { prompts.push(dialog); return nextChoice },
+      notify: () => {},
+    })
+    files.openLoaded([
+      { name: 'a.md', path: 'C:\\dir\\a.md', bytes: encode('甲新内容', 'utf-8', '\n'), modTime: 100 },
+      { name: 'b.md', path: 'C:\\dir\\b.md', bytes: encode('乙原内容', 'utf-8', '\n'), modTime: 100 },
+    ])
+    const [docA, docB] = workspace.docs
+    workspace.update(docB, { content: Text.of(['乙未保存修改']) })
+
+    // a.md 另存为 b.md
+    assert.equal(await files.save(docA, { saveAs: true }), true)
+    assert.equal(diskContent, '甲新内容')
+    assert.equal(docB.modTime, 100)
+    assert.equal(docB.overwrittenByOtherTab, true)
+    assert.equal(requests.length, 1)
+
+    // 切到旧 b.md 标签按 Ctrl+S -> 弹出询问，选取消后磁盘与两标签均不变
+    nextChoice = 'cancel'
+    assert.equal(await files.save(docB), false)
+    assert.equal(prompts.length, 1)
+    assert.match(prompts[0].title, /b\.md.*覆盖/)
+    assert.equal(requests.length, 1, '取消时不得发起任何写入请求')
+    assert.equal(diskContent, '甲新内容')
+    assert.equal(workspace.docs.length, 2)
+    assert.equal(docB.overwrittenByOtherTab, true)
+
+    // 再次按 Ctrl+S 并选“仍然保存” -> 强制覆盖并清除冲突标记，关闭干净的 docA
+    nextChoice = 'overwrite'
+    assert.equal(await files.save(docB), true)
+    assert.equal(prompts.length, 2)
+    assert.equal(requests.length, 2)
+    assert.equal(requests[1].expectedModTime, 100)
+    assert.equal(requests[1].force, true)
+    assert.equal(diskContent, '乙未保存修改')
+    assert.equal(docB.overwrittenByOtherTab, false)
+    assert.equal(workspace.docs.length, 1)
+    assert.equal(workspace.docs[0], docB)
+  }
+
+  // 1b. 覆盖后尚未保存就重启恢复草稿，重启后按 Ctrl+S 仍弹出询问
+  {
+    const storage = {}
+    const prompts = []
+    const platform = {
+      load: async (k) => (k in storage ? JSON.parse(storage[k]) : null),
+      store: async (k, v) => { storage[k] = JSON.stringify(v) },
+      saveFile: async () => ({ name: 'b.md', path: 'C:\\dir\\b.md', modTime: 300, conflict: false }),
+    }
+    const ws1 = createWorkspace()
+    const files1 = createFiles({ workspace: ws1, platform, confirm: async () => 'cancel', notify: () => {} })
+    const drafts1 = createDrafts({ workspace: ws1, platform, notify: () => {} })
+    ws1.addBlank()
+    files1.openLoaded([
+      { name: 'a.md', path: 'C:\\dir\\a.md', bytes: encode('甲', 'utf-8', '\n'), modTime: 100 },
+      { name: 'b.md', path: 'C:\\dir\\b.md', bytes: encode('乙', 'utf-8', '\n'), modTime: 100 },
+    ])
+    const [docA, docB] = ws1.docs
+    ws1.update(docB, { content: Text.of(['乙草稿']) })
+    assert.equal(await files1.save(docA, { saveAs: true }), true)
+    await drafts1.flush()
+
+    const ws2 = createWorkspace()
+    const drafts2 = createDrafts({ workspace: ws2, platform, notify: () => {} })
+    await drafts2.restore()
+    const restoredB = ws2.docs.find((d) => isDirty(d))
+    assert.equal(restoredB.overwrittenByOtherTab, true)
+    const files2 = createFiles({
+      workspace: ws2,
+      platform,
+      confirm: async (dialog) => { prompts.push(dialog); return 'cancel' },
+      notify: () => {},
+    })
+    assert.equal(await files2.save(restoredB), false)
+    assert.equal(prompts.length, 1)
+  }
+
+  // 2. 边界场景：原标签 modTime 与新文件恰好相同（100 vs 100）或原本为 null，均必须询问
+  for (const [origMod, savedMod] of [[100, 100], [null, 300], [null, null]]) {
+    const prompts = []
+    let saveCalls = 0
+    const platform = {
+      load: async () => null,
+      store: async () => {},
+      saveFile: async () => {
+        saveCalls++
+        return { name: 'b.md', path: 'C:\\dir\\b.md', modTime: savedMod, conflict: false }
+      },
+    }
+    const workspace = createWorkspace()
+    const files = createFiles({
+      workspace,
+      platform,
+      confirm: async (dialog) => { prompts.push(dialog); return 'cancel' },
+      notify: () => {},
+    })
+    files.openLoaded([
+      { name: 'a.md', path: 'C:\\dir\\a.md', bytes: encode('甲', 'utf-8', '\n'), modTime: 100 },
+      { name: 'b.md', path: 'C:\\dir\\b.md', bytes: encode('乙', 'utf-8', '\n'), modTime: origMod },
+    ])
+    const [docA, docB] = workspace.docs
+    workspace.update(docB, { content: Text.of(['乙改动']) })
+    assert.equal(await files.save(docA, { saveAs: true }), true)
+    assert.equal(await files.save(docB), false)
+    assert.equal(prompts.length, 1, `origMod=${origMod}, savedMod=${savedMod} 时必须弹窗询问`)
+    assert.equal(saveCalls, 1)
+  }
+
+  // 3. 普通保存和未命名首次保存不出现任何多余询问
+  {
+    const prompts = []
+    const platform = {
+      load: async () => null,
+      store: async () => {},
+      saveFile: async (req) => ({ name: req.name, path: req.path || `C:\\dir\\${req.name}`, modTime: 200 }),
+    }
+    const workspace = createWorkspace()
+    const files = createFiles({
+      workspace,
+      platform,
+      confirm: async (dialog) => { prompts.push(dialog); return 'cancel' },
+      notify: () => {},
+    })
+    workspace.addBlank()
+    workspace.update(workspace.active, { content: Text.of(['首次保存']) })
+    assert.equal(await files.save(workspace.active), true)
+    workspace.update(workspace.active, { content: Text.of(['普通二次保存']) })
+    assert.equal(await files.save(workspace.active), true)
+    assert.equal(prompts.length, 0)
   }
 })
 

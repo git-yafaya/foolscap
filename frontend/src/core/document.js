@@ -121,6 +121,8 @@ function createDocument({
     promptedExternalModTime: null,
     // 标记磁盘原文件已被外部移动或删除，用于防重复提示与文件恢复后的状态还原。
     externalDeleted: false,
+    // 标记同路径文件已被另一标签页另存为/改名覆盖，保存前必须显式询问覆盖确认。
+    overwrittenByOtherTab: false,
     // 标记最近一次路径变化类型（'saveAs' | 'rename' | null），供红笔标注区分复制与移动。
     lastPathChangeKind: null,
     reading: false,
@@ -185,6 +187,9 @@ export function applyChange(doc, change) {
   ) {
     doc.renameDeclinedLanguage = undefined
   }
+  if (!('overwrittenByOtherTab' in change) && 'path' in change && doc.path !== before.path) {
+    doc.overwrittenByOtherTab = false
+  }
   return Object.fromEntries(Object.entries(doc).filter(([key, value]) => value !== before[key]))
 }
 
@@ -200,6 +205,7 @@ export function decodeAgain(doc, encoding) {
     eol,
     lossy,
     externalDeleted: false,
+    overwrittenByOtherTab: false,
     saved: { content, encoding, eol },
   }
 }
@@ -225,12 +231,13 @@ export function savedChange(doc, { saved, bytes }, { name, path, modTime = null 
     language,
     promptedExternalModTime: null,
     externalDeleted: false,
+    overwrittenByOtherTab: false,
     lastPathChangeKind: pathChangeKind,
   }
 }
 
 export function toDraft(doc, { omitCleanText = false } = {}) {
-  const { name, path, modTime, encoding, encodingPinned, eol, language, languagePinned, reading } = doc
+  const { name, path, modTime, encoding, encodingPinned, eol, language, languagePinned, reading, overwrittenByOtherTab } = doc
   const dirty = isDirty(doc)
   const text = omitCleanText && !dirty && path ? '' : doc.content.toString()
   const draft = {
@@ -248,6 +255,7 @@ export function toDraft(doc, { omitCleanText = false } = {}) {
     cursor: nonNegativeInt(doc.cursor),
     scrollTop: nonNegativeScroll(doc.scrollTop),
     readerPage: nonNegativeInt(doc.readerPage),
+    ...(overwrittenByOtherTab ? { overwrittenByOtherTab: true } : {}),
   }
   // 未存盘草稿的红笔标注随草稿一起持久化；有路径文件由 annotations.json 独立管理，不混入 drafts。
   if (!path && Array.isArray(doc.draftAnnotations) && doc.draftAnnotations.length > 0) {
@@ -263,6 +271,7 @@ export function fromDraft({
   encodingPinned = false,
   languagePinned = false,
   reading = false,
+  overwrittenByOtherTab = false,
   cursor = 0,
   scrollTop = 0,
   readerPage = 0,
@@ -279,7 +288,11 @@ export function fromDraft({
     scrollTop,
     readerPage,
   })
-  Object.assign(doc, { languagePinned, reading: Boolean(reading) && canRead(doc) })
+  Object.assign(doc, {
+    languagePinned,
+    reading: Boolean(reading) && canRead(doc),
+    overwrittenByOtherTab: Boolean(overwrittenByOtherTab),
+  })
   if (dirty) doc.saved = null
   return doc
 }

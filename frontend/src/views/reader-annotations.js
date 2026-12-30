@@ -1,4 +1,4 @@
-// 本模块负责阅读模式下的红笔高亮包裹、选区回映原文消歧、选区锚框定位与右键校对菜单。
+// 本模块负责阅读模式下的红笔高亮包裹、选区回映原文消歧（含跨格式投影映射）、选区锚框定位与右键校对菜单。
 import { MARKDOWN } from '../core/languages.js'
 import { matchFrontmatter } from '../core/markdown-tasks.js'
 import { openMenu } from '../ui/menu.js'
@@ -7,10 +7,18 @@ const MAX_READER_MARK_CHARS = 2_000_000
 const MAX_REPLACE_PREVIEW = 20
 const CONTEXT_WINDOW_CHARS = 32
 const SOURCE_CONTEXT_SLICE = 96
+const MAX_INLINE_DEPTH = 16
 
 const FENCE_OPEN_RE = /^[ \t]{0,3}(?:>[ \t]?)*[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/
 const FENCE_CLOSE_RE = /^[ \t]{0,3}(?:>[ \t]?)*[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/
 const REF_DEF_LINE_RE = /^[ \t]{0,3}\[[^\]\r\n]+\]:[ \t]*\S[^\r\n]*$/
+const TABLE_DELIM_LINE_RE = /^[ \t]*\|?[ \t:|-]+\|[ \t:|-]*$/
+const LINE_BLOCK_PREFIX_RE = /^(?:[ \t]{0,3}(?:>[ \t]?)+|[ \t]{0,3}#{1,6}[ \t]+|[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)/
+const WORD_CHAR_RE = /[\p{L}\p{N}]/u
+const ESCAPABLE_RE = /^[\\`*_{}[\]()#+\-.!~|<>]/
+const INLINE_HTML_OPEN_RE = /^<([a-zA-Z][a-zA-Z0-9-]*)(?:\s[^>\r\n]*)?>/
+const INLINE_HTML_VOID_RE = /^<(?:br|hr|img|input|wbr)(?:\s[^>\r\n]*)?\/?>/i
+const INLINE_HTML_CLOSE_RE = /^<\/([a-zA-Z][a-zA-Z0-9-]*)\s*>/
 
 /** 截断阅读模式行内改字预览并压平空白，避免角标过长破坏段落排版。 */
 function clipReplacement(text) {
@@ -59,6 +67,7 @@ function stripMarkdownContext(raw) {
     .replace(/^[ \t]*\|?[ \t:|-]+\|[ \t:|-]*$/gm, '')
     .replace(/!?\[([^\]\r\n]*)\]\([^)\r\n]*\)/g, '$1')
     .replace(/\]\([^)\r\n]*\)/g, '')
+    .replace(/<\/?[a-zA-Z][^>\r\n]*>/g, '')
     .replace(/^[ \t]{0,3}(?:>[ \t]?)+/gm, '')
     .replace(/^[ \t]{0,3}#{1,6}[ \t]+/gm, '')
     .replace(/^[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?/gm, '')
@@ -82,15 +91,345 @@ function commonPrefixLength(a, b) {
   return len
 }
 
-/** 扫描 Markdown 源码中在阅读模式下不可见的区间（YAML 头部、HTML 注释、链接目标 URL 与引用定义），避免重复文字误匹配到隐藏语法。 */
-function collectInvisibleMarkdownRanges(source, { stripFrontmatter = true } = {}) {
-  const ranges = []
-  const fmLen = stripFrontmatter ? matchFrontmatter(source).length : 0
-  if (fmLen > 0) ranges.push([0, fmLen])
+/** 查找未跨空行（\n\n）的配对闭合分隔符位置（用于 ** / * / __ / _ / ~~）。 */
+function findInlineDelimiterClose(source, start, limit, delim) {
+  const dLen = delim.length
+  const ch = delim[0]
+  let i = start
+  while (i + dLen <= limit) {
+    if (source[i] === '\\' && i + 1 < limit) {
+      i += 2
+      continue
+    }
+    if (source[i] === '`') {
+      let ticks = 1
+      while (i + ticks < limit && source[i + ticks] === '`') ticks++
+      const close = source.indexOf('`'.repeat(ticks), i + ticks)
+      if (close !== -1 && close < limit) {
+        i = close + ticks
+        continue
+      }
+      i += ticks
+      continue
+    }
+    if (source[i] === '\n' && (source[i + 1] === '\n' || (source[i + 1] === '\r' && source[i + 2] === '\n'))) {
+      return -1
+    }
+    if (source.startsWith(delim, i)) {
+      const prev = i > start ? source[i - 1] : ''
+      const prevIsSpace = !prev || /\s/.test(prev)
+      if (!prevIsSpace && i > start) {
+        if (ch !== '*' && ch !== '_' && ch !== '~') return i
+        let runStart = i
+        while (runStart > start && source[runStart - 1] === ch) runStart--
+        let runEnd = i + dLen
+        while (runEnd < limit && source[runEnd] === ch) runEnd++
+        const runLen = runEnd - runStart
+        const after = runEnd < limit ? source[runEnd] : ''
+        const intrawordUnderscore = ch === '_' && WORD_CHAR_RE.test(after)
+        if (!intrawordUnderscore) {
+          // 单星号/单下划线不误匹配成对双符，但三连符（*** / ___）可同时闭合内外层。
+          if (dLen === 1 && (runLen === 1 || runLen === 3)) return i
+          if (dLen === 2 && runLen === 2) return i
+          if (dLen === 2 && runLen === 3) return runEnd - 2
+          if (dLen === 3 && runLen >= 3) return i
+        }
+        i = runEnd
+        continue
+      }
+    }
+    i++
+  }
+  return -1
+}
 
-  // 先标记围栏代码块范围，代码块内的字符按原样显示，不做注释或链接剥离。
-  const fenced = []
+/** 查找 Markdown 链接/图片中 `[label]` 的配对 `]` 以及紧随其后的 `(url)` 或 `[ref]` 结尾偏移。 */
+function matchInlineLinkOrImage(source, start, limit) {
+  const isImage = source[start] === '!'
+  const openBracket = isImage ? start + 1 : start
+  if (source[openBracket] !== '[') return null
+
+  let depth = 1
+  let i = openBracket + 1
+  let closeBracket = -1
+  while (i < limit) {
+    if (source[i] === '\\' && i + 1 < limit) {
+      i += 2
+      continue
+    }
+    if (source[i] === '`') {
+      let ticks = 1
+      while (i + ticks < limit && source[i + ticks] === '`') ticks++
+      const close = source.indexOf('`'.repeat(ticks), i + ticks)
+      if (close !== -1 && close < limit) {
+        i = close + ticks
+        continue
+      }
+      i += ticks
+      continue
+    }
+    if (source[i] === '\n' && (source[i + 1] === '\n' || (source[i + 1] === '\r' && source[i + 2] === '\n'))) {
+      return null
+    }
+    if (source[i] === '[') depth++
+    else if (source[i] === ']') {
+      depth--
+      if (depth === 0) {
+        closeBracket = i
+        break
+      }
+    }
+    i++
+  }
+  if (closeBracket < 0) return null
+
+  const nextIdx = closeBracket + 1
+  // 内联目标 [label](url)
+  if (nextIdx < limit && source[nextIdx] === '(') {
+    let parenDepth = 1
+    let j = nextIdx + 1
+    while (j < limit && parenDepth > 0 && source[j] !== '\n' && source[j] !== '\r') {
+      if (source[j] === '\\' && j + 1 < limit) {
+        j += 2
+        continue
+      }
+      if (source[j] === '(') parenDepth++
+      else if (source[j] === ')') parenDepth--
+      j++
+    }
+    if (parenDepth === 0) {
+      return {
+        outerFrom: start,
+        outerTo: j,
+        innerFrom: openBracket + 1,
+        innerTo: closeBracket,
+      }
+    }
+  }
+
+  // 引用链接 [label][ref]
+  if (nextIdx < limit && source[nextIdx] === '[') {
+    let j = nextIdx + 1
+    while (j < limit && source[j] !== ']' && source[j] !== '\n' && source[j] !== '\r') {
+      if (source[j] === '\\' && j + 1 < limit) {
+        j += 2
+        continue
+      }
+      j++
+    }
+    if (j < limit && source[j] === ']') {
+      return {
+        outerFrom: start,
+        outerTo: j + 1,
+        innerFrom: openBracket + 1,
+        innerTo: closeBracket,
+      }
+    }
+  }
+
+  return null
+}
+
+/** 检查当前行内是否存在未在本行闭合的 HTML 注释起点（跳过行内代码 `...`），无则返回 -1。 */
+function findUnclosedHtmlComment(source, from, to) {
+  let i = from
+  while (i < to) {
+    if (source[i] === '`') {
+      let ticks = 1
+      while (i + ticks < to && source[i + ticks] === '`') ticks++
+      const close = source.indexOf('`'.repeat(ticks), i + ticks)
+      i = close !== -1 && close + ticks <= to ? close + ticks : i + ticks
+      continue
+    }
+    if (source.startsWith('<!--', i)) {
+      const close = source.indexOf('-->', i + 4)
+      if (close === -1 || close + 3 > to) return i
+      i = close + 3
+      continue
+    }
+    i++
+  }
+  return -1
+}
+
+/**
+ * 将 Markdown 源码投影为“阅读模式可见文本 + 逐字符源码偏移 + 完整行内格式跨度表”，
+ * 用于精确支持跨粗体、斜体、删除线、行内代码、链接与行内 HTML 标签的选区定位与安全替换。
+ */
+function projectVisibleMarkdown(source, { stripFrontmatter = true } = {}) {
+  const fmLen = stripFrontmatter ? matchFrontmatter(source).length : 0
+  const chars = []
+  const charSrcIndex = []
+  const inlineSpans = []
+
+  const emitChar = (ch, srcIdx) => {
+    chars.push(ch)
+    charSrcIndex.push(srcIdx)
+  }
+
+  const projectInline = (from, to, depth) => {
+    let i = from
+    while (i < to) {
+      const ch = source[i]
+
+      // 1. HTML 注释完全不可见
+      if (ch === '<' && source.startsWith('<!--', i)) {
+        const end = source.indexOf('-->', i + 4)
+        i = end !== -1 && end + 3 <= to ? end + 3 : to
+        continue
+      }
+
+      // 2. 反斜杠转义：反斜杠本身不可见，紧随符号可见
+      if (ch === '\\' && i + 1 < to && ESCAPABLE_RE.test(source[i + 1])) {
+        const visStart = chars.length
+        emitChar(source[i + 1], i + 1)
+        inlineSpans.push({ outerFrom: i, outerTo: i + 2, visStart, visEnd: chars.length })
+        i += 2
+        continue
+      }
+
+      // 3. 行内代码 `...`（跳过内部格式解析，遵循 CommonMark 单空格剥离）
+      if (ch === '`') {
+        let ticks = 1
+        while (i + ticks < to && source[i + ticks] === '`') ticks++
+        const delim = '`'.repeat(ticks)
+        let close = source.indexOf(delim, i + ticks)
+        while (close !== -1 && close + ticks <= to) {
+          if (source[close - 1] !== '`' && source[close + ticks] !== '`') break
+          close = source.indexOf(delim, close + 1)
+        }
+        if (close !== -1 && close + ticks <= to && !source.slice(i + ticks, close).includes('\n\n')) {
+          let innerFrom = i + ticks
+          let innerTo = close
+          if (
+            innerTo - innerFrom >= 2 &&
+            source[innerFrom] === ' ' &&
+            source[innerTo - 1] === ' ' &&
+            source.slice(innerFrom, innerTo).trim() !== ''
+          ) {
+            innerFrom += 1
+            innerTo -= 1
+          }
+          const visStart = chars.length
+          for (let k = innerFrom; k < innerTo; k++) {
+            if (source[k] === '\r') continue
+            emitChar(source[k], k)
+          }
+          if (chars.length > visStart) {
+            inlineSpans.push({ outerFrom: i, outerTo: close + ticks, visStart, visEnd: chars.length })
+          }
+          i = close + ticks
+          continue
+        }
+        for (let k = 0; k < ticks; k++) emitChar('`', i + k)
+        i += ticks
+        continue
+      }
+
+      // 4. 链接与图片 [label](url) / ![alt](url) / [label][ref]
+      if (depth < MAX_INLINE_DEPTH && (ch === '[' || (ch === '!' && source[i + 1] === '['))) {
+        const link = matchInlineLinkOrImage(source, i, to)
+        if (link) {
+          const visStart = chars.length
+          projectInline(link.innerFrom, link.innerTo, depth + 1)
+          if (chars.length > visStart) {
+            inlineSpans.push({
+              outerFrom: link.outerFrom,
+              outerTo: link.outerTo,
+              visStart,
+              visEnd: chars.length,
+            })
+          }
+          i = link.outerTo
+          continue
+        }
+      }
+
+      // 5. 成对格式符 *** / ___ / ** / __ / ~~ / * / _
+      if (depth < MAX_INLINE_DEPTH && (ch === '*' || ch === '_' || ch === '~')) {
+        let run = 1
+        while (i + run < to && source[i + run] === ch && run < 3) run++
+        const prev = i > from ? source[i - 1] : ''
+        const next = i + run < to ? source[i + run] : ''
+        const validOpener =
+          (ch !== '~' || run === 2) &&
+          Boolean(next) &&
+          !/\s/.test(next) &&
+          !(ch === '_' && WORD_CHAR_RE.test(prev))
+
+        if (validOpener) {
+          const delim = ch.repeat(run)
+          const close = findInlineDelimiterClose(source, i + run, to, delim)
+          if (close > i + run) {
+            const visStart = chars.length
+            projectInline(i + run, close, depth + 1)
+            if (chars.length > visStart) {
+              inlineSpans.push({
+                outerFrom: i,
+                outerTo: close + run,
+                visStart,
+                visEnd: chars.length,
+              })
+            }
+            i = close + run
+            continue
+          }
+        }
+      }
+
+      // 6. 行内 HTML 标签（成对标签记录为格式跨度，空标签直接跳过）
+      if (depth < MAX_INLINE_DEPTH && ch === '<') {
+        const slice = source.slice(i, Math.min(to, i + 128))
+        const voidMatch = INLINE_HTML_VOID_RE.exec(slice)
+        if (voidMatch) {
+          i += voidMatch[0].length
+          continue
+        }
+        const openMatch = INLINE_HTML_OPEN_RE.exec(slice)
+        if (openMatch) {
+          const tagName = openMatch[1]
+          const tagEnd = i + openMatch[0].length
+          const closeRe = new RegExp(`</${tagName}\\s*>`, 'i')
+          const closeMatch = closeRe.exec(source.slice(tagEnd, to))
+          if (closeMatch) {
+            const closeStart = tagEnd + closeMatch.index
+            const closeEnd = closeStart + closeMatch[0].length
+            const visStart = chars.length
+            projectInline(tagEnd, closeStart, depth + 1)
+            if (chars.length > visStart) {
+              inlineSpans.push({ outerFrom: i, outerTo: closeEnd, visStart, visEnd: chars.length })
+            }
+            i = closeEnd
+            continue
+          }
+          i = tagEnd
+          continue
+        }
+        const closeTagMatch = INLINE_HTML_CLOSE_RE.exec(slice)
+        if (closeTagMatch) {
+          i += closeTagMatch[0].length
+          continue
+        }
+      }
+
+      if (ch === '\r') {
+        i++
+        continue
+      }
+      // 表格竖线分隔符不进入可见文本
+      if (ch === '|') {
+        i++
+        continue
+      }
+
+      emitChar(ch, i)
+      i++
+    }
+  }
+
+  // 按行切分处理块级结构（围栏代码块、多行 HTML 注释、引用定义、表格分隔行、行首块标记），其余正文走行内投影。
   let openFence = null
+  let inHtmlComment = false
   let pos = fmLen
   while (pos < source.length) {
     let nl = source.indexOf('\n', pos)
@@ -101,88 +440,116 @@ function collectInvisibleMarkdownRanges(source, { stripFrontmatter = true } = {}
     if (openFence) {
       const closeMatch = FENCE_CLOSE_RE.exec(line)
       if (closeMatch && closeMatch[1][0] === openFence.char && closeMatch[1].length >= openFence.len) {
-        fenced.push([openFence.from, nextPos])
         openFence = null
+        pos = nextPos
+        continue
       }
+      for (let k = pos; k < lineEnd; k++) emitChar(source[k], k)
+      if (nl !== -1) emitChar('\n', nl)
+      pos = nextPos
+      continue
+    }
+
+    if (inHtmlComment) {
+      const closeIdx = line.indexOf('-->')
+      if (closeIdx === -1) {
+        pos = nextPos
+        continue
+      }
+      inHtmlComment = false
+      const afterComment = pos + closeIdx + 3
+      if (afterComment < lineEnd) projectInline(afterComment, lineEnd, 0)
+      if (nl !== -1) emitChar('\n', nl)
       pos = nextPos
       continue
     }
 
     const openMatch = FENCE_OPEN_RE.exec(line)
     if (openMatch && !(openMatch[1][0] === '`' && openMatch[2].includes('`'))) {
-      openFence = { from: pos, char: openMatch[1][0], len: openMatch[1].length }
+      openFence = { char: openMatch[1][0], len: openMatch[1].length }
       pos = nextPos
       continue
     }
 
-    if (REF_DEF_LINE_RE.test(line)) {
-      ranges.push([pos, nextPos])
+    if (REF_DEF_LINE_RE.test(line) || TABLE_DELIM_LINE_RE.test(line)) {
+      pos = nextPos
+      continue
     }
+
+    let lineStart = pos
+    // 跳过行首引用/标题/列表/任务复选框等块级语法前缀（支持嵌套如 `> - [ ] `）
+    while (lineStart < lineEnd) {
+      const pm = LINE_BLOCK_PREFIX_RE.exec(source.slice(lineStart, lineEnd))
+      if (!pm || !pm[0].length) break
+      lineStart += pm[0].length
+    }
+
+    // 标题行尾部的可选闭合 # 号不显示
+    let effectiveEnd = lineEnd
+    if (/^[ \t]{0,3}#{1,6}[ \t]+/.test(line)) {
+      const trail = /[ \t]+#+[ \t]*$/.exec(source.slice(lineStart, lineEnd))
+      if (trail) effectiveEnd -= trail[0].length
+    }
+
+    // 检测当前行是否开启了未在本行闭合的多行 HTML 注释（忽略行内代码中的 `<!--`）。
+    const openComment = findUnclosedHtmlComment(source, lineStart, effectiveEnd)
+    if (openComment >= 0) {
+      if (openComment > lineStart) projectInline(lineStart, openComment, 0)
+      inHtmlComment = true
+      pos = nextPos
+      continue
+    }
+
+    projectInline(lineStart, effectiveEnd, 0)
+    if (nl !== -1) emitChar('\n', nl)
     pos = nextPos
   }
-  if (openFence) fenced.push([openFence.from, source.length])
 
-  const inRanges = (index, list) => list.some(([a, b]) => index >= a && index < b)
-
-  // 标记非代码块内的 HTML 注释与内联链接/图片目标 (...url...)。
-  let i = fmLen
-  while (i < source.length) {
-    if (inRanges(i, fenced)) {
-      const hit = fenced.find(([a, b]) => i >= a && i < b)
-      i = hit ? hit[1] : i + 1
-      continue
-    }
-    // 跳过行内代码 `...`，防止误把代码里的 ](...) 当作 Markdown 链接。
-    if (source[i] === '`') {
-      let ticks = 1
-      while (source[i + ticks] === '`') ticks++
-      const close = source.indexOf('`'.repeat(ticks), i + ticks)
-      i = close !== -1 ? close + ticks : i + ticks
-      continue
-    }
-    if (source.startsWith('<!--', i)) {
-      const end = source.indexOf('-->', i + 4)
-      const closeAt = end !== -1 ? end + 3 : source.length
-      ranges.push([i, closeAt])
-      i = closeAt
-      continue
-    }
-    if (source[i] === ']' && source[i + 1] === '(') {
-      let depth = 1
-      let j = i + 2
-      while (j < source.length && depth > 0 && source[j] !== '\n' && source[j] !== '\r') {
-        if (source[j] === '\\' && j + 1 < source.length) {
-          j += 2
-          continue
-        }
-        if (source[j] === '(') depth++
-        else if (source[j] === ')') depth--
-        j++
-      }
-      if (depth === 0) {
-        ranges.push([i + 1, j])
-        i = j
-        continue
-      }
-    }
-    i++
+  return {
+    visibleText: chars.join(''),
+    charSrcIndex: Int32Array.from(charSrcIndex),
+    inlineSpans,
   }
-
-  return ranges
 }
 
-function overlapsRange(from, to, ranges) {
-  for (const [a, b] of ranges) {
-    if (from < b && to > a) return true
+/**
+ * 将可见文本中的选区 `[visStart, visEnd)` 映射回安全、完整的 Markdown 原文区间：
+ * - 完全落在某个格式跨度内：保持内层偏移，替换时保留外层格式；
+ * - 跨过并完整包含整个格式跨度：向外扩展至该跨度的起止标记，保证“采纳更改”不遗留孤立标记；
+ * - 仅切开某个格式跨度的一半：标记 `partialFormat: true`，交由调用方返回 `ambiguous` 防止破坏原文格式。
+ */
+function mapVisibleRangeToSource(projection, visStart, visEnd) {
+  const { charSrcIndex, inlineSpans } = projection
+  let from = charSrcIndex[visStart]
+  let to = charSrcIndex[visEnd - 1] + 1
+  let partialFormat = false
+
+  for (const span of inlineSpans) {
+    if (span.visEnd <= visStart || span.visStart >= visEnd) continue
+    // 1. 选区完全落在跨度内部（含恰好等于该跨度全部内容）：保留外层格式符号不动
+    if (span.visStart <= visStart && visEnd <= span.visEnd) continue
+    // 2. 选区跨过边界并完整覆盖该跨度：扩展以包含起止格式标记，避免采纳后留下孤立标记
+    if (visStart <= span.visStart && span.visEnd <= visEnd) {
+      if (span.outerFrom < from) from = span.outerFrom
+      if (span.outerTo > to) to = span.outerTo
+      continue
+    }
+    // 3. 选区半截切开格式标记，无法在不留残余标记且不误删未选文字的前提下安全映射
+    partialFormat = true
   }
-  return false
+
+  return { from, to, partialFormat }
 }
 
-/** 在纯文本串中查找最贴合 prefix/suffix 且优先不早于 cursor 的目标匹配位置（兼容 Markdown 格式标记差异）。 */
+/** 在纯文本串中查找最贴合 prefix/suffix 且优先不早于 cursor 的目标匹配位置（兼容跨格式 quote 与 Markdown 标记差异）。 */
 function findReaderQuoteMatch(fullText, annotation, cursor) {
   const candidates = [annotation.quote]
   const collapsed = annotation.quote.replace(/\s+/g, ' ').trim()
   if (collapsed && collapsed !== annotation.quote) candidates.push(collapsed)
+  const stripped = stripMarkdownContext(annotation.quote).replace(/\s+/g, ' ').trim()
+  if (stripped && !candidates.includes(stripped)) candidates.push(stripped)
+  const compactStripped = compactText(stripMarkdownContext(annotation.quote))
+  if (compactStripped && !candidates.includes(compactStripped)) candidates.push(compactStripped)
 
   const targetBefore = compactText(stripMarkdownContext(annotation.prefix ?? ''))
   const targetAfter = compactText(stripMarkdownContext(annotation.suffix ?? ''))
@@ -297,9 +664,26 @@ export function applyReaderAnnotations(reader, list) {
   }
 }
 
+/** 核对单一候选在渲染出现次数不一致时是否真正匹配前后文，避免跨格式选区误落到另一处无格式文字。 */
+function singleCandidateMatchesContext(cand, contextBefore, contextAfter, targetBefore, targetAfter) {
+  if (!contextBefore && !contextAfter) return false
+  if (targetBefore) {
+    const rawOk = Boolean(contextBefore) && cand.rawBefore.endsWith(contextBefore)
+    const overlap = commonSuffixLength(cand.srcBefore, targetBefore)
+    if (!rawOk && overlap < Math.min(2, targetBefore.length)) return false
+  }
+  if (targetAfter) {
+    const rawOk = Boolean(contextAfter) && cand.rawAfter.startsWith(contextAfter)
+    const overlap = commonPrefixLength(cand.srcAfter, targetAfter)
+    if (!rawOk && overlap < Math.min(2, targetAfter.length)) return false
+  }
+  return true
+}
+
 /**
  * 将阅读页里选中的文本映射回文档原文的 [from, to] 偏移区间（分页大文档仅扫描当前页切片）。
- * 结合渲染前后文（忽略 Markdown 格式符）与 DOM 出现序号消歧；若仍无法唯一确定则返回 `{ from: 0, to: 0, text, ambiguous: true }`，绝不误改第一处。
+ * Markdown 模式下通过可见文本投影识别跨粗体、斜体、行内代码、链接与行内标签选区；
+ * 结合渲染前后文与 DOM 出现序号消歧，出现次数不一致或半截跨格式时绝不误改另一处，返回 `{ from: 0, to: 0, text, ambiguous: true }`。
  */
 export function locateQuoteInContent(
   content,
@@ -324,61 +708,98 @@ export function locateQuoteInContent(
       ? content.toString()
       : String(content)
 
-  const needle = source.includes(rawSelected) ? rawSelected : trimmed
-  const positions = []
-  let pos = source.indexOf(needle)
-  while (pos >= 0) {
-    positions.push(pos)
-    pos = source.indexOf(needle, pos + 1)
-  }
-  if (!positions.length) return null
-  if (positions.length === 1) {
-    return { from: baseOffset + positions[0], to: baseOffset + positions[0] + needle.length, text: needle }
-  }
-
   const isMarkdown = options?.markdown !== false
-  let candidates = positions
-  if (isMarkdown) {
-    const invisible = collectInvisibleMarkdownRanges(source, {
-      stripFrontmatter: !pageInfo?.paginated || pageInfo.page === 0,
-    })
-    const visible = positions.filter((p) => !overlapsRange(p, p + needle.length, invisible))
-    if (visible.length) candidates = visible
-  }
-  if (candidates.length === 1) {
-    return { from: baseOffset + candidates[0], to: baseOffset + candidates[0] + needle.length, text: needle }
-  }
-
   const targetBefore = compactText(contextBefore).slice(-CONTEXT_WINDOW_CHARS)
   const targetAfter = compactText(contextAfter).slice(0, CONTEXT_WINDOW_CHARS)
   const hasContext = Boolean(contextBefore || contextAfter)
+  const occIndex = options?.occurrenceIndex
+  const totalRendered = options?.totalRenderedOccurrences
+
+  let needle = trimmed
+  let candidates = []
+
+  if (isMarkdown) {
+    const projection = projectVisibleMarkdown(source, {
+      stripFrontmatter: !pageInfo?.paginated || pageInfo.page === 0,
+    })
+    const { visibleText } = projection
+    needle = visibleText.includes(rawSelected) ? rawSelected : trimmed
+    let at = visibleText.indexOf(needle)
+    while (at >= 0) {
+      const mapped = mapVisibleRangeToSource(projection, at, at + needle.length)
+      const rawBefore = source.slice(Math.max(0, mapped.from - SOURCE_CONTEXT_SLICE), mapped.from)
+      const rawAfter = source.slice(mapped.to, Math.min(source.length, mapped.to + SOURCE_CONTEXT_SLICE))
+      const srcBefore = compactText(visibleText.slice(Math.max(0, at - CONTEXT_WINDOW_CHARS * 2), at))
+      const srcAfter = compactText(
+        visibleText.slice(at + needle.length, Math.min(visibleText.length, at + needle.length + CONTEXT_WINDOW_CHARS * 2)),
+      )
+      candidates.push({
+        from: mapped.from,
+        to: mapped.to,
+        partialFormat: mapped.partialFormat,
+        rawBefore,
+        rawAfter,
+        srcBefore,
+        srcAfter,
+      })
+      at = visibleText.indexOf(needle, at + 1)
+    }
+  } else {
+    needle = source.includes(rawSelected) ? rawSelected : trimmed
+    let at = source.indexOf(needle)
+    while (at >= 0) {
+      const from = at
+      const to = at + needle.length
+      const rawBefore = source.slice(Math.max(0, from - SOURCE_CONTEXT_SLICE), from)
+      const rawAfter = source.slice(to, Math.min(source.length, to + SOURCE_CONTEXT_SLICE))
+      candidates.push({
+        from,
+        to,
+        partialFormat: false,
+        rawBefore,
+        rawAfter,
+        srcBefore: compactText(rawBefore),
+        srcAfter: compactText(rawAfter),
+      })
+      at = source.indexOf(needle, at + 1)
+    }
+  }
+
+  if (!candidates.length) return null
+
+  const finalizeCandidate = (cand) => {
+    if (!cand || cand.partialFormat) return { from: 0, to: 0, text: needle, ambiguous: true }
+    return { from: baseOffset + cand.from, to: baseOffset + cand.to, text: needle }
+  }
+
+  if (candidates.length === 1) {
+    const only = candidates[0]
+    if (only.partialFormat) return { from: 0, to: 0, text: needle, ambiguous: true }
+    // 阅读页出现次数多于原文命中次数时，必须核对前后文，防止跨格式选区误落到另一处无格式文字。
+    if (Number.isInteger(totalRendered) && totalRendered !== 1) {
+      if (!singleCandidateMatchesContext(only, contextBefore, contextAfter, targetBefore, targetAfter)) {
+        return { from: 0, to: 0, text: needle, ambiguous: true }
+      }
+    }
+    return finalizeCandidate(only)
+  }
 
   const scored = candidates.map((cand) => {
     let score = 0
-    if (contextBefore && source.slice(Math.max(0, cand - contextBefore.length), cand).endsWith(contextBefore)) {
+    if (contextBefore && cand.rawBefore.endsWith(contextBefore)) {
       score += 1000 + contextBefore.length
     }
-    if (
-      contextAfter &&
-      source.slice(cand + needle.length, cand + needle.length + contextAfter.length).startsWith(contextAfter)
-    ) {
+    if (contextAfter && cand.rawAfter.startsWith(contextAfter)) {
       score += 1000 + contextAfter.length
     }
-
     if (hasContext) {
-      const rawBefore = source.slice(Math.max(0, cand - SOURCE_CONTEXT_SLICE), cand)
-      const rawAfter = source.slice(cand + needle.length, Math.min(source.length, cand + needle.length + SOURCE_CONTEXT_SLICE))
-      const srcBefore = compactText(isMarkdown ? stripMarkdownContext(rawBefore) : rawBefore)
-      const srcAfter = compactText(isMarkdown ? stripMarkdownContext(rawAfter) : rawAfter)
+      if (targetBefore) score += commonSuffixLength(cand.srcBefore, targetBefore) * 4
+      else if (!cand.srcBefore) score += 2
 
-      if (targetBefore) score += commonSuffixLength(srcBefore, targetBefore) * 4
-      else if (!srcBefore) score += 2
-
-      if (targetAfter) score += commonPrefixLength(srcAfter, targetAfter) * 4
-      else if (!srcAfter) score += 2
+      if (targetAfter) score += commonPrefixLength(cand.srcAfter, targetAfter) * 4
+      else if (!cand.srcAfter) score += 2
     }
-
-    return { pos: cand, score }
+    return { cand, score }
   })
 
   let maxScore = -1
@@ -388,13 +809,10 @@ export function locateQuoteInContent(
   const winners = scored.filter((entry) => entry.score === maxScore)
 
   if (winners.length === 1 && maxScore > 0) {
-    const winPos = winners[0].pos
-    return { from: baseOffset + winPos, to: baseOffset + winPos + needle.length, text: needle }
+    return finalizeCandidate(winners[0].cand)
   }
 
   // 上下文仍并列或为空时，仅在渲染出现次数与可见原文出现次数严格一一对应时按出现序号定位。
-  const occIndex = options?.occurrenceIndex
-  const totalRendered = options?.totalRenderedOccurrences
   if (
     Number.isInteger(occIndex) &&
     Number.isInteger(totalRendered) &&
@@ -403,8 +821,8 @@ export function locateQuoteInContent(
     occIndex < candidates.length
   ) {
     const byOcc = candidates[occIndex]
-    if (maxScore <= 0 || winners.some((w) => w.pos === byOcc)) {
-      return { from: baseOffset + byOcc, to: baseOffset + byOcc + needle.length, text: needle }
+    if (maxScore <= 0 || winners.some((w) => w.cand === byOcc)) {
+      return finalizeCandidate(byOcc)
     }
   }
 

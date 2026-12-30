@@ -614,6 +614,37 @@ func TestResolveSymlinkWriteTargetAndSaveFilePreservesLinkPath(t *testing.T) {
 	}
 }
 
+func TestWriteFileAtomicRetainsTempWhenDstMissingOnReplaceFailure(t *testing.T) {
+	dir := t.TempDir()
+	dst := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(dst, []byte("orig"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var createdTmp string
+	_, err := writeFileAtomicWith(
+		dst,
+		[]byte("new-unsaved-text"),
+		func(src, d string) error {
+			createdTmp = src
+			_ = os.Remove(d)
+			return errors.New("simulated replace crash")
+		},
+		os.Lstat,
+	)
+	if err == nil {
+		t.Fatal("expected writeFileAtomicWith error")
+	}
+	formatted := formatSaveWriteError(dst, err)
+	if !strings.Contains(formatted.Error(), createdTmp) {
+		t.Fatalf("formatted error must include retained temp path %q, got %q", createdTmp, formatted.Error())
+	}
+	gotTmp, rerr := os.ReadFile(createdTmp)
+	if rerr != nil || string(gotTmp) != "new-unsaved-text" {
+		t.Fatalf("temp file must be retained on disk when dst is missing: got=%q err=%v", gotTmp, rerr)
+	}
+}
+
 func TestSaveFilePreservesSymlinkTarget(t *testing.T) {
 	realDir := filepath.Join(t.TempDir(), "real")
 	linkDir := filepath.Join(t.TempDir(), "links")
