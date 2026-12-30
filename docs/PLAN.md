@@ -21,7 +21,7 @@
 
 ## 当前进度
 
-Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，可执行文件 `build/bin/foolscap.exe` 已在 Windows 11 上构建并通过实测，并已在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布 `v0.1.0`–`v0.8.3` 预编译 Windows x64 安装包；浏览器预览模式继续保留可用。
+Windows 桌面端主体（第 1–3 步）及第 4 步自动检查已完成，可执行文件 `build/bin/foolscap.exe` 已在 Windows 11 上构建并通过实测，并已在 [GitHub Releases](https://github.com/git-yafaya/foolscap/releases) 发布 `v0.1.0`–`v0.8.4` 预编译 Windows x64 安装包；浏览器预览模式继续保留可用。
 
 - 桌面窗口：Wails v2.17.5 无边框窗口、自定义标题栏（左上角“打开 / 菜单”与多标签栏或单标签完整文件名 `#doc-title` 合一、右上角红笔按钮 `#redpen`、“编辑 / 阅读”切换、置顶按钮 `#pin` 与窗口按钮）、外部打开文件自动前台弹出激活（`AllowSetForegroundWindow` + Win32 `BringMainWindowToFront` 并聚焦编辑区）、标题栏空白处双击最大化 / 三击就近贴靠左或右半屏（还原最大化并按 DWM 扩展边框内缩补偿）、多窗口独立运行、与 `tabMode` 解耦的 `PrimaryWindowMutex` 主窗口互斥锁（运行时热切多/单标签仍保持单实例转发且仅唯一主窗口持有 `drafts.json`）与 `RunningInstanceMutex` 跨窗口运行态检测、高分屏清单与图标（`build/appicon.png`、`build/windows/icon.ico`）。
 - 文件读写与安全：原始字节读写（编码转换仅在 `core/encoding.js`）、超过 256 KB 的文件经 Wails 内部二进制流桥接（`GET /__foolscap_blob/<token>` 64 KB 缓冲区流式直读免百兆 Go 堆占用，`POST /__foolscap_upload/<token>` 大上传释放后防抖 `debug.FreeOSMemory()`）直传免 Base64 JSON IPC 膨胀、同目录临时文件 + `MoveFileEx` 原子保存、按当前语言自动匹配保存后缀（未命名文档 `Ctrl+S` 与另存为预填规范后缀，已保存文件手动切换语言后保存可一键安全重命名并校验同名覆盖）、切回窗口批量检查外部修改（`StatFiles`，未改动静默热重载、已改动单次询问保留或重载）、外部修改时间冲突提示与强制覆盖、单文件 100 MiB 上限；多窗口共享的偏好与红笔标注经 Win32 `StoreLockMutex` 跨进程原子增量合并（`PatchPreferences` / `PatchAnnotationsStore`），`annotations.json` 损坏时自动备份至 `annotations.corrupt-<时间戳>.json` 且读错时暂停写入保护原数据；超过 1600 万字符的已修改大文件跳过自动草稿 JSON 序列化并提醒及时保存。
@@ -221,7 +221,8 @@ frontend/
     - [`v0.8.0`](https://github.com/git-yafaya/foolscap/releases/tag/v0.8.0)：`foolscap-0.8.0-amd64-installer.exe`（13,912,064 B / 约 13.27 MiB，新增红笔 v2「划线 · 更改 · 备注」全流程与顶部/划词入口、`Ctrl+R` / `Ctrl+Shift+R` 与一键采纳更改、全量自定义快捷键设置弹窗，并加固多窗口跨进程原子合并存储、两阶段草稿交接、未存盘红笔持久化、100 MiB 折行行号对齐、光标/滚动/页码续读记忆及分页打印范围选择，关闭 Issues `#9`–`#17`）。
     - [`v0.8.1`](https://github.com/git-yafaya/foolscap/releases/tag/v0.8.1)：`foolscap-0.8.1-amd64-installer.exe`（13,957,632 B / 约 13.31 MiB，全面修复多窗口细粒度合并与配置/草稿损坏备份、符号链接与 NTFS 权限保留、UNC 探测与系统代理、红笔防丢与单事务撤销、多字重字体、轻量 `view_state` 续读、Markdown 阅读勾选/分页/打印与智能输入等 35 项问题，关闭 Issues `#18`–`#52`）。
     - [`v0.8.2`](https://github.com/git-yafaya/foolscap/releases/tag/v0.8.2)：`foolscap-0.8.2-amd64-installer.exe`（14,009,344 B / 约 13.36 MiB，加固应用内自动更新瞬态锁重试、两阶段刷盘/提权与 UAC 置顶避让、移动目录自动识别、脱权重启与 `update.log`，并修复 `ReplaceFileW` 故障数据保护、另存为覆盖冲突、红笔撤销防丢、阅读跨格式选区定位与 Windows UNC 路径统一及 `app/annotations-store.js` 拆分，关闭 Issues `#53`–`#57`）。
-    - [`v0.8.3`](https://github.com/git-yafaya/foolscap/releases/tag/v0.8.3)（最新）：`foolscap-0.8.3-amd64-installer.exe`（14,010,880 B / 约 13.36 MiB，重构主菜单为文件 / 查找与校对 / 视图与设置 / 关于 4 组 14 行无滚动条布局，新增「红笔 ›」「设置 ›」并将「自动换行」「显示行号」整合进「显示 ›」面板，打磨多子菜单悬停/斜穿/防误关与矮窗自适应滚动，并补全全局动态快捷键提示与「快捷键…」自定义绑定）。
+    - [`v0.8.3`](https://github.com/git-yafaya/foolscap/releases/tag/v0.8.3)：`foolscap-0.8.3-amd64-installer.exe`（14,010,880 B / 约 13.36 MiB，重构主菜单为文件 / 查找与校对 / 视图与设置 / 关于 4 组 14 行无滚动条布局，新增「红笔 ›」「设置 ›」并将「自动换行」「显示行号」整合进「显示 ›」面板，打磨多子菜单悬停/斜穿/防误关与矮窗自适应滚动，并补全全局动态快捷键提示与「快捷键…」自定义绑定）。
+    - [`v0.8.4`](https://github.com/git-yafaya/foolscap/releases/tag/v0.8.4)（最新）：`foolscap-0.8.4-amd64-installer.exe`（14,103,552 B / 约 13.45 MiB，新增编辑模式 `Ctrl+Click` 打开链接与本地 `.html#锚点` 浏览器渲染 / `.pdf#page=N` 跳页及媒体文件外部打开，并升级原生安装与卸载向导的 Windows 11 深色适配、覆盖升级识别、磁盘空间预检、运行警告自动消退、多行错误自适应、光标屏居中、路径复制及 `%LOCALAPPDATA%\Foolscap` 彻底清理）。
 - **待人工验证**：
   - 交互 GUI 手测：标题栏鼠标拖动与 Aero Snap 贴边、100% / 150% / 200% 多屏 DPI 跨屏拖动、微软拼音输入法候选框位置、资源管理器直接拖放文件到窗口。
   - 实机运行 `build/bin/foolscap-amd64-installer.exe` 验证安装流程、右键“打开方式”菜单、可选设为默认程序（含系统默认应用设置跳转与卸载恢复）与卸载向导（运行中拦截提示、默认保留草稿与勾选清理 `%AppData%\Foolscap`）；未签名程序可能触发 SmartScreen 警告，发布说明与 README 已写明。

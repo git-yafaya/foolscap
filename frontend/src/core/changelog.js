@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.8.3'
+export const CURRENT_VERSION = '0.8.4'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,47 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.8.4',
+    previousVersion: '0.8.3',
+    date: '2026-12-30',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.8.4`,
+    summary: [
+      '稿纸 0.8.4 新增编辑模式 Ctrl+Click 链接直达与本地 HTML 锚点 / PDF 页码外部打开能力，并全面升级原生安装与卸载向导的 Windows 11 深色适配、覆盖升级识别、空间预检与数据彻底清理体验。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、红笔标注、快捷键与字体缓存自动保留',
+            body: '覆盖安装或应用内更新升级后，未保存草稿、红笔标注、主题配色、双字体搭配及本地字体缓存均自动兼容并原样保留。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'feature',
+        label: '新功能与体验升级',
+        layout: 'cards',
+        items: [
+          {
+            title: '编辑模式 Ctrl+Click 打开链接与 HTML / PDF 锚点及页码直达',
+            body: '编辑区按住 `Ctrl` 悬停链接呈现手型光标与半透明下划线，点击直接打开行内/引用/自动链接、裸网址与 `#章节` 跳转且不误触多光标；阅读模式点击本地 `.html` 默认用系统浏览器当网页打开并保留 `#锚点`、`Ctrl+Click` 在稿纸中查看源码；支持直接打开本地 `.pdf`（含 `#page=N` 浏览器及主流阅读器跳页）与图片/Office/音视频，同时严格拦截危险可执行程序。',
+          },
+          {
+            title: '原生安装与卸载界面全面升级',
+            body: '跟随 Windows 11 系统深色模式实时切换配色；手动运行安装包自动识别已安装旧版（展示版本过渡提示、保留既有勾选项并切换为「立即升级 / 重新安装」）；实时显示目标磁盘可用空间与容量预检；卸载彻底清理覆盖 `%LOCALAPPDATA%\\Foolscap` 并估算个人数据体积；主程序关闭后运行提醒自动消失、多行报错动态撑高防裁切、光标所在屏幕居中并支持路径框 `Ctrl+C` 复制。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.8.3',
     previousVersion: '0.8.2',
