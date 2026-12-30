@@ -23,15 +23,28 @@ function svgEl(tag, attrs = {}, ...children) {
   return node
 }
 
-/** 创建 46×46 圆角稿纸图标，颜色随当前主题三色自适应。 */
+/** 创建 46×46 折角稿纸图标，颜色随当前主题三色自适应。 */
 function createEmblem() {
   const svg = svgEl(
     'svg',
     { viewBox: '0 0 64 64', class: 'about-emblem-svg', 'aria-hidden': 'true' },
-    svgEl('rect', { x: '2', y: '2', width: '60', height: '60', rx: '14', class: 'emblem-tile' }),
-    svgEl('path', { d: 'M15 22h34M15 32h34M15 42h34', class: 'emblem-grid' }),
-    svgEl('path', { d: 'M15 22h22M15 32h14', class: 'emblem-text' }),
-    svgEl('path', { d: 'M36 26.5v11', class: 'emblem-cursor' }),
+    svgEl('path', {
+      d: 'M17 5h25l13 13v33a8 8 0 0 1-8 8H17a8 8 0 0 1-8-8V13a8 8 0 0 1 8-8Z',
+      class: 'emblem-paper',
+    }),
+    svgEl('path', {
+      d: 'M42 5l13 13-.75.31H45a3.31 3.31 0 0 1-3.31-3.31V5.75Z',
+      class: 'emblem-flap',
+    }),
+    svgEl('path', {
+      d: 'M17 5.75h24.69l12.56 12.56V51A7.25 7.25 0 0 1 47 58.25H17A7.25 7.25 0 0 1 9.75 51V13A7.25 7.25 0 0 1 17 5.75ZM41.69 5.75V15A3.31 3.31 0 0 0 45 18.31h9.25',
+      class: 'emblem-border',
+    }),
+    svgEl('line', { x1: '18.6', y1: '22.3', x2: '20.9', y2: '22.3', class: 'emblem-lead' }),
+    svgEl('line', { x1: '29.6', y1: '22.3', x2: '37.7', y2: '22.3', class: 'emblem-title' }),
+    svgEl('line', { x1: '18.4', y1: '34', x2: '45.1', y2: '34', class: 'emblem-text' }),
+    svgEl('line', { x1: '18.4', y1: '45.5', x2: '30.3', y2: '45.5', class: 'emblem-text' }),
+    svgEl('line', { x1: '39', y1: '42.3', x2: '39', y2: '48.7', class: 'emblem-cursor' }),
   )
   return el('div', { className: 'about-emblem', aria: { hidden: 'true' } }, svg)
 }

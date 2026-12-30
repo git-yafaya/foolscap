@@ -127,7 +127,7 @@ type palette struct {
 	closeHoverInk      uint32
 	iconSheet          uint32
 	iconBorder         uint32
-	iconGrid           uint32
+	iconFlap           uint32
 	checkboxUncheckedB uint32
 	onPrimary          uint32
 	pillFill           uint32
@@ -167,9 +167,9 @@ var lightPalette = palette{
 	closeHoverFill:     0xFFF1DDD8,
 	closePressFill:     0xFFE6C8C0,
 	closeHoverInk:      0xFF8E3E31,
-	iconSheet:          0xFFEEF2EA,
-	iconBorder:         0x2E1D2B2A,
-	iconGrid:           0x732F7A5C,
+	iconSheet:          0xFFF3F6F1,
+	iconBorder:         0x521D2B2A,
+	iconFlap:           0xFFD7E5DD,
 	checkboxUncheckedB: 0xFFB6C2BC,
 	onPrimary:          0xFFF8FAF7,
 	pillFill:           0xFFE7ECE5,
@@ -210,8 +210,8 @@ var darkPalette = palette{
 	closePressFill:     0xFF5C2A24,
 	closeHoverInk:      0xFFF3BDB4,
 	iconSheet:          0xFF232D2A,
-	iconBorder:         0x38DBE4DF,
-	iconGrid:           0x6656BB8E,
+	iconBorder:         0x52DBE4DF,
+	iconFlap:           0xFF2B4239,
 	checkboxUncheckedB: 0xFF4A5A55,
 	onPrimary:          0xFFF5FAF7,
 	pillFill:           0xFF242E2C,

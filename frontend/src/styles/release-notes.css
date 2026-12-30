@@ -53,30 +53,43 @@
   stroke: none;
 }
 
-.release-emblem-svg .emblem-tile {
-  fill: color-mix(in oklab, var(--paper), var(--accent) 11%);
-  stroke: color-mix(in oklab, var(--paper), var(--accent) 28%);
-  stroke-width: 2;
+.release-emblem-svg .emblem-paper {
+  fill: var(--paper);
 }
 
-.release-emblem-svg .emblem-grid {
+.release-emblem-svg .emblem-flap {
+  fill: color-mix(in oklab, var(--paper), var(--accent) 15%);
+}
+
+.release-emblem-svg .emblem-border {
   fill: none;
-  stroke: color-mix(in oklab, transparent, var(--accent) 44%);
-  stroke-width: 2.5;
+  stroke: color-mix(in oklab, transparent, var(--ink) 32%);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.release-emblem-svg .emblem-lead {
+  stroke: var(--accent);
+  stroke-width: 4.2;
+  stroke-linecap: round;
+}
+
+.release-emblem-svg .emblem-title {
+  stroke: var(--ink);
+  stroke-width: 4.2;
   stroke-linecap: round;
 }
 
 .release-emblem-svg .emblem-text {
-  fill: none;
   stroke: var(--ink);
-  stroke-width: 4.5;
+  stroke-width: 3.8;
   stroke-linecap: round;
 }
 
 .release-emblem-svg .emblem-cursor {
-  fill: none;
   stroke: var(--accent);
-  stroke-width: 4;
+  stroke-width: 3.6;
   stroke-linecap: round;
 }
 
