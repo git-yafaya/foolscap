@@ -13,6 +13,8 @@ const REF_DEF_LINE_RE = /^[ \t]{0,3}\[([^\]\r\n]+)\]:[ \t]*(?:<([^>\r\n]+)>|([^\
 const AUTOLINK_RE = /<((?:https?:\/\/|mailto:|file:\/\/\/)[^<>\s]+)>/gi
 const BARE_URL_RE = /https?:\/\/[^\s<>"'`。，；！？、：（）【】《》“”‘’\u3000]+/gi
 const TRAILING_PUNCT_RE = /[.,;:!?'")\]。，；！？、：）】》”’]$/
+// Markdown 中紧跟在裸 URL 后的加粗、删除线、斜体标记与表格竖线不属于地址。
+const MARKDOWN_URL_END_RE = /\*\*|~~|\||[*_~]+$/
 
 const setHoveredLinkEffect = StateEffect.define()
 const hoverMark = Decoration.mark({ class: 'cm-ctrl-link-hover' })
@@ -332,7 +334,7 @@ export function findLinkAtOffset(lineText, offset, { markdown = true, resolveRef
   BARE_URL_RE.lastIndex = 0
   let urlMatch
   while ((urlMatch = BARE_URL_RE.exec(lineText)) !== null) {
-    const cleaned = trimBareUrl(urlMatch[0])
+    const cleaned = trimBareUrl(markdown ? urlMatch[0].split(MARKDOWN_URL_END_RE, 1)[0] : urlMatch[0])
     const from = urlMatch.index
     const to = from + cleaned.length
     if (cleaned && !overlapsAnyRange(from, to, covered)) {

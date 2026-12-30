@@ -57,6 +57,13 @@ test('editor/links: 覆盖行内链接、带空格 <> 路径、平衡括号、�
     'https://example.com/test',
   )
 
+  // 加粗、删除线、斜体标记与表格竖线不属于裸网址；非 Markdown 文件保留原样
+  for (const wrapped of ['**https://a.com/x**', '~~https://a.com/x~~', '*https://a.com/x*', '**https://a.com/x**后面', '|https://a.com/x|b|']) {
+    assert.equal(findLinkAtOffset(wrapped, wrapped.indexOf('https') + 3)?.href, 'https://a.com/x', wrapped)
+  }
+  assert.equal(findLinkAtOffset('https://a.com/a_b*c', 3)?.href, 'https://a.com/a_b*c')
+  assert.equal(findLinkAtOffset('https://a.com/x**', 3, { markdown: false })?.href, 'https://a.com/x**')
+
   // 4. 行内代码里的 `[假链接](a.md)` 不被识别；非 Markdown 代码里的 `fn[k](x)` 不被误判，但裸 URL 仍可打开
   const codeLine = '行内 `[假链接](a.md)` 之外才是普通文字'
   assert.equal(findLinkAtOffset(codeLine, codeLine.indexOf('假链接'), { markdown: true }), null)
