@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.8.7'
+export const CURRENT_VERSION = '0.8.8'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,47 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.8.8',
+    previousVersion: '0.8.7',
+    date: '2026-12-30',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.8.8`,
+    summary: [
+      '稿纸 0.8.8 修复 Markdown 编辑模式下仅输入数字加点或右括号的行按回车被清空、按退格被整块删除的问题，同时完整保留正常有序列表、引用块与嵌套列表的续写与退格体验。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、红笔标注、快捷键与字体缓存自动保留',
+            body: '覆盖安装或应用内更新升级后，未保存草稿、红笔标注、主题配色、双字体搭配及本地字体缓存均自动兼容并原样保留。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'fix',
+        label: '编辑体验修复',
+        layout: 'cards',
+        items: [
+          {
+            title: '数字加点或括号行按回车保留正文',
+            body: '修复 Markdown 中仅包含 `1.`、`2)` 等无尾随空格有序标记的行按 `Enter` 时被列表续写误清空的问题；同时在引用块与嵌套列表中仍正常延续外层标记。',
+          },
+          {
+            title: '未跟空格的数字标记按退格逐字删除',
+            body: '修复光标紧跟在 `1.`、`12)` 等无尾随空格标记后按 `Backspace` 时整块误删的问题，改为逐字删除一个字符；已输入空格的正常列表与引用标记（如 `1. `、`- `、`> `）保持原有退格体验。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.8.7',
     previousVersion: '0.8.6',
