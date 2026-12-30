@@ -282,6 +282,7 @@ func runInstaller(args []string, r installRunner) int {
 				DesktopShortcut:  opts.DesktopShortcut,
 				RegisterOpenWith: opts.RegisterOpenWith,
 				SetDefaultApp:    opts.SetDefaultApp,
+				RemoveUnselected: true,
 			}, report)
 		},
 		OnLaunchApp: func(installDir string) {

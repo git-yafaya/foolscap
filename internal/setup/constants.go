@@ -124,6 +124,8 @@ type InstallOptions struct {
 	DesktopShortcut  bool
 	RegisterOpenWith bool
 	SetDefaultApp    bool
+	// RemoveUnselected 为 true 时，未勾选的项目会从系统中移除；静默安装与自动更新保持 false，只沿用原有设置。
+	RemoveUnselected bool
 }
 
 // UninstallOptions 表示执行卸载时的配置选项。

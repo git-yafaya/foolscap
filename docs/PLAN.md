@@ -226,6 +226,10 @@ frontend/
     - [`v0.8.4`](https://github.com/git-yafaya/foolscap/releases/tag/v0.8.4)：`foolscap-0.8.4-amd64-installer.exe`（14,103,552 B / 约 13.45 MiB，新增编辑模式 `Ctrl+Click` 打开链接与本地 `.html#锚点` 浏览器渲染 / `.pdf#page=N` 跳页及媒体文件外部打开，并升级原生安装与卸载向导的 Windows 11 深色适配、覆盖升级识别、磁盘空间预检、运行警告自动消退、多行错误自适应、光标屏居中、路径复制及 `%LOCALAPPDATA%\Foolscap` 彻底清理）。
     - [`v0.8.5`](https://github.com/git-yafaya/foolscap/releases/tag/v0.8.5)：`foolscap-0.8.5-amd64-installer.exe`（14,106,112 B / 约 13.45 MiB，修复 WebView2 下 `FontFace` 字体名重复引号导致开源与导入字体回退系统字体的问题，修复阅读模式边界重复文本定位（`#58`）与卸载日志精确清理（`#60`），拆分本机严格性能基准 `npm run test:perf`（`#59`），并优化 Windows CI 缓存与 Go 并发构建速度、消除发布标签重复运行）。
     - [`v0.8.6`](https://github.com/git-yafaya/foolscap/releases/tag/v0.8.6)（最新）：`foolscap-0.8.6-amd64-installer.exe`（14,111,232 B / 约 13.46 MiB，合并 PR `#61` 重绘应用图标为折角稿纸风格，同步统一程序与任务栏图标、「关于稿纸」与「更新内容」弹窗及 Windows 11 浅/深色原生安装与卸载向导视觉呈现）。
+- **`v0.8.6` 之后已修复、待发布**：
+  - 阅读模式红笔：图片说明、脚注与正文用词相同时，采纳更改只修改选中的那一处；重复模板中的标注显示在正确位置；选区中间夹着图片时，提示到编辑模式处理。
+  - 编辑区 `Ctrl+Click`：加粗、删除线、斜体和表格中的裸网址可以正确打开。
+  - 安装程序：重新安装时取消勾选“桌面快捷方式”“打开方式”或“默认程序”，会移除对应设置；静默安装与应用内更新仍沿用原有设置。此项已通过静态检查和测试编译，尚未在 Windows 上运行。
 - **待人工验证**：
   - 交互 GUI 手测：标题栏鼠标拖动与 Aero Snap 贴边、100% / 150% / 200% 多屏 DPI 跨屏拖动、微软拼音输入法候选框位置、资源管理器直接拖放文件到窗口。
   - 实机运行 `build/bin/foolscap-amd64-installer.exe` 验证安装流程、右键“打开方式”菜单、可选设为默认程序（含系统默认应用设置跳转与卸载恢复）与卸载向导（运行中拦截提示、默认保留草稿与勾选清理 `%AppData%\Foolscap`）；未签名程序可能触发 SmartScreen 警告，发布说明与 README 已写明。

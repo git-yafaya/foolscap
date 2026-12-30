@@ -222,7 +222,7 @@ func TestRunInstallerInteractiveWiring(t *testing.T) {
 	if code != 0 {
 		t.Fatalf("期望退出码 0，实际 %d", code)
 	}
-	if gotOpts.InstallDir != `E:\Apps\Foolscap` || gotOpts.DesktopShortcut || !gotOpts.RegisterOpenWith || !gotOpts.SetDefaultApp {
+	if gotOpts.InstallDir != `E:\Apps\Foolscap` || gotOpts.DesktopShortcut || !gotOpts.RegisterOpenWith || !gotOpts.SetDefaultApp || !gotOpts.RemoveUnselected {
 		t.Fatalf("OnExecute 传递选项异常：%+v", gotOpts)
 	}
 	if !conflictChecked {

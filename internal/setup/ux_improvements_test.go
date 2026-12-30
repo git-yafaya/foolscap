@@ -604,3 +604,69 @@ func TestResolveInitiatingUserLocalAppDataIsolation(t *testing.T) {
 		t.Fatalf("跨账号绝不可采用管理员 LocalAppDataDir：%+v", isolated)
 	}
 }
+
+// TestInstallRemovesUnselectedOptions 覆盖重新安装时取消勾选：交互安装应移除旧设置并还原原默认程序，静默安装应原样保留。
+func TestInstallRemovesUnselectedOptions(t *testing.T) {
+	const txtKey = `Software\Classes\.txt`
+	for _, tc := range []struct {
+		name             string
+		removeUnselected bool
+	}{
+		{name: "交互安装移除未勾选项", removeUnselected: true},
+		{name: "静默安装保留原有设置", removeUnselected: false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tmp := t.TempDir()
+			installDir := filepath.Join(tmp, "Foolscap")
+			desktopLnk := filepath.Join(tmp, AppName+".lnk")
+			store := newMemRegStore()
+			if err := store.setString(regHKLM, txtKey, "", "txtfilelegacy"); err != nil {
+				t.Fatal(err)
+			}
+			notifyCount := 0
+			deps := installDeps{
+				isAppRunning:   func() bool { return false },
+				ensureWebView2: func(func(string)) error { return nil },
+				reg:            store,
+				notifyShell:    func() { notifyCount++ },
+				createShortcut: func(lnkPath, _, _, _, _ string) error { return os.WriteFile(lnkPath, []byte("lnk"), 0o644) },
+				startMenuPaths: func() []string { return []string{filepath.Join(tmp, "startmenu.lnk")} },
+				desktopPaths:   func() []string { return []string{desktopLnk} },
+			}
+			install := func(opts InstallOptions) {
+				t.Helper()
+				opts.InstallDir = installDir
+				if err := performInstallWith(opts, []byte("app"), []byte("uninst"), nil, deps); err != nil {
+					t.Fatalf("安装失败：%v", err)
+				}
+			}
+			install(InstallOptions{DesktopShortcut: true, RegisterOpenWith: true, SetDefaultApp: true})
+			if got, _ := store.getString(regHKLM, txtKey, ""); got != ProgID {
+				t.Fatalf("首次安装后 .txt 默认程序 = %q, want %q", got, ProgID)
+			}
+
+			notifyBefore := notifyCount
+			install(InstallOptions{RemoveUnselected: tc.removeUnselected})
+			if notifyCount <= notifyBefore {
+				t.Fatal("重新安装后应通知系统刷新文件关联")
+			}
+
+			wantKept := !tc.removeUnselected
+			if _, err := os.Stat(desktopLnk); (err == nil) != wantKept {
+				t.Fatalf("桌面快捷方式保留状态错误：want=%v err=%v", wantKept, err)
+			}
+			for _, key := range []string{openWithAppKeyPath + `\shell\open\command`, progIDKeyPath + `\shell\open\command`} {
+				if got, _ := store.getString(regHKLM, key, ""); (got != "") != wantKept {
+					t.Fatalf("%s 保留状态错误：want=%v got=%q", key, wantKept, got)
+				}
+			}
+			wantDefault := ProgID
+			if tc.removeUnselected {
+				wantDefault = "txtfilelegacy"
+			}
+			if got, _ := store.getString(regHKLM, txtKey, ""); got != wantDefault {
+				t.Fatalf(".txt 默认程序 = %q, want %q", got, wantDefault)
+			}
+		})
+	}
+}

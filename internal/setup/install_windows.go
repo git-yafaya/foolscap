@@ -178,6 +178,13 @@ func performInstallWith(
 		if err := createShortcutWithFallback(deps.desktopPaths(), exePath, installDir, deps.createShortcut); err != nil {
 			return fmt.Errorf("创建桌面快捷方式失败：%w", err)
 		}
+	} else if opts.RemoveUnselected {
+		for _, lnkPath := range deps.desktopPaths() {
+			// 与卸载一致：快捷方式删不掉不影响程序使用，只记录日志。
+			if err := removeFileIgnoreNotExist(lnkPath); err != nil {
+				logf("remove unselected desktop shortcut failed: %v", err)
+			}
+		}
 	}
 
 	needNotify := false
@@ -185,6 +192,11 @@ func performInstallWith(
 		emit(0.82, "正在注册“打开方式”菜单…")
 		if err := registerOpenWith(deps.reg, installDir); err != nil {
 			return err
+		}
+		needNotify = true
+	} else if opts.RemoveUnselected {
+		if err := unregisterOpenWith(deps.reg); err != nil {
+			return fmt.Errorf("取消“打开方式”注册失败：%w", err)
 		}
 		needNotify = true
 	} else {
@@ -201,6 +213,11 @@ func performInstallWith(
 		emit(0.88, "正在注册默认文件关联…")
 		if err := registerDefaultApp(deps.reg, installDir); err != nil {
 			return err
+		}
+		needNotify = true
+	} else if opts.RemoveUnselected {
+		if err := unregisterDefaultApp(deps.reg); err != nil {
+			return fmt.Errorf("取消默认文件关联失败：%w", err)
 		}
 		needNotify = true
 	} else {
