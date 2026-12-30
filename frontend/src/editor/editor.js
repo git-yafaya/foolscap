@@ -309,6 +309,8 @@ export function createEditor(parent, { workspace, copy, onCursor, onError, onOpe
 
   return {
     focus: () => view.focus(),
+    /** 字体换好后重新测量字宽与光标位置。 */
+    remeasure: scheduleMeasure,
     openSearch: (withReplace) => openSearch(view, withReplace),
     selectNextOccurrence: () => selectNextOccurrence(view),
 

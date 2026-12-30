@@ -52,14 +52,19 @@ export function base64ToBytes(base64) {
   return bytes
 }
 
+/** 凭一次性令牌经二进制通道读取原始字节。 */
+async function fetchBlob(token, label) {
+  const response = await fetch(`/__foolscap_blob/${encodeURIComponent(token)}`)
+  if (!response.ok) throw new Error(`读取${label}失败（HTTP ${response.status}）。`)
+  return new Uint8Array(await response.arrayBuffer())
+}
+
 /** 将 Go 返回的文件载荷解为 Uint8Array；大文件通过一次性二进制 blobToken 通道拉取原始字节。 */
 async function decodeFile(file) {
   if (!file) return null
   let bytes
   if (file.blobToken) {
-    const response = await fetch(`/__foolscap_blob/${encodeURIComponent(file.blobToken)}`)
-    if (!response.ok) throw new Error(`读取大文件内容失败（HTTP ${response.status}）。`)
-    bytes = new Uint8Array(await response.arrayBuffer())
+    bytes = await fetchBlob(file.blobToken, '大文件内容')
   } else {
     bytes = base64ToBytes(file.bytes)
   }
@@ -789,7 +794,9 @@ export async function downloadManagedFont(fontId) {
 export async function loadCachedFont(source, id) {
   const app = goApp()
   if (!app?.LoadCachedFont) return null
-  return (await app.LoadCachedFont(source, id)) ?? null
+  const payload = await app.LoadCachedFont(source, id)
+  if (!payload?.blobToken) return payload ?? null
+  return { ...payload, buffer: await fetchBlob(payload.blobToken, '字体文件') }
 }
 
 /** 导入本地字体文件（.ttf / .otf / .woff2）；取消时返回 null。 */

@@ -413,12 +413,12 @@ export function createDrafts({
         if (!readBlocked) {
           if (restoreEnabled || drafts?.preserveOnce === true) {
             const entries = Array.isArray(drafts?.docs) ? drafts.docs : []
-            for (let i = 0; i < entries.length; i++) {
-              const doc = await restoreEntry(entries[i], readDisk)
-              if (!doc) continue
+            const restored = await Promise.all(entries.map((entry) => restoreEntry(entry, readDisk)))
+            restored.forEach((doc, i) => {
+              if (!doc) return
               docs.push(doc)
               if (i === drafts.active) activeDoc = doc
-            }
+            })
             if (docs.length) await overlayViewState(docs)
             // 更新重启的一次性快照待文档恢复到工作区后再清除，确保后续关闭仍遵循“不恢复上次会话”。
             if (!restoreEnabled && drafts?.preserveOnce === true) cleanupPrimaryAfterRestore = true

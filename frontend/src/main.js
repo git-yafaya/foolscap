@@ -25,7 +25,7 @@ import { openShortcutsDialog } from './views/shortcuts-dialog.js'
 import { bindShortcuts, shortcutText } from './views/shortcuts.js'
 import { createStatusbar } from './views/statusbar.js'
 import { createTabs } from './views/tabs.js'
-import { applyAppearance, bindFileDrop, bindWindowControls, bindWindowFocus, protectOnExit, renderIcons } from './views/window.js'
+import { applyAppearance, applyFontPreference, bindFileDrop, bindWindowControls, bindWindowFocus, protectOnExit, renderIcons } from './views/window.js'
 
 const copy = guard(async (text) => { await platform.copyText(text); return true })
 let commands, contentView, editor, redPen
@@ -33,8 +33,13 @@ let commands, contentView, editor, redPen
 // 数据与流程
 const workspace = createWorkspace()
 const preferences = await loadPreferences({ platform, onError: reportError, notify: toast })
-const session = await platform.getWindowSession().catch(() => ({ isSecondary: false, sessionId: '', handoffDraft: '', handoffToken: '' }))
-const currentVersion = await platform.getAppVersion().catch(() => CURRENT_VERSION)
+const fonts = createFonts({ platform, preferences, confirm: confirmDialog, notify: toast })
+// 字体文件可能有十几 MB，与启动同时加载；正文先用备用字体显示，加载完再换上。
+const fontsReady = guard(fonts.init)()
+const [session, currentVersion] = await Promise.all([
+  platform.getWindowSession().catch(() => ({ isSecondary: false, sessionId: '', handoffDraft: '', handoffToken: '' })),
+  platform.getAppVersion().catch(() => CURRENT_VERSION),
+])
 const getViewState = (doc) => {
   const ed = editor?.getViewState?.(doc) ?? { cursor: 0, scrollTop: 0 }
   const rd = contentView?.getViewState?.(doc) ?? { scrollTop: 0, readerPage: 0 }
@@ -44,8 +49,6 @@ const applyViewState = (doc, state) => { editor?.restoreViewState?.(doc, state);
 const files = createFiles({ workspace, platform, preferences, confirm: confirmDialog, notify: toast, getViewState, applyViewState })
 const drafts = createDrafts({ workspace, platform, preferences, notify: toast, session, getViewState, applyViewState })
 const annotations = createAnnotations({ workspace, platform, notify: toast })
-const fonts = createFonts({ platform, preferences, confirm: confirmDialog, notify: toast })
-await guard(fonts.init)()
 await guard(annotations.init)()
 
 const showReleaseNotes = (previousVersion = '') =>
@@ -163,6 +166,7 @@ bindWindowFocus(guard(async () => { await files.syncExternalChanges(); await ann
 protectOnExit({ drafts, annotations, platform, confirm: confirmDialog, workspace, files, preferences, isSecondary: session.isSecondary, onError: reportError })
 preferences.subscribe(applyAppearance)
 preferences.subscribe(editor.setPreferences)
+void fontsReady.then(() => { applyFontPreference(preferences.get('font')); editor.remeasure() })
 preferences.subscribe(({ tabMode, keybindings }) => {
   tabs.setTabMode(tabMode)
   contentView.setShortcut(shortcutText(commands.reading, 'reading', keybindings))

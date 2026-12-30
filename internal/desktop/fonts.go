@@ -69,13 +69,14 @@ type FontCatalogState struct {
 	Imported      []ImportedFontMeta `json:"imported"`
 }
 
-// FontBinaryPayload 表示返回给前端通过 FontFace 注册的字体元数据与 Base64 内容。
+// FontBinaryPayload 表示返回给前端通过 FontFace 注册的字体元数据与内容；读取较大的缓存字体时以 BlobToken 代替 Base64。
 type FontBinaryPayload struct {
 	ID         string `json:"id"`
 	Label      string `json:"label"`
 	Family     string `json:"family"`
 	Format     string `json:"format"`
-	Base64Data string `json:"base64Data"`
+	Base64Data string `json:"base64Data,omitempty"`
+	BlobToken  string `json:"blobToken,omitempty"`
 }
 
 type managedFontSource struct {
@@ -324,17 +325,11 @@ func (a *App) LoadCachedFont(source string, id string) (*FontBinaryPayload, erro
 		if filePath == "" {
 			return nil, errors.New("该字体尚未下载。")
 		}
-		data, format, err := readVerifiedFontFile(filePath, maxManagedFontBytes)
-		if err != nil {
+		payload := &FontBinaryPayload{ID: spec.ID, Label: spec.Label, Family: spec.Family}
+		if err := a.fillCachedFontContent(payload, filePath, maxManagedFontBytes); err != nil {
 			return nil, errors.New("无法读取已缓存的字体文件，请重新下载。")
 		}
-		return &FontBinaryPayload{
-			ID:         spec.ID,
-			Label:      spec.Label,
-			Family:     spec.Family,
-			Format:     format,
-			Base64Data: base64.StdEncoding.EncodeToString(data),
-		}, nil
+		return payload, nil
 
 	case importedFontsDirName:
 		if !validStoreKeyPattern.MatchString(cleanID) {
@@ -347,17 +342,11 @@ func (a *App) LoadCachedFont(source string, id string) (*FontBinaryPayload, erro
 				continue
 			}
 			filePath := filepath.Join(importedDir, entry.FileName)
-			data, format, err := readVerifiedFontFile(filePath, maxImportedFontBytes)
-			if err != nil {
+			payload := &FontBinaryPayload{ID: entry.ID, Label: entry.Label, Family: entry.Family}
+			if err := a.fillCachedFontContent(payload, filePath, maxImportedFontBytes); err != nil {
 				return nil, errors.New("无法读取已导入的本地字体文件。")
 			}
-			return &FontBinaryPayload{
-				ID:         entry.ID,
-				Label:      entry.Label,
-				Family:     entry.Family,
-				Format:     format,
-				Base64Data: base64.StdEncoding.EncodeToString(data),
-			}, nil
+			return payload, nil
 		}
 		return nil, errors.New("未找到已导入的字体文件。")
 
@@ -745,23 +734,58 @@ func detectFontFormat(data []byte) (format string, canonicalExt string, ok bool)
 	}
 }
 
+// fillCachedFontContent 填入字体格式与内容；较大的字体只登记下载令牌，由前端经二进制通道读取，避免拖慢启动。
+func (a *App) fillCachedFontContent(payload *FontBinaryPayload, filePath string, maxBytes int64) error {
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return err
+	}
+	if info.Size() <= blobTransferThreshold || !a.isBlobBridgeEnabled() {
+		data, format, err := readVerifiedFontFile(filePath, maxBytes)
+		if err != nil {
+			return err
+		}
+		payload.Format = format
+		payload.Base64Data = base64.StdEncoding.EncodeToString(data)
+		return nil
+	}
+
+	format, ok := cachedFontFormat(filePath, maxBytes)
+	if !ok {
+		return errInvalidFontFile
+	}
+	token, err := a.registerFileBlob(filePath, info.Size())
+	if err != nil {
+		return err
+	}
+	payload.Format = format
+	payload.BlobToken = token
+	return nil
+}
+
 func isValidCachedFontFile(filePath string, maxBytes int64) bool {
+	_, ok := cachedFontFormat(filePath, maxBytes)
+	return ok
+}
+
+// cachedFontFormat 只读取文件头，返回大小合规的字体文件格式。
+func cachedFontFormat(filePath string, maxBytes int64) (string, bool) {
 	info, err := os.Stat(filePath)
 	if err != nil || !info.Mode().IsRegular() || info.Size() < fontMagicHeaderBytes || info.Size() > maxBytes {
-		return false
+		return "", false
 	}
 	f, err := os.Open(filePath)
 	if err != nil {
-		return false
+		return "", false
 	}
 	var head [fontMagicHeaderBytes]byte
 	_, readErr := io.ReadFull(f, head[:])
 	_ = f.Close()
 	if readErr != nil {
-		return false
+		return "", false
 	}
-	_, _, ok := detectFontFormat(head[:])
-	return ok
+	format, _, ok := detectFontFormat(head[:])
+	return format, ok
 }
 
 func readVerifiedFontFile(filePath string, maxBytes int64) ([]byte, string, error) {

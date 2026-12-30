@@ -923,6 +923,31 @@ test('#49 applyFontPreference 对已导入英文字体按唯一 ID 使用拉丁�
   })
 })
 
+test('较大的缓存字体凭令牌读取原始字节，读取失败时报错', async () => {
+  const previous = { window: globalThis.window, fetch: globalThis.fetch }
+  const bytes = new Uint8Array([1, 2, 3])
+  let status = 200
+  globalThis.window = {
+    go: { desktop: { App: { LoadCachedFont: async (_source, id) => ({ id, family: 'Big', blobToken: 'abc' }) } } },
+  }
+  globalThis.fetch = async (url) => {
+    assert.equal(url, '/__foolscap_blob/abc')
+    return new Response(status === 200 ? bytes : null, { status })
+  }
+  try {
+    const payload = await platform.loadCachedFont('managed', 'big')
+    assert.deepEqual(payload.buffer, bytes)
+    assert.equal(payload.base64Data, undefined)
+    status = 404
+    await assert.rejects(platform.loadCachedFont('managed', 'big'), /读取字体文件失败（HTTP 404）/)
+  } finally {
+    for (const [key, value] of Object.entries(previous)) {
+      if (value === undefined) delete globalThis[key]
+      else globalThis[key] = value
+    }
+  }
+})
+
 test('registerFontFace 传入原始未加引号字体族名并与 applyFontPreference 端到端匹配（镜像 WebView2 行为）', async () => {
   const prevFontFace = globalThis.FontFace
   const props = new Map()
