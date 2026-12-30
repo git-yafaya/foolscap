@@ -195,10 +195,16 @@ func performInstallWith(
 		}
 		needNotify = true
 	} else if opts.RemoveUnselected {
-		if err := unregisterOpenWith(deps.reg); err != nil {
+		existed, err := hasExistingOpenWith(deps.reg)
+		if err != nil {
 			return fmt.Errorf("取消“打开方式”注册失败：%w", err)
 		}
-		needNotify = true
+		if existed {
+			if err := unregisterOpenWith(deps.reg); err != nil {
+				return fmt.Errorf("取消“打开方式”注册失败：%w", err)
+			}
+			needNotify = true
+		}
 	} else {
 		updated, err := updateExistingOpenWithTarget(deps.reg, installDir)
 		if err != nil {
@@ -216,10 +222,16 @@ func performInstallWith(
 		}
 		needNotify = true
 	} else if opts.RemoveUnselected {
-		if err := unregisterDefaultApp(deps.reg); err != nil {
+		existed, err := hasExistingDefaultApp(deps.reg)
+		if err != nil {
 			return fmt.Errorf("取消默认文件关联失败：%w", err)
 		}
-		needNotify = true
+		if existed {
+			if err := unregisterDefaultApp(deps.reg); err != nil {
+				return fmt.Errorf("取消默认文件关联失败：%w", err)
+			}
+			needNotify = true
+		}
 	} else {
 		updated, err := updateExistingDefaultAppTarget(deps.reg, installDir)
 		if err != nil {

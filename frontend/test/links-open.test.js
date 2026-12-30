@@ -57,12 +57,40 @@ test('editor/links: 覆盖行内链接、带空格 <> 路径、平衡括号、�
     'https://example.com/test',
   )
 
-  // 加粗、删除线、斜体标记与表格竖线不属于裸网址；非 Markdown 文件保留原样
-  for (const wrapped of ['**https://a.com/x**', '~~https://a.com/x~~', '*https://a.com/x*', '**https://a.com/x**后面', '|https://a.com/x|b|']) {
+  // 加粗、删除线、斜体标记（含外侧尾标点与外侧括号）与表格竖线不属于裸网址；合法下划线与平衡括号及非 Markdown 保留原样
+  for (const wrapped of [
+    '**https://a.com/x**',
+    '~~https://a.com/x~~',
+    '*https://a.com/x*',
+    '_https://a.com/x_',
+    '~https://a.com/x~',
+    '*https://a.com/x*,',
+    '_https://a.com/x_.',
+    '~https://a.com/x~;',
+    '__https://a.com/x__.',
+    '_参考 https://a.com/x_.',
+    '(*https://a.com/x*)',
+    '*(https://a.com/x)*,',
+    '**https://a.com/x**后面',
+    '|https://a.com/x|b|',
+  ]) {
     assert.equal(findLinkAtOffset(wrapped, wrapped.indexOf('https') + 3)?.href, 'https://a.com/x', wrapped)
   }
+  assert.equal(findLinkAtOffset('https://a.com/foo_bar', 3)?.href, 'https://a.com/foo_bar')
+  assert.equal(findLinkAtOffset('_https://a.com/foo_bar_.', 4)?.href, 'https://a.com/foo_bar')
+  assert.equal(findLinkAtOffset('https://a.com/x_', 3)?.href, 'https://a.com/x_')
+  assert.equal(findLinkAtOffset('_已闭合_ https://a.com/x_.', 10)?.href, 'https://a.com/x_')
   assert.equal(findLinkAtOffset('https://a.com/a_b*c', 3)?.href, 'https://a.com/a_b*c')
+  assert.equal(
+    findLinkAtOffset('*https://en.wikipedia.org/wiki/Foo_(bar)*,', 4)?.href,
+    'https://en.wikipedia.org/wiki/Foo_(bar)',
+  )
+  assert.equal(
+    findLinkAtOffset('_https://en.wikipedia.org/wiki/Foo_(bar)_.', 4)?.href,
+    'https://en.wikipedia.org/wiki/Foo_(bar)',
+  )
   assert.equal(findLinkAtOffset('https://a.com/x**', 3, { markdown: false })?.href, 'https://a.com/x**')
+  assert.equal(findLinkAtOffset('*https://a.com/x*,', 4, { markdown: false })?.href, 'https://a.com/x*')
 
   // 4. 行内代码里的 `[假链接](a.md)` 不被识别；非 Markdown 代码里的 `fn[k](x)` 不被误判，但裸 URL 仍可打开
   const codeLine = '行内 `[假链接](a.md)` 之外才是普通文字'

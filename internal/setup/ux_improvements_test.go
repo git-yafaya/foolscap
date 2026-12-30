@@ -667,6 +667,60 @@ func TestInstallRemovesUnselectedOptions(t *testing.T) {
 			if got, _ := store.getString(regHKLM, txtKey, ""); got != wantDefault {
 				t.Fatalf(".txt 默认程序 = %q, want %q", got, wantDefault)
 			}
+
+			// 既有关联已经全部清理后再次交互重装（同样未勾选），不应再触发多余的关联刷新通知。
+			if tc.removeUnselected {
+				notifyAfterClear := notifyCount
+				install(InstallOptions{RemoveUnselected: true})
+				if notifyCount != notifyAfterClear {
+					t.Fatalf("既有关联已不存在时不应再次刷新关联：before=%d after=%d", notifyAfterClear, notifyCount)
+				}
+			}
 		})
 	}
+
+	t.Run("全新交互安装未勾选打开方式与默认程序时不触发多余关联刷新", func(t *testing.T) {
+		tmp := t.TempDir()
+		installDir := filepath.Join(tmp, "Foolscap")
+		store := newMemRegStore()
+		notifyCount := 0
+		deps := installDeps{
+			isAppRunning:   func() bool { return false },
+			ensureWebView2: func(func(string)) error { return nil },
+			reg:            store,
+			notifyShell:    func() { notifyCount++ },
+			createShortcut: func(lnkPath, _, _, _, _ string) error { return os.WriteFile(lnkPath, []byte("lnk"), 0o644) },
+			startMenuPaths: func() []string { return []string{filepath.Join(tmp, "startmenu.lnk")} },
+			desktopPaths:   func() []string { return []string{filepath.Join(tmp, AppName+".lnk")} },
+		}
+		if err := performInstallWith(InstallOptions{
+			InstallDir:       installDir,
+			DesktopShortcut:  true,
+			RegisterOpenWith: false,
+			SetDefaultApp:    false,
+			RemoveUnselected: true,
+		}, []byte("app"), []byte("uninst"), nil, deps); err != nil {
+			t.Fatalf("全新安装失败：%v", err)
+		}
+		if notifyCount != 0 {
+			t.Fatalf("全新安装未注册也未移除任何关联时不应调用 notifyShell，实际调用 %d 次", notifyCount)
+		}
+
+		// 仅残留单个后缀默认关联备份时，RemoveUnselected 仍应准确识别清理并通知刷新。
+		if err := store.setString(regHKLM, txtKey, defaultBackupValueName, "txtfile"); err != nil {
+			t.Fatal(err)
+		}
+		if err := performInstallWith(InstallOptions{
+			InstallDir:       installDir,
+			RemoveUnselected: true,
+		}, []byte("app"), []byte("uninst"), nil, deps); err != nil {
+			t.Fatalf("清理残留备份失败：%v", err)
+		}
+		if notifyCount != 1 {
+			t.Fatalf("清理残留默认关联备份后应通知刷新 1 次，实际 %d 次", notifyCount)
+		}
+		if _, err := store.getString(regHKLM, txtKey, defaultBackupValueName); !isRegNotExist(err) {
+			t.Fatalf("残留默认关联备份应已被清理，err=%v", err)
+		}
+	})
 }

@@ -264,6 +264,36 @@ func updateExistingOpenWithTarget(store regStore, installDir string) (bool, erro
 	return true, nil
 }
 
+// hasExistingOpenWith 检测系统中是否存在稿纸注册的“打开方式”主项或任意后缀 OpenWithList 项。
+func hasExistingOpenWith(store regStore) (bool, error) {
+	for _, root := range []regRoot{regHKLM, regHKCU} {
+		exists, err := store.keyExists(root, openWithAppKeyPath)
+		if err != nil {
+			if root == regHKLM {
+				return false, fmt.Errorf("检查既有“打开方式”注册项失败：%w", err)
+			}
+			continue
+		}
+		if exists {
+			return true, nil
+		}
+		for _, ext := range OpenWithExtensions {
+			openWithKey := fmt.Sprintf(`Software\Classes\%s\OpenWithList\%s`, ext, ExeName)
+			exists, err := store.keyExists(root, openWithKey)
+			if err != nil {
+				if root == regHKLM {
+					return false, fmt.Errorf("检查 %s 打开方式列表失败：%w", ext, err)
+				}
+				continue
+			}
+			if exists {
+				return true, nil
+			}
+		}
+	}
+	return false, nil
+}
+
 // unregisterOpenWith 仅移除稿纸自身注册的 OpenWithList 项与 Applications\foolscap.exe 子树。
 func unregisterOpenWith(store regStore) error {
 	var firstErr error
@@ -358,6 +388,43 @@ func updateExistingDefaultAppTarget(store regStore, installDir string) (bool, er
 		return false, fmt.Errorf("更新默认文档打开命令失败：%w", err)
 	}
 	return true, nil
+}
+
+// hasExistingDefaultApp 检测系统中是否存在稿纸的默认程序 ProgID、能力声明或任意后缀默认关联/备份。
+func hasExistingDefaultApp(store regStore) (bool, error) {
+	for _, path := range []string{progIDKeyPath, defaultAppRootKeyPath} {
+		exists, err := store.keyExists(regHKLM, path)
+		if err != nil {
+			return false, fmt.Errorf("检查既有默认程序注册项失败：%w", err)
+		}
+		if exists {
+			return true, nil
+		}
+	}
+	if _, err := store.getString(regHKLM, registeredAppsKeyPath, RegisteredAppKey); err == nil || errors.Is(err, registry.ErrUnexpectedType) {
+		return true, nil
+	} else if !isRegNotExist(err) {
+		return false, fmt.Errorf("检查系统已注册应用列表失败：%w", err)
+	}
+	for _, ext := range DefaultAppExtensions {
+		extKey := fmt.Sprintf(`Software\Classes\%s`, ext)
+		if _, err := store.getString(regHKLM, extKey+`\OpenWithProgids`, ProgID); err == nil || errors.Is(err, registry.ErrUnexpectedType) {
+			return true, nil
+		} else if !isRegNotExist(err) {
+			return false, fmt.Errorf("检查 %s OpenWithProgids 失败：%w", ext, err)
+		}
+		if curDefault, err := store.getString(regHKLM, extKey, ""); err == nil && strings.EqualFold(curDefault, ProgID) {
+			return true, nil
+		} else if err != nil && !isRegNotExist(err) && !errors.Is(err, registry.ErrUnexpectedType) {
+			return false, fmt.Errorf("检查 %s 默认关联失败：%w", ext, err)
+		}
+		if _, err := store.getString(regHKLM, extKey, defaultBackupValueName); err == nil || errors.Is(err, registry.ErrUnexpectedType) {
+			return true, nil
+		} else if !isRegNotExist(err) {
+			return false, fmt.Errorf("检查 %s 默认关联备份失败：%w", ext, err)
+		}
+	}
+	return false, nil
 }
 
 // unregisterDefaultApp 清理稿纸的默认程序注册，并在当前默认关联仍指向稿纸时还原先前备份的关联。

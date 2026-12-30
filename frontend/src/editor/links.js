@@ -13,8 +13,9 @@ const REF_DEF_LINE_RE = /^[ \t]{0,3}\[([^\]\r\n]+)\]:[ \t]*(?:<([^>\r\n]+)>|([^\
 const AUTOLINK_RE = /<((?:https?:\/\/|mailto:|file:\/\/\/)[^<>\s]+)>/gi
 const BARE_URL_RE = /https?:\/\/[^\s<>"'`。，；！？、：（）【】《》“”‘’\u3000]+/gi
 const TRAILING_PUNCT_RE = /[.,;:!?'")\]。，；！？、：）】》”’]$/
-// Markdown 中紧跟在裸 URL 后的加粗、删除线、斜体标记与表格竖线不属于地址。
-const MARKDOWN_URL_END_RE = /\*\*|~~|\||[*_~]+$/
+// Markdown 中紧跟在裸 URL 后的加粗、删除线标记与表格竖线不属于地址。
+const MARKDOWN_URL_SPLIT_RE = /\*\*|~~|\|/
+const ASCII_ALNUM_RE = /[A-Za-z0-9]/
 
 const setHoveredLinkEffect = StateEffect.define()
 const hoverMark = Decoration.mark({ class: 'cm-ctrl-link-hover' })
@@ -58,21 +59,57 @@ function collectInlineCodeRanges(line) {
 const insideAnyRange = (pos, ranges) => ranges.some(([a, b]) => pos >= a && pos < b)
 const overlapsAnyRange = (from, to, ranges) => ranges.some(([a, b]) => from < b && to > a)
 
-/** 裁剪裸 URL 尾部的常见中英文标点，同时保留成对平衡的 `(...)` 与 `[...]`（如维基百科 URL）。 */
-function trimBareUrl(raw) {
-  let url = raw
-  while (url.length > 0 && TRAILING_PUNCT_RE.test(url)) {
-    const last = url[url.length - 1]
-    if (last === ')') {
-      const opens = (url.match(/\(/g) ?? []).length
-      const closes = (url.match(/\)/g) ?? []).length
-      if (closes <= opens) break
-    } else if (last === ']') {
-      const opens = (url.match(/\[/g) ?? []).length
-      const closes = (url.match(/\]/g) ?? []).length
-      if (closes <= opens) break
+/** 统计行内 URL 之前尚未闭合的 Markdown `_` 强调标记数量（忽略标识符内部的下划线）。 */
+function countUnclosedUnderscores(prefix) {
+  let open = 0
+  for (const match of prefix.matchAll(/_+/g)) {
+    const start = match.index
+    const len = match[0].length
+    const end = start + len
+    if (start > 0 && prefix[start - 1] === '\\') continue
+    const before = start > 0 ? prefix[start - 1] : ''
+    const after = end < prefix.length ? prefix[end] : 'h'
+    if (ASCII_ALNUM_RE.test(before) && ASCII_ALNUM_RE.test(after)) continue
+    const canClose = before !== '' && !/\s/.test(before)
+    const canOpen = !/\s/.test(after)
+    if (canClose && open > 0) {
+      open = Math.max(0, open - len)
+    } else if (canOpen) {
+      open += len
     }
-    url = url.slice(0, -1)
+  }
+  return open
+}
+
+/** 裁剪裸 URL 尾部的常见中英文标点与 Markdown 强调/表格标记，同时保留成对平衡的 `(...)` 与 `[...]`（如维基百科 URL）。 */
+function trimBareUrl(raw, { markdown = false, prefix = '' } = {}) {
+  let url = markdown ? raw.split(MARKDOWN_URL_SPLIT_RE, 1)[0] : raw
+  let openUnderscores = markdown ? countUnclosedUnderscores(prefix) : 0
+  while (url.length > 0) {
+    const before = url
+    while (url.length > 0 && TRAILING_PUNCT_RE.test(url)) {
+      const last = url[url.length - 1]
+      if (last === ')') {
+        const opens = (url.match(/\(/g) ?? []).length
+        const closes = (url.match(/\)/g) ?? []).length
+        if (closes <= opens) break
+      } else if (last === ']') {
+        const opens = (url.match(/\[/g) ?? []).length
+        const closes = (url.match(/\]/g) ?? []).length
+        if (closes <= opens) break
+      }
+      url = url.slice(0, -1)
+    }
+    if (markdown && url.length > 0) {
+      const last = url[url.length - 1]
+      if (last === '*' || last === '~') {
+        url = url.slice(0, -1)
+      } else if (last === '_' && openUnderscores > 0) {
+        url = url.slice(0, -1)
+        openUnderscores--
+      }
+    }
+    if (url === before) break
   }
   return url
 }
@@ -334,7 +371,10 @@ export function findLinkAtOffset(lineText, offset, { markdown = true, resolveRef
   BARE_URL_RE.lastIndex = 0
   let urlMatch
   while ((urlMatch = BARE_URL_RE.exec(lineText)) !== null) {
-    const cleaned = trimBareUrl(markdown ? urlMatch[0].split(MARKDOWN_URL_END_RE, 1)[0] : urlMatch[0])
+    const cleaned = trimBareUrl(urlMatch[0], {
+      markdown,
+      prefix: markdown ? lineText.slice(0, urlMatch.index) : '',
+    })
     const from = urlMatch.index
     const to = from + cleaned.length
     if (cleaned && !overlapsAnyRange(from, to, covered)) {
