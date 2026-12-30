@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.8.8'
+export const CURRENT_VERSION = '0.8.9'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,47 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.8.9',
+    previousVersion: '0.8.8',
+    date: '2026-12-30',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.8.9`,
+    summary: [
+      '稿纸 0.8.9 升级标签页拖拽交互：栏内支持 60fps 实时跟手交换，拖离窗口时以原生透明纸墨悬浮标签随光标跨屏移动，并支持将标签直接拖回另一稿纸窗口的标签栏指定位置无损合并。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、红笔标注、快捷键与字体缓存自动保留',
+            body: '覆盖安装或应用内更新升级后，未保存草稿、红笔标注、主题配色、双字体搭配及本地字体缓存均自动兼容并原样保留。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'feature',
+        label: '新功能与体验升级',
+        layout: 'cards',
+        items: [
+          {
+            title: '标签页拖拽实时跟手与悬浮胶囊预览',
+            body: '栏内拖动实时 60fps 跟随鼠标平滑交换（按 `Esc` 可随时取消）；拖离标签栏时生成原生透明纸墨悬浮标签随光标跨屏幕移动，松手按物理 DPI 坐标精准落窗，单标签窗口拖至桌面空白处直接平滑移位。',
+          },
+          {
+            title: '跨窗口标签拖回合并',
+            body: '支持将任意多标签窗口中的标签拖回另一稿纸窗口的标签栏指定位置（实时显示插入指示线并自动识别窗口遮挡）；采用两阶段原子交接无损保留未保存正文、编码、光标/滚动/阅读页码及草稿红笔标注，源窗口最后一个标签合入后自动安静关闭。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.8.8',
     previousVersion: '0.8.7',
