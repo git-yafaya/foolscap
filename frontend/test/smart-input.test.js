@@ -440,9 +440,45 @@ test('#45 完整按键链路：标记后没有空格的行按回车保留内容�
 
   // 只读文件不改动
   assert.equal(pressEnter('2024.', { readOnly: true }).text, '2024.')
+})
 
-  // 退格仍能删除列表标记
-  const back = createHarness('- ')
-  back.press('Backspace', 8)
-  assert.equal(back.text, '')
+test('#45 完整按键链路：标记后没有空格时退格只删一个字符，带空格的标记仍整块删除', () => {
+  const pressBackspace = (doc, options) => {
+    const h = createHarness(doc, options)
+    h.press('Backspace', 8)
+    return h
+  }
+  const cases = [
+    // 标记后没有空格：只删最后一个字符
+    ['2024.', '2024'],
+    ['12.', '12'],
+    ['1)', '1'],
+    ['# 题\n\n2024.', '# 题\n\n2024'],
+    ['- a\n\n12.', '- a\n\n12'],
+    ['1. a\n2. b\n3.', '1. a\n2. b\n3'],
+    ['- 2024.', '- 2024'],
+    ['1. 2024.', '1. 2024'],
+    ['> 2024.', '> 2024'],
+    // 带空格的标记保持语言包原有行为
+    ['- ', ''],
+    ['1. ', ''],
+    ['> ', ''],
+    ['1. a\n2. ', '1. a\n   '],
+    ['- a\n- ', '- a\n  '],
+    ['- a\n  - ', '- a\n  '],
+    ['> - ', '> '],
+    ['- a', '- '],
+  ]
+  for (const [before, after] of cases) {
+    assert.equal(pressBackspace(before).text, after, JSON.stringify(before))
+  }
+
+  // 多光标各删一个字符
+  const multi = pressBackspace('2024.\n\n12.', {
+    selection: EditorSelection.create([EditorSelection.cursor(5), EditorSelection.cursor(10)]),
+  })
+  assert.equal(multi.text, '2024\n\n12')
+
+  // 只读文件不改动
+  assert.equal(pressBackspace('2024.', { readOnly: true }).text, '2024.')
 })

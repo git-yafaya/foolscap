@@ -29,18 +29,21 @@ export const MARKDOWN = 'Markdown'
 // 行尾只有“2024.”“1)”这类标记、后面没有空格，前面可以有引用符号或上层列表标记。
 const BARE_ORDERED_MARKER_RE = /(?:^|[ \t>])\d+[.)]$/
 
+/** 判断光标是否停在行尾，且前面正是没有空格的标记。 */
+const isAfterBareMarker = (state, { empty, head }) => {
+  const line = state.doc.lineAt(head)
+  return empty && head === line.to && BARE_ORDERED_MARKER_RE.test(line.text)
+}
+
 /**
  * 包装自带的 Markdown 回车：标记后没有空格时按正文处理，避免把“2024.”当成空列表项删掉。
  * 先在副本里把末尾的点或括号换成等长字母，算出正文该如何换行，再把同一处改动用到原文。
  */
 const keepBareMarkerOnEnter = (continueMarkup) => (view) => {
   const { state } = view
-  const changes = state.selection.ranges.flatMap(({ empty, head }) => {
-    const line = state.doc.lineAt(head)
-    return empty && head === line.to && BARE_ORDERED_MARKER_RE.test(line.text)
-      ? [{ from: head - 1, to: head, insert: 'x' }]
-      : []
-  })
+  const changes = state.selection.ranges
+    .filter((range) => isAfterBareMarker(state, range))
+    .map(({ head }) => ({ from: head - 1, to: head, insert: 'x' }))
   if (!changes.length) return continueMarkup(view)
   if (state.readOnly) return false
   const asText = state.update({ changes }).state
@@ -56,6 +59,10 @@ const keepBareMarkerOnEnter = (continueMarkup) => (view) => {
   return continued || insertNewlineAndIndent(view)
 }
 
+/** 包装自带的 Markdown 退格：标记后没有空格时交给默认退格，只删一个字符。 */
+const keepBareMarkerOnBackspace = (deleteMarkup) => (view) =>
+  !view.state.selection.ranges.some((range) => isAfterBareMarker(view.state, range)) && deleteMarkup(view)
+
 // 自带的 Markdown 不认任务清单和表格，代码块也不上色，这里换成完整配置。
 const markdown = LanguageDescription.of({
   name: MARKDOWN,
@@ -64,10 +71,10 @@ const markdown = LanguageDescription.of({
     const { deleteMarkupBackward, insertNewlineContinueMarkup, markdown, markdownLanguage } =
       await import('@codemirror/lang-markdown')
     const support = markdown({ base: markdownLanguage, codeLanguages: matchCodeLanguage, addKeymap: false })
-    // 按键与优先级同自带的 markdownKeymap，只换掉回车。
+    // 按键与优先级同自带的 markdownKeymap，只多一层对无空格标记的保护。
     const keys = Prec.high(keymap.of([
       { key: 'Enter', run: keepBareMarkerOnEnter(insertNewlineContinueMarkup) },
-      { key: 'Backspace', run: deleteMarkupBackward },
+      { key: 'Backspace', run: keepBareMarkerOnBackspace(deleteMarkupBackward) },
     ]))
     return new LanguageSupport(support.language, [support.support, keys])
   },
