@@ -180,7 +180,7 @@ try {
         $null = Resolve-SignTool
     }
 
-    $version = '0.8.6'
+    $version = '0.8.7'
     if (Test-Path -LiteralPath $wailsJsonPath) {
         $wailsCfg = Get-Content -LiteralPath $wailsJsonPath -Raw -Encoding UTF8 | ConvertFrom-Json
         if ($wailsCfg.info -and $wailsCfg.info.productVersion) {

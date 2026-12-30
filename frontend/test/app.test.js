@@ -658,7 +658,7 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
     clearTimeout(timer)
   }
 
-  // 7. 自定义 promptUpdate 回调优先于 confirm，且缺省当前版本回退到 0.8.6
+  // 7. 自定义 promptUpdate 回调优先于 confirm，且缺省当前版本回退到 0.8.7
   {
     const ctx = setup()
     const preferences = await loadPreferences({ platform: ctx.platform, onError: assert.fail })
@@ -700,7 +700,7 @@ test('自动更新流程：覆盖无更新、跳过版本、UAC 取消、更新�
       notify: fallbackCtx.notify,
     })
     await fallbackUpdater.checkNow({ manual: true })
-    assert.deepEqual(fallbackCtx.notices, ['当前已是最新版本（v0.8.6）。'])
+    assert.deepEqual(fallbackCtx.notices, ['当前已是最新版本（v0.8.7）。'])
   }
 })
 

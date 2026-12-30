@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.8.6'
+export const CURRENT_VERSION = '0.8.7'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,51 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.8.7',
+    previousVersion: '0.8.6',
+    date: '2026-12-30',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.8.7`,
+    summary: [
+      '稿纸 0.8.7 优化启动时正文显示速度与大字体二进制加载通道，修复阅读模式重复文字红笔定位与编辑区裸网址识别问题，并支持覆盖安装时即时清理取消勾选的快捷方式与文件关联。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、红笔标注、快捷键与字体缓存自动保留',
+            body: '覆盖安装或应用内更新升级后，未保存草稿、红笔标注、主题配色、双字体搭配及本地字体缓存均自动兼容并原样保留。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'fix',
+        label: '性能与修复',
+        layout: 'cards',
+        items: [
+          {
+            title: '启动速度与大字体二进制加载提速',
+            body: '启动时正文先行显示不再等待字体加载，字体就绪后平滑切换并重算折行；超过 256 KB 的缓存字体改走二进制流直传免 Base64 膨胀，同时支持多会话文件并发恢复。',
+          },
+          {
+            title: '阅读模式重复文本红笔定位与裸网址识别修复',
+            body: '修复阅读模式下重复文字的红笔标注高亮与采纳更改位置（选区跨图片时提示切回编辑模式）；完善编辑区加粗、斜体、删除线、表格竖线及外侧尾标点场景下的裸网址 `Ctrl+Click` 标记剥离，同时保留合法下划线与平衡括号。',
+          },
+          {
+            title: '覆盖安装取消勾选项即时清理',
+            body: '重新安装或升级时取消勾选桌面快捷方式、右键「打开方式」或默认程序关联可同步移除既有注册项并还原原默认程序（静默安装与应用内更新仍沿用原有设置），全新安装避免多余关联刷新。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.8.6',
     previousVersion: '0.8.5',
