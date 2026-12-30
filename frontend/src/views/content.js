@@ -117,7 +117,7 @@ export function createContent({
       })
       pageStates.set(doc, pageInfo)
       renderedDoc = doc
-      applyReaderAnnotations(reader, filterAnnotationsForPage(getAnnotations?.(doc) ?? [], pageInfo))
+      applyReaderAnnotations(reader, filterAnnotationsForPage(getAnnotations?.(doc) ?? [], pageInfo), doc, pageInfo)
       if (resetScroll) {
         reader.scrollTop = 0
       } else if (scrollTops.has(doc)) {
@@ -368,7 +368,7 @@ export function createContent({
     try {
       toast('正在准备打印…')
       const fullInfo = renderDocument(reader, doc, copy, { loadImage, forceFull: true })
-      applyReaderAnnotations(reader, getAnnotations?.(doc) ?? [])
+      applyReaderAnnotations(reader, getAnnotations?.(doc) ?? [], doc)
       await waitForRenderReady(fullInfo?.ready)
       await nextFrame()
       const preparing = document.querySelector?.('.toast')
@@ -388,7 +388,7 @@ export function createContent({
           },
         })
         pageStates.set(doc, restoredInfo)
-        applyReaderAnnotations(reader, filterAnnotationsForPage(getAnnotations?.(doc) ?? [], restoredInfo))
+        applyReaderAnnotations(reader, filterAnnotationsForPage(getAnnotations?.(doc) ?? [], restoredInfo), doc, restoredInfo)
         reader.scrollTop = snapshotScroll
         scrollTops.set(doc, snapshotScroll)
       }
@@ -418,7 +418,7 @@ export function createContent({
     },
     refreshAnnotations(doc, list) {
       if (doc === workspace.active && doc.reading) {
-        applyReaderAnnotations(reader, filterAnnotationsForPage(list, pageStates.get(doc)))
+        applyReaderAnnotations(reader, filterAnnotationsForPage(list, pageStates.get(doc)), doc, pageStates.get(doc))
       }
     },
     async scrollToAnnotation(id, offset) {

@@ -11,7 +11,9 @@ const MAX_INLINE_DEPTH = 16
 
 const FENCE_OPEN_RE = /^[ \t]{0,3}(?:>[ \t]?)*[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$/
 const FENCE_CLOSE_RE = /^[ \t]{0,3}(?:>[ \t]?)*[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/
-const REF_DEF_LINE_RE = /^[ \t]{0,3}\[[^\]\r\n]+\]:[ \t]*\S[^\r\n]*$/
+// 仅匹配阅读页真正隐藏的引用定义（地址后至多带一个标题）；`[^1]: 一段说明` 这类脚注会照常显示，不能跳过。
+const REF_DEF_LINE_RE =
+  /^[ \t]{0,3}\[[^\]\r\n]+\]:[ \t]*(?:<[^>\r\n]*>|[^<\s]\S*)(?:[ \t]+(?:"[^"\r\n]*"|'[^'\r\n]*'|\([^)\r\n]*\)))?[ \t]*$/
 const TABLE_DELIM_LINE_RE = /^[ \t]*\|?[ \t:|-]+\|[ \t:|-]*$/
 const HR_LINE_RE = /^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/
 const LINE_BLOCK_PREFIX_RE = /^(?:[ \t]{0,3}(?:>[ \t]?)+|[ \t]{0,3}#{1,6}[ \t]+|[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)/
@@ -332,8 +334,9 @@ function projectVisibleMarkdown(source, { stripFrontmatter = true } = {}) {
         const link = matchInlineLinkOrImage(source, i, to)
         if (link) {
           const visStart = chars.length
-          projectInline(link.innerFrom, link.innerTo, depth + 1)
-          if (chars.length > visStart) {
+          // 图片说明不显示在阅读页中，只留零宽跨度，供映射时识别选区是否跨过图片。
+          if (ch !== '!') projectInline(link.innerFrom, link.innerTo, depth + 1)
+          if (ch === '!' || chars.length > visStart) {
             inlineSpans.push({
               outerFrom: link.outerFrom,
               outerTo: link.outerTo,
@@ -527,6 +530,11 @@ function mapVisibleRangeToSource(projection, visStart, visEnd) {
 
   for (const span of inlineSpans) {
     if (span.visEnd <= visStart || span.visStart >= visEnd) continue
+    // 0. 选区中间夹着图片：直接替换会连图片一起删掉，交由编辑模式处理
+    if (span.visStart === span.visEnd) {
+      partialFormat = true
+      continue
+    }
     // 1. 选区完全落在跨度内部（含恰好等于该跨度全部内容）：保留外层格式符号不动
     if (span.visStart <= visStart && visEnd <= span.visEnd) continue
     // 2. 选区跨过边界并完整覆盖该跨度：扩展以包含起止格式标记，避免采纳后留下孤立标记
@@ -542,8 +550,42 @@ function mapVisibleRangeToSource(projection, visStart, visEnd) {
   return { from, to, partialFormat }
 }
 
-/** 在纯文本串中查找最贴合 prefix/suffix 且优先不早于 cursor 的目标匹配位置（兼容跨格式 quote 与 Markdown 标记差异）。 */
-function findReaderQuoteMatch(fullText, annotation, cursor) {
+/** 读取阅读页当前显示的原文：分页大文档只取当前页。 */
+function readerSourceText(content, pageInfo) {
+  if (!pageInfo?.paginated) return String(content)
+  return typeof content.sliceString === 'function'
+    ? content.sliceString(pageInfo.from, pageInfo.to)
+    : String(content).slice(pageInfo.from, pageInfo.to)
+}
+
+/** 投影当前页原文，YAML 头部只在首页剥离。 */
+const projectReaderSource = (source, pageInfo) =>
+  projectVisibleMarkdown(source, { stripFrontmatter: !pageInfo?.paginated || pageInfo.page === 0 })
+
+/** 返回 needle 在文本中的全部起始位置。 */
+function findAllPositions(text, needle) {
+  const positions = []
+  for (let at = text.indexOf(needle); at >= 0; at = text.indexOf(needle, at + 1)) positions.push(at)
+  return positions
+}
+
+/**
+ * 按标注的原文偏移算出它是第几处同样的文字，返回页面上对应的位置；
+ * 页面与原文的出现次数不一致时返回 -1，交由前后文匹配。
+ */
+function positionBySourceOffset(positions, needle, annotation, source) {
+  if (!source || !Number.isFinite(annotation.from)) return -1
+  const { visibleText, charSrcIndex } = source.projection()
+  const inSource = findAllPositions(visibleText, needle)
+  if (inSource.length !== positions.length) return -1
+  const from = annotation.from - source.baseOffset
+  const to = annotation.to - source.baseOffset
+  const index = inSource.findIndex((at) => charSrcIndex[at] >= from && charSrcIndex[at] < to)
+  return index < 0 ? -1 : positions[index]
+}
+
+/** 在纯文本串中查找标注的显示位置：重复文字优先按原文偏移定位，无法对应时再比较前后文（兼容跨格式 quote 与 Markdown 标记差异）。 */
+function findReaderQuoteMatch(fullText, annotation, cursor, source = null) {
   const candidates = [annotation.quote]
   const collapsed = annotation.quote.replace(/\s+/g, ' ').trim()
   if (collapsed && collapsed !== annotation.quote) candidates.push(collapsed)
@@ -557,14 +599,11 @@ function findReaderQuoteMatch(fullText, annotation, cursor) {
 
   for (const needle of candidates) {
     if (!needle) continue
-    const positions = []
-    let at = fullText.indexOf(needle)
-    while (at >= 0) {
-      positions.push(at)
-      at = fullText.indexOf(needle, at + 1)
-    }
+    const positions = findAllPositions(fullText, needle)
     if (!positions.length) continue
     if (positions.length === 1) return { start: positions[0], end: positions[0] + needle.length }
+    const exact = positionBySourceOffset(positions, needle, annotation, source)
+    if (exact >= 0) return { start: exact, end: exact + needle.length }
 
     let bestPos = positions.find((p) => p >= cursor) ?? positions[0]
     if (targetBefore || targetAfter) {
@@ -615,19 +654,28 @@ export function filterAnnotationsForPage(list, pageInfo) {
   return list.filter((item) => item.to > pageInfo.from && item.from < pageInfo.to)
 }
 
-/** 安全地把红笔校对（划线 / 更改 / 备注）包裹到阅读页 DOM 文本节点中，绝不修改原文档或注入 HTML。 */
-export function applyReaderAnnotations(reader, list) {
+/** 安全地把红笔校对（划线 / 更改 / 备注）包裹到阅读页 DOM 文本节点中，绝不修改原文档或注入 HTML；传入 doc 时可准确区分重复文字。 */
+export function applyReaderAnnotations(reader, list, doc = null, pageInfo = null) {
   if (!reader) return
   clearReaderMarks(reader)
   if (!Array.isArray(list) || !list.length) return
   const { fullText, segments } = collectReaderTextSegments(reader)
   if (!fullText || fullText.length > MAX_READER_MARK_CHARS || !segments.length) return
 
+  // 只有遇到重复文字才需要投影原文，整批标注共用一次结果。
+  let projection = null
+  const source =
+    doc?.language === MARKDOWN
+      ? {
+          baseOffset: pageInfo?.paginated ? pageInfo.from : 0,
+          projection: () => (projection ??= projectReaderSource(readerSourceText(doc.content, pageInfo), pageInfo)),
+        }
+      : null
   const placements = []
   let cursor = 0
   for (const annotation of list) {
     if (!annotation?.id || !annotation?.quote) continue
-    const match = findReaderQuoteMatch(fullText, annotation, cursor)
+    const match = findReaderQuoteMatch(fullText, annotation, cursor, source)
     if (!match) continue
     placements.push({ annotation, start: match.start, end: match.end })
     cursor = match.end
@@ -710,13 +758,7 @@ export function locateQuoteInContent(
 
   const baseOffset = pageInfo?.paginated ? pageInfo.from : 0
   if (!pageInfo?.paginated && content.length > MAX_READER_MARK_CHARS) return null
-  const source = pageInfo?.paginated
-    ? (typeof content.sliceString === 'function'
-        ? content.sliceString(pageInfo.from, pageInfo.to)
-        : String(content).slice(pageInfo.from, pageInfo.to))
-    : typeof content.toString === 'function'
-      ? content.toString()
-      : String(content)
+  const source = readerSourceText(content, pageInfo)
 
   const isMarkdown = options?.markdown !== false
   const hasNonSpaceBefore = Boolean(contextBefore && contextBefore.trim())
@@ -731,9 +773,7 @@ export function locateQuoteInContent(
   let candidates = []
 
   if (isMarkdown) {
-    const projection = projectVisibleMarkdown(source, {
-      stripFrontmatter: !pageInfo?.paginated || pageInfo.page === 0,
-    })
+    const projection = projectReaderSource(source, pageInfo)
     const { visibleText } = projection
     needle = visibleText.includes(rawSelected) ? rawSelected : trimmed
     let at = visibleText.indexOf(needle)
@@ -851,7 +891,14 @@ export function locateQuoteInContent(
 
   // 2. 出现次数未知或与候选数不一致时，仅在前后文唯一最高且存在真实字符重叠时采用，否则返回 ambiguous。
   const winners = scored.filter((entry) => entry.score === maxScore)
-  if (winners.length === 1 && maxScore > 0 && (!hasContext || winners[0].overlapTotal > 0)) {
+  const countsDiffer = Number.isInteger(totalRendered) && totalRendered !== candidates.length
+  if (
+    winners.length === 1 &&
+    maxScore > 0 &&
+    (!hasContext || winners[0].overlapTotal > 0) &&
+    // 次数对不上说明有一处没能识别，前后文都要吻合才采用，避免落到另一处。
+    (!countsDiffer || singleCandidateMatchesContext(winners[0].cand, contextBefore, contextAfter, targetBefore, targetAfter))
+  ) {
     return finalizeCandidate(winners[0].cand)
   }
 
