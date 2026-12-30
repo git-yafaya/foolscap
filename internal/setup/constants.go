@@ -105,6 +105,7 @@ type InstallCLIArgs struct {
 	Silent     bool
 	SetDefault bool
 	InstallDir string
+	TargetDir  string
 	WaitPID    int
 	Relaunch   bool
 }

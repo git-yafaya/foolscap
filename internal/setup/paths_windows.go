@@ -189,6 +189,28 @@ func isInsideOrEqualDir(target, base string) bool {
 	return len(ct) > len(prefix) && strings.EqualFold(ct[:len(prefix)], prefix)
 }
 
+// ValidateInstallDir 校验目标安装目录为合法的本地绝对子目录，禁止空路径、相对路径、设备/UNC 路径与卷根目录。
+func ValidateInstallDir(rawDir string) error {
+	if strings.ContainsRune(rawDir, 0) {
+		return fmt.Errorf("安装位置无效，请选择完整的本地目录路径。")
+	}
+	dir := cleanInstallDir(rawDir)
+	if dir == "" || !filepath.IsAbs(dir) {
+		return fmt.Errorf("安装位置无效，请选择完整的本地目录路径。")
+	}
+	if isVolumeRoot(dir) {
+		return fmt.Errorf("不能直接安装到磁盘或网络共享根目录“%s”，请选择子目录（例如 %s）。", dir, NormalizeSelectedFolder(dir))
+	}
+	if strings.HasPrefix(dir, `\\`) {
+		return fmt.Errorf("安装位置无效，请选择本地磁盘上的完整目录路径。")
+	}
+	vol := filepath.VolumeName(dir)
+	if len(vol) != 2 || !isASCIIAlpha(vol[0]) || vol[1] != ':' {
+		return fmt.Errorf("安装位置无效，请选择完整的本地目录路径。")
+	}
+	return nil
+}
+
 // isVolumeRoot 判断路径是否为盘符根目录（如 D:\、\\?\D:\、\\.\D:\）或 UNC 共享根目录（如 \\server\share）。
 func isVolumeRoot(raw string) bool {
 	cleaned := cleanInstallDir(raw)

@@ -71,6 +71,21 @@ func TestParseInstallArgsAutoUpdateFlags(t *testing.T) {
 			args: []string{"--wait-pid=100", "--wait-pid=invalid"},
 			want: InstallCLIArgs{WaitPID: 0},
 		},
+		{
+			name: "精确 --target-dir 单参数含空格与引号",
+			args: []string{"/S", "--wait-pid=555", "--relaunch", `--target-dir="E:\My Custom Editor"`},
+			want: InstallCLIArgs{Silent: true, WaitPID: 555, Relaunch: true, TargetDir: `E:\My Custom Editor`},
+		},
+		{
+			name: "精确 --target-dir 未加引号含空格后跟其他开关",
+			args: []string{"/S", `--target-dir=E:\My`, "Apps", "Editor", "--relaunch"},
+			want: InstallCLIArgs{Silent: true, Relaunch: true, TargetDir: `E:\My Apps Editor`},
+		},
+		{
+			name: "空值 --target-dir 返回空串",
+			args: []string{"/S", "--target-dir="},
+			want: InstallCLIArgs{Silent: true, TargetDir: ""},
+		},
 	}
 
 	for _, tc := range cases {
@@ -308,4 +323,89 @@ func TestDetectExistingInstallPreferences(t *testing.T) {
 			t.Fatalf("传入 /DEFAULT 时 SetDefaultApp 应为 true：%+v", got)
 		}
 	})
+}
+
+func TestValidateInstallDirAndDetectInstalledDirFromPID(t *testing.T) {
+	for _, valid := range []string{
+		`D:\Foolscap`,
+		`E:\My Custom Editor`,
+		`C:\Program Files\Foolscap`,
+	} {
+		if err := ValidateInstallDir(valid); err != nil {
+			t.Errorf("ValidateInstallDir(%q) failed: %v", valid, err)
+		}
+	}
+	for _, invalid := range []string{
+		"",
+		"   ",
+		"relative\\Foolscap",
+		`D:\`,
+		`C:`,
+		`\\server\share\Foolscap`,
+		`\\.\D:\Foolscap`,
+		`\\?\D:\Foolscap`,
+		"D:\\bad\x00dir",
+	} {
+		if err := ValidateInstallDir(invalid); err == nil {
+			t.Errorf("ValidateInstallDir(%q) expected error, got nil", invalid)
+		}
+	}
+
+	// 真实查询当前进程映像路径应返回有效可执行文件路径。
+	selfPath, err := QueryProcessImagePath(os.Getpid())
+	if err != nil || selfPath == "" || !filepath.IsAbs(selfPath) {
+		t.Fatalf("QueryProcessImagePath(self) = (%q, %v)", selfPath, err)
+	}
+	if _, err := QueryProcessImagePath(0); err == nil {
+		t.Fatal("QueryProcessImagePath(0) expected error")
+	}
+
+	// 模拟已安装自定义目录（含 uninstall.exe）：返回精确原目录（不追加 \Foolscap）。
+	installedDir := filepath.Join(t.TempDir(), "MyMovedEditor")
+	if err := os.MkdirAll(installedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(installedDir, UninstallExeName), []byte("uninst"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	gotInstalled := detectInstalledDirFromPIDWith(
+		4321,
+		func(pid int) (string, error) {
+			if pid != 4321 {
+				t.Fatalf("unexpected pid %d", pid)
+			}
+			return filepath.Join(installedDir, ExeName), nil
+		},
+		isRegularFile,
+	)
+	if !samePath(gotInstalled, installedDir) {
+		t.Fatalf("detectInstalledDirFromPIDWith(installed) = %q, want %q", gotInstalled, installedDir)
+	}
+
+	// 模拟散落便携版（无 uninstall.exe）：返回空串以回退 DefaultInstallDir。
+	portableDir := filepath.Join(t.TempDir(), "Downloads")
+	if err := os.MkdirAll(portableDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gotPortable := detectInstalledDirFromPIDWith(
+		4321,
+		func(int) (string, error) { return filepath.Join(portableDir, ExeName), nil },
+		isRegularFile,
+	)
+	if gotPortable != "" {
+		t.Fatalf("detectInstalledDirFromPIDWith(portable) = %q, want empty", gotPortable)
+	}
+
+	// 模拟 uninstall.exe 为目录而非普通文件：必须拒绝。
+	fakeDir := filepath.Join(t.TempDir(), "FakeDir")
+	if err := os.MkdirAll(filepath.Join(fakeDir, UninstallExeName), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if got := detectInstalledDirFromPIDWith(
+		4321,
+		func(int) (string, error) { return filepath.Join(fakeDir, ExeName), nil },
+		isRegularFile,
+	); got != "" {
+		t.Fatalf("dir named uninstall.exe must not be treated as installed dir, got %q", got)
+	}
 }

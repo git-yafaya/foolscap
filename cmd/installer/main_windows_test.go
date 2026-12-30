@@ -247,6 +247,12 @@ func TestDefaultInstallRunnerWiring(t *testing.T) {
 	if r.showError == nil || r.fileExists == nil {
 		t.Fatal("defaultInstallRunner 未接入失败错误弹窗或可执行文件存在性检查函数")
 	}
+	if r.detectDirFromPID == nil || r.logf == nil {
+		t.Fatal("defaultInstallRunner 未接入旧进程目录探测或自动更新日志函数")
+	}
+	if (mbSetForeground | mbTopmost) == mbSetForeground {
+		t.Fatal("错误弹窗标志必须包含 MB_TOPMOST")
+	}
 }
 
 func TestRunInstallerAutoUpdateFlags(t *testing.T) {
@@ -584,6 +590,141 @@ func TestRunInstallerAutoUpdateFlags(t *testing.T) {
 
 		if code != exitCodeOK || !waitCalled || !uiCalled {
 			t.Fatalf("code=%d waitCalled=%v uiCalled=%v", code, waitCalled, uiCalled)
+		}
+	})
+
+	t.Run("--target-dir 原样使用精确目录不追加 Foolscap 且优先于默认目录", func(t *testing.T) {
+		defaultDirCalled := false
+		var gotOpts setup.InstallOptions
+		var launchedDir string
+
+		code := runInstaller([]string{"/S", "--wait-pid=1234", "--relaunch", `--target-dir=E:\My Custom Editor`}, installRunner{
+			defaultDir: func(string) string {
+				defaultDirCalled = true
+				return `D:\Foolscap`
+			},
+			normalizeDir: setup.NormalizeSelectedFolder,
+			detectDirFromPID: func(int) string {
+				t.Fatal("提供合法 --target-dir 时不应再查询 wait-pid 进程目录")
+				return ""
+			},
+			waitForExit:  func(int, time.Duration) error { return nil },
+			isAppRunning: func() bool { return false },
+			detectInstallPrefs: func(cliSetDefault bool) setup.InstallOptions {
+				return setup.InstallOptions{DesktopShortcut: true, RegisterOpenWith: true, SetDefaultApp: cliSetDefault}
+			},
+			perform: func(opts setup.InstallOptions, _, _ []byte, _ func(float64, string)) error {
+				gotOpts = opts
+				return nil
+			},
+			launchApp: func(dir string) error {
+				launchedDir = dir
+				return nil
+			},
+			runUI:          func(setupui.Config) int { return 0 },
+			appCompressed:  appZ,
+			uninstCompress: uninstZ,
+		})
+
+		if code != exitCodeOK {
+			t.Fatalf("期望退出码 0，实际 %d", code)
+		}
+		if defaultDirCalled {
+			t.Fatal("提供合法 --target-dir 时不应调用 defaultDir")
+		}
+		if gotOpts.InstallDir != `E:\My Custom Editor` || launchedDir != `E:\My Custom Editor` {
+			t.Fatalf("期望保留精确目录 E:\\My Custom Editor，实际 perform=%q launch=%q", gotOpts.InstallDir, launchedDir)
+		}
+	})
+
+	t.Run("非法 --target-dir（盘符根目录）回退到默认安装目录", func(t *testing.T) {
+		var gotDir string
+		code := runInstaller([]string{"/S", `--target-dir=D:\`}, installRunner{
+			defaultDir:   func(string) string { return `D:\Foolscap` },
+			normalizeDir: setup.NormalizeSelectedFolder,
+			isAppRunning: func() bool { return false },
+			perform: func(opts setup.InstallOptions, _, _ []byte, _ func(float64, string)) error {
+				gotDir = opts.InstallDir
+				return nil
+			},
+			launchApp:      func(string) error { return nil },
+			runUI:          func(setupui.Config) int { return 0 },
+			appCompressed:  appZ,
+			uninstCompress: uninstZ,
+		})
+		if code != exitCodeOK || gotDir != `D:\Foolscap` {
+			t.Fatalf("非法 --target-dir 应回退 D:\\Foolscap，实际 code=%d dir=%q", code, gotDir)
+		}
+	})
+
+	t.Run("旧版客户端仅传 --wait-pid 时在等待退出前原地探测安装目录", func(t *testing.T) {
+		var order []string
+		var gotDir, launchedDir string
+
+		code := runInstaller([]string{"/S", "--wait-pid=4321", "--relaunch"}, installRunner{
+			defaultDir:   func(string) string { return `D:\Foolscap` },
+			normalizeDir: setup.NormalizeSelectedFolder,
+			detectDirFromPID: func(pid int) string {
+				order = append(order, "detect-pid-dir")
+				if pid != 4321 {
+					t.Fatalf("unexpected pid %d", pid)
+				}
+				return `E:\MovedEditor`
+			},
+			waitForExit: func(int, time.Duration) error {
+				order = append(order, "wait-exit")
+				return nil
+			},
+			isAppRunning: func() bool { return false },
+			perform: func(opts setup.InstallOptions, _, _ []byte, _ func(float64, string)) error {
+				order = append(order, "perform")
+				gotDir = opts.InstallDir
+				return nil
+			},
+			launchApp: func(dir string) error {
+				order = append(order, "launch")
+				launchedDir = dir
+				return nil
+			},
+			runUI:          func(setupui.Config) int { return 0 },
+			appCompressed:  appZ,
+			uninstCompress: uninstZ,
+		})
+
+		if code != exitCodeOK {
+			t.Fatalf("期望退出码 0，实际 %d", code)
+		}
+		if gotDir != `E:\MovedEditor` || launchedDir != `E:\MovedEditor` {
+			t.Fatalf("期望原地更新 E:\\MovedEditor，实际 perform=%q launch=%q", gotDir, launchedDir)
+		}
+		wantOrder := []string{"detect-pid-dir", "wait-exit", "perform", "launch"}
+		if !reflect.DeepEqual(order, wantOrder) {
+			t.Fatalf("detectDirFromPID 必须在 waitForExit 之前调用：got=%v want=%v", order, wantOrder)
+		}
+	})
+
+	t.Run("传 /D= 时覆盖 --wait-pid 自动探测且便携版无目录探测回退默认目录", func(t *testing.T) {
+		var gotDir string
+		code := runInstaller([]string{"/S", "--wait-pid=4321", `/D=F:\Override\Foolscap`}, installRunner{
+			defaultDir:   func(cli string) string { return cli },
+			normalizeDir: setup.NormalizeSelectedFolder,
+			detectDirFromPID: func(int) string {
+				t.Fatal("已显式传 /D= 时不应调用 detectDirFromPID")
+				return `E:\Ignored`
+			},
+			waitForExit:  func(int, time.Duration) error { return nil },
+			isAppRunning: func() bool { return false },
+			perform: func(opts setup.InstallOptions, _, _ []byte, _ func(float64, string)) error {
+				gotDir = opts.InstallDir
+				return nil
+			},
+			launchApp:      func(string) error { return nil },
+			runUI:          func(setupui.Config) int { return 0 },
+			appCompressed:  appZ,
+			uninstCompress: uninstZ,
+		})
+		if code != exitCodeOK || gotDir != `F:\Override\Foolscap` {
+			t.Fatalf("传 /D= 应覆盖探测结果：code=%d dir=%q", code, gotDir)
 		}
 	})
 }

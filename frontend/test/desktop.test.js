@@ -55,6 +55,8 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   assert.equal(await platform.setAlwaysOnTop(true), false)
   assert.equal(await platform.snapNearestHalf(), null)
   assert.equal(await platform.checkForUpdate(), null)
+  assert.equal(await platform.downloadUpdate({}), false)
+  assert.equal(await platform.applyDownloadedUpdate(), false)
   assert.equal(await platform.downloadAndApplyUpdate({}), false)
   assert.equal(await platform.readFileByPath('C:\\a.txt'), null)
   assert.deepEqual(await platform.readFilesByPaths(['C:\\a.txt']), [])
@@ -149,6 +151,11 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     ImportLocalFont: async () => ({ id: 'imp-2', label: '新字体', family: 'NewFont', format: 'truetype', base64Data: sampleB64 }),
     RemoveImportedFont: async () => {},
     CheckForUpdate: async () => sampleUpdate,
+    DownloadUpdate: async (info) => {
+      if (info.latestVersion !== '0.2.2') throw new Error('无效更新版本')
+      windowOps.push(`downloadUpdate:${info.latestVersion}`)
+    },
+    ApplyDownloadedUpdate: async () => true,
     DownloadAndApplyUpdate: async (info) => info.latestVersion === '0.2.2',
   }
 
@@ -193,6 +200,9 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     assert.equal(await platform.getPreviousVersion(), '0.2.0')
 
     assert.deepEqual(await platform.checkForUpdate(), sampleUpdate)
+    assert.equal(await platform.downloadUpdate(sampleUpdate), true)
+    assert.equal(await platform.applyDownloadedUpdate(), true)
+    await assert.rejects(platform.downloadUpdate({ latestVersion: '0.1.0' }), /无效更新版本/)
     assert.equal(await platform.downloadAndApplyUpdate(sampleUpdate), true)
     assert.equal(await platform.downloadAndApplyUpdate({ latestVersion: '0.1.0' }), false)
 
@@ -248,6 +258,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     assert.equal(await platform.spawnWindowWithDraft({ draftJson: '{}', screenX: 120.4, screenY: 88.6, hasPos: true }), true)
     await platform.bringWindowToFront()
     assert.deepEqual(windowOps, [
+      'downloadUpdate:0.2.2',
       'ackHandoff:0123456789abcdef0123456789abcdef',
       'ackOrphan:draft:drafts_old1',
       'spawn:C:\\1.md',

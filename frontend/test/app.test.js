@@ -1723,3 +1723,194 @@ test('#51 保存并更改后缀时旧文件删除失败：新文件保存成功�
   assert.equal(isDirty(workspace.active), false)
   assert.deepEqual(notices, ['已保存为“a.md”，但旧文件“a.txt”未能删除，请手动清理。'])
 })
+
+test('两步自动更新（downloadUpdate + applyDownloadedUpdate）：下完先落盘再弹 UAC、已启动后无条件退出、取消提示免重下', async () => {
+  const newRelease = { hasUpdate: true, currentVersion: '0.8.1', latestVersion: '0.8.2' }
+
+  // 1. 正常两步流程：pre-flush -> downloadUpdate（期间继续编辑）-> post-flush -> 提示 UAC -> applyDownloadedUpdate -> 限时补刷 -> confirmClose
+  {
+    const storage = {}
+    const steps = []
+    const notices = []
+    const workspace = createWorkspace()
+    workspace.addBlank()
+    workspace.update(workspace.active, { content: Text.of(['下载前内容']) })
+    const platform = {
+      load: async (k) => (k in storage ? JSON.parse(storage[k]) : null),
+      store: async (k, v) => { storage[k] = JSON.stringify(v) },
+      removeStore: async (k) => { delete storage[k] },
+      canUpdate: () => true,
+      checkForUpdate: async () => newRelease,
+      downloadUpdate: async (info) => {
+        steps.push(`download:${info.latestVersion}`)
+        workspace.update(workspace.active, { content: Text.of(['下载前+下载中修改']) })
+        return true
+      },
+      applyDownloadedUpdate: async () => {
+        steps.push(`apply:${JSON.parse(storage.drafts).docs[0].text}`)
+        return true
+      },
+      confirmClose: async () => { steps.push('close') },
+    }
+    const preferences = await loadPreferences({ platform, onError: assert.fail })
+    await preferences.set('restoreSession', false)
+    const drafts = createDrafts({ workspace, platform, preferences, notify: () => {} })
+    const updater = createUpdater({
+      platform,
+      preferences,
+      drafts,
+      annotations: { flush: async () => { steps.push('ann-flush') } },
+      confirm: async () => 'update',
+      notify: (m) => notices.push(m),
+      finalFlushTimeoutMs: 25,
+    })
+
+    assert.equal(await updater.checkNow({ manual: true }), true)
+    assert.deepEqual(steps, [
+      'ann-flush',
+      'download:0.8.2',
+      'ann-flush',
+      'apply:下载前+下载中修改',
+      'ann-flush',
+      'close',
+    ])
+    assert.ok(notices.includes('正在下载更新 v0.8.2…'))
+    assert.ok(notices.includes('请在系统弹窗中允许安装更新…'))
+    assert.equal(JSON.parse(storage.drafts).preserveOnce, true)
+  }
+
+  // 2. 下载完成后、拉起 UAC 前草稿落盘失败（返回 false 或抛错）：直接中止，绝不调用 applyDownloadedUpdate / confirmClose
+  for (const mode of ['false', 'throw']) {
+    const notices = []
+    let applyCalls = 0
+    let closeCalls = 0
+    let flushCalls = 0
+    const preferences = await loadPreferences({ platform: { load: async () => null, store: async () => {} }, onError: assert.fail })
+    const updater = createUpdater({
+      platform: {
+        canUpdate: () => true,
+        checkForUpdate: async () => newRelease,
+        downloadUpdate: async () => true,
+        applyDownloadedUpdate: async () => { applyCalls++; return true },
+        confirmClose: async () => { closeCalls++ },
+      },
+      preferences,
+      drafts: {
+        flush: async () => {
+          flushCalls++
+          if (flushCalls === 1) return true
+          if (mode === 'throw') throw new Error('磁盘写入失败')
+          return false
+        },
+        get atRisk() { return flushCalls > 1 },
+      },
+      confirm: async () => 'update',
+      notify: (m) => notices.push(m),
+    })
+
+    assert.equal(await updater.checkNow({ manual: true }), false, mode)
+    assert.equal(applyCalls, 0, `${mode}: 草稿保存失败时不得拉起安装程序`)
+    assert.equal(closeCalls, 0, mode)
+    assert.ok(notices.some((m) => m.includes('草稿保存失败') || m.includes('磁盘写入失败')), mode)
+  }
+
+  // 3. applyDownloadedUpdate 返回 true 后，即使最终补刷抛错或永久卡住，也必须按超时无条件调用 confirmClose
+  for (const finalMode of ['reject', 'stall', 'atRisk']) {
+    let closeCalls = 0
+    let flushCalls = 0
+    const preferences = await loadPreferences({ platform: { load: async () => null, store: async () => {} }, onError: assert.fail })
+    const updater = createUpdater({
+      platform: {
+        canUpdate: () => true,
+        checkForUpdate: async () => newRelease,
+        downloadUpdate: async () => true,
+        applyDownloadedUpdate: async () => true,
+        confirmClose: async () => { closeCalls++ },
+      },
+      preferences,
+      drafts: {
+        flush: async () => {
+          flushCalls++
+          if (flushCalls <= 2) return true
+          if (finalMode === 'reject') throw new Error('最终补刷异常')
+          if (finalMode === 'stall') return new Promise(() => {})
+          return false
+        },
+        get atRisk() { return finalMode === 'atRisk' && flushCalls >= 3 },
+      },
+      annotations: {
+        flush: async () => {
+          if (finalMode === 'reject' && flushCalls >= 2) throw new Error('标注补刷异常')
+        },
+      },
+      confirm: async () => 'update',
+      notify: () => {},
+      finalFlushTimeoutMs: 20,
+    })
+
+    const startedAt = Date.now()
+    assert.equal(await updater.checkNow({ manual: true }), true, finalMode)
+    assert.equal(closeCalls, 1, `${finalMode}: 安装程序已拉起必须无条件调用 confirmClose`)
+    assert.ok(Date.now() - startedAt < 1000, `${finalMode}: 限时补刷不可长期阻塞退出`)
+  }
+
+  // 4. UAC 取消（applyDownloadedUpdate 返回 false）：不关窗，清晰提示无需重下，并在 restoreSession=false 主窗口清理一次性草稿
+  {
+    const notices = []
+    let closeCalls = 0
+    let cleanupCalls = 0
+    const preferences = await loadPreferences({ platform: { load: async () => null, store: async () => {} }, onError: assert.fail })
+    await preferences.set('restoreSession', false)
+    const updater = createUpdater({
+      platform: {
+        canUpdate: () => true,
+        checkForUpdate: async () => newRelease,
+        downloadUpdate: async () => true,
+        applyDownloadedUpdate: async () => false,
+        confirmClose: async () => { closeCalls++ },
+      },
+      preferences,
+      drafts: {
+        isSecondary: false,
+        flush: async () => true,
+        cleanup: async () => { cleanupCalls++ },
+        atRisk: false,
+      },
+      confirm: async () => 'update',
+      notify: (m) => notices.push(m),
+    })
+
+    assert.equal(await updater.checkNow({ manual: true }), false)
+    assert.equal(closeCalls, 0)
+    assert.equal(cleanupCalls, 1)
+    assert.ok(notices.includes('未完成管理员授权，更新未安装；再次点击即可直接安装（无需重新下载）。'))
+  }
+
+  // 5. downloadUpdate 抛错时绝不调用 applyDownloadedUpdate，并向用户提供“前往下载页面”入口
+  {
+    let applyCalls = 0
+    const opened = []
+    const dialogs = []
+    const preferences = await loadPreferences({ platform: { load: async () => null, store: async () => {} }, onError: assert.fail })
+    const updater = createUpdater({
+      platform: {
+        canUpdate: () => true,
+        checkForUpdate: async () => newRelease,
+        downloadUpdate: async () => { throw new Error('下载校验失败') },
+        applyDownloadedUpdate: async () => { applyCalls++; return true },
+        openLink: async (url) => { opened.push(url) },
+      },
+      preferences,
+      drafts: { flush: async () => true, cleanup: async () => {}, atRisk: false },
+      promptUpdate: async () => 'update',
+      confirm: async (dialog) => { dialogs.push(dialog); return 'download-page' },
+      notify: () => {},
+    })
+
+    assert.equal(await updater.checkNow({ manual: true }), false)
+    assert.equal(applyCalls, 0)
+    assert.equal(dialogs.length, 1)
+    assert.equal(dialogs[0].title, '下载更新失败')
+    assert.deepEqual(opened, ['https://github.com/git-yafaya/foolscap/releases/latest'])
+  }
+})

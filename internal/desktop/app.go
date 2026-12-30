@@ -252,10 +252,15 @@ type App struct {
 	initialWinY         int
 	bringFrontOnStart   bool
 	dataDir             string
-	updateAPIURL        string
-	currentVersion      string
-	updateDownloadDir   string
-	downloadIdleTimeout time.Duration
+	updateAPIURL             string
+	currentVersion           string
+	updateDownloadDir        string
+	downloadIdleTimeout      time.Duration
+	pendingInstallerPath     string
+	pendingInstallerVersion  string
+	pendingInstallerSHA256   string
+	pendingInstallerAssetURL string
+	updateNowFn              func() time.Time
 	openBrowser         func(ctx context.Context, url string)
 	setAlwaysOnTopFn    func(ctx context.Context, pinned bool)
 	updateProxyFunc           func(*http.Request) (*url.URL, error)

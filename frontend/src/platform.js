@@ -718,6 +718,21 @@ export async function checkForUpdate() {
   return app.CheckForUpdate()
 }
 
+/** 仅下载并校验更新安装包到临时缓存；浏览器预览返回 false，桌面端成功返回 true。 */
+export async function downloadUpdate(info) {
+  const app = goApp()
+  if (!app?.DownloadUpdate) return false
+  await app.DownloadUpdate(info)
+  return true
+}
+
+/** 拉起已下载并校验通过的更新安装程序；用户取消 UAC 或浏览器预览时返回 false。 */
+export async function applyDownloadedUpdate() {
+  const app = goApp()
+  if (!app?.ApplyDownloadedUpdate) return false
+  return Boolean(await app.ApplyDownloadedUpdate())
+}
+
 /** 下载、校验并拉起更新安装程序；用户取消 UAC 时返回 false。 */
 export async function downloadAndApplyUpdate(info) {
   const app = goApp()

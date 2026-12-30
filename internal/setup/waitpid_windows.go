@@ -4,9 +4,12 @@
 package setup
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"os"
+	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -30,6 +33,67 @@ type waitExitDeps struct {
 // WaitForAppExit 等待指定进程退出，随后轮询确认 Wails 单实例互斥体已释放，确保静默覆盖安装不被运行锁拦截。
 func WaitForAppExit(pid int, timeout time.Duration) error {
 	return waitForAppExitWith(pid, timeout, defaultWaitExitDeps())
+}
+
+// QueryProcessImagePath 查询指定 PID 的完整可执行文件绝对路径，供旧版客户端未传 --target-dir 时原地识别安装目录。
+func QueryProcessImagePath(pid int) (string, error) {
+	if pid <= 0 || int64(pid) > math.MaxUint32 {
+		return "", fmt.Errorf("无效进程号 %d", pid)
+	}
+	handle, err := windows.OpenProcess(windows.PROCESS_QUERY_LIMITED_INFORMATION, false, uint32(pid))
+	if err != nil {
+		return "", err
+	}
+	defer windows.CloseHandle(handle)
+
+	buf := make([]uint16, windows.MAX_PATH)
+	for {
+		size := uint32(len(buf))
+		err := windows.QueryFullProcessImageName(handle, 0, &buf[0], &size)
+		if err == nil {
+			return cleanInstallDir(windows.UTF16ToString(buf[:size])), nil
+		}
+		if errors.Is(err, windows.ERROR_INSUFFICIENT_BUFFER) && len(buf) < 32768 {
+			buf = make([]uint16, len(buf)*2)
+			continue
+		}
+		return "", err
+	}
+}
+
+// DetectInstalledDirFromPID 在旧进程退出前查询其可执行文件目录；仅当目录包含常规 uninstall.exe 且合法时返回该精确目录。
+func DetectInstalledDirFromPID(pid int) string {
+	return detectInstalledDirFromPIDWith(pid, QueryProcessImagePath, isRegularFile)
+}
+
+func detectInstalledDirFromPIDWith(
+	pid int,
+	queryImagePath func(int) (string, error),
+	checkRegularFile func(string) bool,
+) string {
+	if pid <= 0 || queryImagePath == nil {
+		return ""
+	}
+	exePath, err := queryImagePath(pid)
+	if err != nil || strings.TrimSpace(exePath) == "" {
+		return ""
+	}
+	dir := cleanInstallDir(filepath.Dir(exePath))
+	if dir == "" || ValidateInstallDir(dir) != nil {
+		return ""
+	}
+	if checkRegularFile == nil {
+		checkRegularFile = isRegularFile
+	}
+	if !checkRegularFile(filepath.Join(dir, UninstallExeName)) {
+		return ""
+	}
+	return dir
+}
+
+func isRegularFile(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && !info.IsDir() && info.Mode().IsRegular()
 }
 
 // DetectExistingInstallPreferences 探测本机已有安装偏好；若已安装则保留原快捷方式、“打开方式”与默认程序状态，首次安装默认开启快捷方式与“打开方式”。

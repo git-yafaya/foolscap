@@ -103,6 +103,83 @@ func TestInterpretShellExecuteResult(t *testing.T) {
 	}
 }
 
+func TestLaunchWithTopmostGuard(t *testing.T) {
+	const fakeHwnd = uintptr(0x1234)
+
+	t.Run("topmost_window_temporarily_unpinned_and_restored_on_uac_cancel", func(t *testing.T) {
+		var ops []string
+		var gotExecHwnd uintptr
+		started, err := launchWithTopmostGuard(
+			fakeHwnd,
+			func(h uintptr) bool { return h == fakeHwnd },
+			func(_ uintptr, topmost bool) {
+				if topmost {
+					ops = append(ops, "set-topmost")
+				} else {
+					ops = append(ops, "clear-topmost")
+				}
+			},
+			func(h uintptr) (uintptr, error) {
+				gotExecHwnd = h
+				ops = append(ops, "shell-exec")
+				return 0, windows.ERROR_CANCELLED
+			},
+		)
+		if err != nil || started {
+			t.Fatalf("expected (false, nil) on UAC cancel, got (%v, %v)", started, err)
+		}
+		if gotExecHwnd != fakeHwnd {
+			t.Fatalf("ShellExecute owner hwnd = 0x%x, want 0x%x", gotExecHwnd, fakeHwnd)
+		}
+		if len(ops) != 3 || ops[0] != "clear-topmost" || ops[1] != "shell-exec" || ops[2] != "set-topmost" {
+			t.Fatalf("unexpected topmost guard sequence on cancel: %v", ops)
+		}
+	})
+
+	t.Run("topmost_window_stays_unpinned_when_uac_approved", func(t *testing.T) {
+		var ops []string
+		started, err := launchWithTopmostGuard(
+			fakeHwnd,
+			func(uintptr) bool { return true },
+			func(_ uintptr, topmost bool) {
+				if topmost {
+					ops = append(ops, "set-topmost")
+				} else {
+					ops = append(ops, "clear-topmost")
+				}
+			},
+			func(uintptr) (uintptr, error) {
+				ops = append(ops, "shell-exec")
+				return 42, nil
+			},
+		)
+		if err != nil || !started {
+			t.Fatalf("expected (true, nil), got (%v, %v)", started, err)
+		}
+		if len(ops) != 2 || ops[0] != "clear-topmost" || ops[1] != "shell-exec" {
+			t.Fatalf("unexpected topmost guard sequence on approve: %v", ops)
+		}
+	})
+
+	t.Run("non_topmost_window_never_toggles_topmost_flag", func(t *testing.T) {
+		toggled := false
+		started, err := launchWithTopmostGuard(
+			fakeHwnd,
+			func(uintptr) bool { return false },
+			func(uintptr, bool) { toggled = true },
+			func(h uintptr) (uintptr, error) {
+				if h != fakeHwnd {
+					t.Fatalf("owner hwnd = 0x%x, want 0x%x", h, fakeHwnd)
+				}
+				return 0, windows.ERROR_CANCELLED
+			},
+		)
+		if err != nil || started || toggled {
+			t.Fatalf("started=%v err=%v toggled=%v", started, err, toggled)
+		}
+	})
+}
+
 func TestReadPreviousVersionFromRegistry(t *testing.T) {
 	testKey := fmt.Sprintf(`Software\FoolscapDesktopUnitTest_%d`, os.Getpid())
 	t.Cleanup(func() {

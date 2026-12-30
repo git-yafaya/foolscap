@@ -36,6 +36,8 @@ const (
 
 	hwndTopmost   = ^uintptr(0)
 	hwndNoTopmost = ^uintptr(1)
+	gwlExStyle    = ^uintptr(19)
+	wsExTopmost   = uintptr(0x00000008)
 	asfwAny       = uintptr(0xFFFFFFFF)
 
 	maxWindowClassBuf   = 256
@@ -70,6 +72,8 @@ var (
 	procIsIconic                   = modUser32.NewProc("IsIconic")
 	procShowWindow                 = modUser32.NewProc("ShowWindow")
 	procSetWindowPos               = modUser32.NewProc("SetWindowPos")
+	procGetWindowLongPtrW          = modUser32.NewProc("GetWindowLongPtrW")
+	procGetWindowLongW             = modUser32.NewProc("GetWindowLongW")
 	procGetForegroundWindow        = modUser32.NewProc("GetForegroundWindow")
 	procAttachThreadInput          = modUser32.NewProc("AttachThreadInput")
 	procBringWindowToTop           = modUser32.NewProc("BringWindowToTop")
@@ -366,7 +370,7 @@ func calcHalfSnapRect(workRc winRect, nearRight bool, insets dwmInsets) (x, y, w
 	return x, y, w, h
 }
 
-// launchInstallerElevated 通过 ShellExecuteW runas 提权运行更新安装程序；用户取消 UAC 时返回 (false, nil)。
+// launchInstallerElevated 绑定主窗口句柄并通过 ShellExecuteW runas 提权运行更新安装程序；若窗口置顶则先临时解除置顶防遮挡 UAC。
 func launchInstallerElevated(installerPath, args, workDir string) (bool, error) {
 	verbPtr, err := windows.UTF16PtrFromString("runas")
 	if err != nil {
@@ -385,15 +389,65 @@ func launchInstallerElevated(installerPath, args, workDir string) (bool, error) 
 		return false, errors.New("更新工作目录无效。")
 	}
 
-	ret, _, callErr := procShellExecuteW.Call(
-		0,
-		uintptr(unsafe.Pointer(verbPtr)),
-		uintptr(unsafe.Pointer(filePtr)),
-		uintptr(unsafe.Pointer(paramsPtr)),
-		uintptr(unsafe.Pointer(dirPtr)),
-		swShowNormal,
+	ownerHwnd := findMainWindowHandle(uint32(os.Getpid()))
+	return launchWithTopmostGuard(
+		ownerHwnd,
+		isWindowTopmost,
+		setWindowTopmost,
+		func(hwnd uintptr) (uintptr, error) {
+			ret, _, callErr := procShellExecuteW.Call(
+				hwnd,
+				uintptr(unsafe.Pointer(verbPtr)),
+				uintptr(unsafe.Pointer(filePtr)),
+				uintptr(unsafe.Pointer(paramsPtr)),
+				uintptr(unsafe.Pointer(dirPtr)),
+				swShowNormal,
+			)
+			return ret, callErr
+		},
 	)
-	return interpretShellExecuteResult(ret, callErr)
+}
+
+func isWindowTopmost(hwnd uintptr) bool {
+	if hwnd == 0 {
+		return false
+	}
+	proc := procGetWindowLongPtrW
+	if proc.Find() != nil {
+		proc = procGetWindowLongW
+	}
+	exStyle, _, _ := proc.Call(hwnd, gwlExStyle)
+	return (exStyle & wsExTopmost) != 0
+}
+
+func setWindowTopmost(hwnd uintptr, topmost bool) {
+	if hwnd == 0 {
+		return
+	}
+	insertAfter := hwndNoTopmost
+	if topmost {
+		insertAfter = hwndTopmost
+	}
+	procSetWindowPos.Call(hwnd, insertAfter, 0, 0, 0, 0, uintptr(swpNoMove|swpNoSize|swpNoActivate))
+}
+
+// launchWithTopmostGuard 在拉起 UAC 前临时取消主窗口置顶，避免无边框置顶窗口盖住系统授权框；取消或失败时恢复原置顶状态。
+func launchWithTopmostGuard(
+	ownerHwnd uintptr,
+	checkTopmost func(uintptr) bool,
+	applyTopmost func(uintptr, bool),
+	execShell func(uintptr) (uintptr, error),
+) (bool, error) {
+	wasTopmost := ownerHwnd != 0 && checkTopmost != nil && checkTopmost(ownerHwnd)
+	if wasTopmost && applyTopmost != nil {
+		applyTopmost(ownerHwnd, false)
+	}
+	ret, callErr := execShell(ownerHwnd)
+	started, err := interpretShellExecuteResult(ret, callErr)
+	if !started && wasTopmost && applyTopmost != nil {
+		applyTopmost(ownerHwnd, true)
+	}
+	return started, err
 }
 
 // interpretShellExecuteResult 将 ShellExecuteW 返回值与系统错误码映射为启动结果，区分 UAC 取消与真实错误。

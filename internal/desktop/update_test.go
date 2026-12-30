@@ -404,9 +404,8 @@ func TestDownloadAndApplyUpdateSHA256AndUACAndRedirectBlock(t *testing.T) {
 			t.Fatalf("expected (true, nil), got (%v, %v)", started, err)
 		}
 
-		wantPath := filepath.Join(tmpDir, "foolscap-update-0.2.2-installer.exe")
-		if gotPath != wantPath {
-			t.Fatalf("installer path mismatch: got %q, want %q", gotPath, wantPath)
+		if filepath.Dir(gotPath) != tmpDir || !strings.HasPrefix(filepath.Base(gotPath), "foolscap-update-0.2.2-") || !strings.HasSuffix(gotPath, ".exe") {
+			t.Fatalf("installer path mismatch: got %q, want %s\\foolscap-update-0.2.2-*.exe", gotPath, tmpDir)
 		}
 		wantArgs := fmt.Sprintf("/S --wait-pid=%d --relaunch", os.Getpid())
 		if gotArgs != wantArgs {
@@ -416,7 +415,7 @@ func TestDownloadAndApplyUpdateSHA256AndUACAndRedirectBlock(t *testing.T) {
 			t.Fatalf("workDir mismatch: got %q, want %q", gotWorkDir, tmpDir)
 		}
 
-		written, err := os.ReadFile(wantPath)
+		written, err := os.ReadFile(gotPath)
 		if err != nil || !bytes.Equal(written, payload) {
 			t.Fatalf("downloaded file mismatch: err=%v len=%d", err, len(written))
 		}
@@ -445,18 +444,20 @@ func TestDownloadAndApplyUpdateSHA256AndUACAndRedirectBlock(t *testing.T) {
 		if launched {
 			t.Fatalf("launcher must not be called on SHA-256 mismatch")
 		}
-		wantPath := filepath.Join(tmpDir, "foolscap-update-0.2.2-installer.exe")
-		if _, statErr := os.Stat(wantPath); !os.IsNotExist(statErr) {
-			t.Fatalf("expected mismatched installer to be deleted, statErr=%v", statErr)
+		entries, _ := os.ReadDir(tmpDir)
+		if len(entries) != 0 {
+			t.Fatalf("expected mismatched installer to be deleted, remaining=%+v", entries)
 		}
 	})
 
-	t.Run("uac_cancel_returns_false_nil", func(t *testing.T) {
+	t.Run("uac_cancel_returns_false_nil_and_caches_for_instant_retry", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		app := NewApp(nil)
 		app.updateDownloadDir = tmpDir
 		app.allowUpdateURL = allowTestHost
-		app.launchInstaller = func(_, _, _ string) (bool, error) {
+		var launchPath string
+		app.launchInstaller = func(installerPath, _, _ string) (bool, error) {
+			launchPath = installerPath
 			return false, nil
 		}
 
@@ -468,9 +469,11 @@ func TestDownloadAndApplyUpdateSHA256AndUACAndRedirectBlock(t *testing.T) {
 		if err != nil || started {
 			t.Fatalf("expected (false, nil) on UAC cancel, got (%v, %v)", started, err)
 		}
-		wantPath := filepath.Join(tmpDir, "foolscap-update-0.2.2-installer.exe")
-		if _, statErr := os.Stat(wantPath); !os.IsNotExist(statErr) {
-			t.Fatalf("expected temp installer to be cleaned up after UAC cancel, statErr=%v", statErr)
+		if launchPath == "" {
+			t.Fatal("expected launcher to receive cached installer path")
+		}
+		if _, statErr := os.Stat(launchPath); statErr != nil {
+			t.Fatalf("expected temp installer to stay cached after UAC cancel for instant retry, statErr=%v", statErr)
 		}
 	})
 
@@ -657,8 +660,10 @@ func TestDownloadIdleTimeoutSlowSteadySucceedsAndStallAborts(t *testing.T) {
 		app.downloadIdleTimeout = 70 * time.Millisecond
 
 		launched := false
-		app.launchInstaller = func(string, string, string) (bool, error) {
+		var launchedPath string
+		app.launchInstaller = func(installerPath, _, _ string) (bool, error) {
 			launched = true
+			launchedPath = installerPath
 			return true, nil
 		}
 
@@ -670,7 +675,7 @@ func TestDownloadIdleTimeoutSlowSteadySucceedsAndStallAborts(t *testing.T) {
 		if err != nil || !started || !launched {
 			t.Fatalf("expected slow steady download to succeed, got started=%v launched=%v err=%v", started, launched, err)
 		}
-		got, err := os.ReadFile(filepath.Join(tmpDir, "foolscap-update-0.6.2-installer.exe"))
+		got, err := os.ReadFile(launchedPath)
 		if err != nil || !bytes.Equal(got, fullPayload) {
 			t.Fatalf("slow steady payload mismatch: err=%v len=%d", err, len(got))
 		}
@@ -700,11 +705,185 @@ func TestDownloadIdleTimeoutSlowSteadySucceedsAndStallAborts(t *testing.T) {
 		if !strings.Contains(err.Error(), "无响应") {
 			t.Fatalf("expected idle timeout message, got %q", err.Error())
 		}
-		partialPath := filepath.Join(tmpDir, "foolscap-update-0.6.2-installer.exe")
-		if _, statErr := os.Stat(partialPath); !os.IsNotExist(statErr) {
-			t.Fatalf("expected partial temp installer to be cleaned up on idle timeout, statErr=%v", statErr)
+		entries, _ := os.ReadDir(tmpDir)
+		if len(entries) != 0 {
+			t.Fatalf("expected partial temp installer to be cleaned up on idle timeout, remaining=%+v", entries)
 		}
 	})
+}
+
+func TestDownloadUpdateAndApplyDownloadedUpdateTwoStepFlow(t *testing.T) {
+	payloadV1 := []byte("MZ-installer-v0.8.2")
+	sumV1 := sha256.Sum256(payloadV1)
+	hashV1 := hex.EncodeToString(sumV1[:])
+
+	payloadV2 := []byte("MZ-installer-v0.8.3")
+	sumV2 := sha256.Sum256(payloadV2)
+	hashV2 := hex.EncodeToString(sumV2[:])
+
+	var downloadHits int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		downloadHits++
+		switch r.URL.Path {
+		case "/v0.8.2":
+			_, _ = w.Write(payloadV1)
+		case "/v0.8.3":
+			_, _ = w.Write(payloadV2)
+		default:
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer srv.Close()
+
+	srvURL, err := url.Parse(srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	allowTestHost := func(u *url.URL) bool { return u != nil && u.Host == srvURL.Host }
+
+	tmpDir := t.TempDir()
+	now := time.Date(2026, 12, 30, 14, 0, 0, 0, time.UTC)
+
+	// 预置一个超过 24 小时的陈旧安装包、一个未满 24 小时的临时安装包及无关 .exe 文件，验证仅清理过期更新安装包。
+	staleFile := filepath.Join(tmpDir, "foolscap-update-0.7.0-old.exe")
+	freshFile := filepath.Join(tmpDir, "foolscap-update-0.8.1-fresh.exe")
+	unrelatedFile := filepath.Join(tmpDir, "other-tool.exe")
+	for _, p := range []string{staleFile, freshFile, unrelatedFile} {
+		if err := os.WriteFile(p, []byte("stub"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	oldTime := now.Add(-25 * time.Hour)
+	freshTime := now.Add(-2 * time.Hour)
+	_ = os.Chtimes(staleFile, oldTime, oldTime)
+	_ = os.Chtimes(unrelatedFile, oldTime, oldTime)
+	_ = os.Chtimes(freshFile, freshTime, freshTime)
+
+	// 模拟运行在含 uninstall.exe 的自定义安装目录中。
+	installedDir := filepath.Join(t.TempDir(), "My Custom Foolscap")
+	if err := os.MkdirAll(installedDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(installedDir, setup.UninstallExeName), []byte("uninst"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := NewApp(nil)
+	app.updateDownloadDir = tmpDir
+	app.allowUpdateURL = allowTestHost
+	app.updateNowFn = func() time.Time { return now }
+	app.selfExecutableFn = func() (string, error) {
+		return filepath.Join(installedDir, setup.ExeName), nil
+	}
+
+	// 未下载前调用 ApplyDownloadedUpdate 必须返回明确错误。
+	if started, err := app.ApplyDownloadedUpdate(); err == nil || started {
+		t.Fatalf("expected error before DownloadUpdate, got (%v, %v)", started, err)
+	}
+
+	infoV1 := UpdateInfo{
+		LatestVersion: "v0.8.2",
+		AssetURL:      srv.URL + "/v0.8.2",
+		SHA256:        hashV1,
+	}
+	if err := app.DownloadUpdate(infoV1); err != nil {
+		t.Fatalf("first DownloadUpdate failed: %v", err)
+	}
+	if downloadHits != 1 {
+		t.Fatalf("expected 1 download hit, got %d", downloadHits)
+	}
+	// 验证超过 24h 的旧安装包被清理，freshFile 与 unrelatedFile 保留。
+	if _, err := os.Stat(staleFile); !os.IsNotExist(err) {
+		t.Fatalf("expected stale >24h installer to be pruned, stat err=%v", err)
+	}
+	if _, err := os.Stat(freshFile); err != nil {
+		t.Fatalf("fresh <24h installer should be preserved: %v", err)
+	}
+	if _, err := os.Stat(unrelatedFile); err != nil {
+		t.Fatalf("unrelated exe should be preserved: %v", err)
+	}
+
+	// 1. 首次 ApplyDownloadedUpdate 模拟用户取消 UAC -> 返回 (false, nil) 且携带 --target-dir，并保留本地缓存。
+	var firstPath, firstArgs string
+	app.launchInstaller = func(installerPath, args, _ string) (bool, error) {
+		firstPath = installerPath
+		firstArgs = args
+		return false, nil
+	}
+	started, err := app.ApplyDownloadedUpdate()
+	if err != nil || started {
+		t.Fatalf("expected UAC cancel (false, nil), got (%v, %v)", started, err)
+	}
+	wantTargetFlag := fmt.Sprintf(`--target-dir="%s"`, installedDir)
+	if !strings.Contains(firstArgs, wantTargetFlag) {
+		t.Fatalf("expected --target-dir in args: got %q, want substring %q", firstArgs, wantTargetFlag)
+	}
+
+	// 2. 再次调用同版本 DownloadUpdate 必须直接复用缓存（0 次网络请求）！
+	if err := app.DownloadUpdate(infoV1); err != nil {
+		t.Fatalf("cached DownloadUpdate failed: %v", err)
+	}
+	if downloadHits != 1 {
+		t.Fatalf("expected 0 extra network hits when reusing cached installer, got %d", downloadHits)
+	}
+
+	// 3. 切换到新版本 v0.8.3 时应下载到新唯一文件名并清理旧缓存文件。
+	infoV2 := UpdateInfo{
+		LatestVersion: "0.8.3",
+		AssetURL:      srv.URL + "/v0.8.3",
+		SHA256:        hashV2,
+	}
+	if err := app.DownloadUpdate(infoV2); err != nil {
+		t.Fatalf("DownloadUpdate(v0.8.3) failed: %v", err)
+	}
+	if downloadHits != 2 {
+		t.Fatalf("expected 2nd download hit for new version, got %d", downloadHits)
+	}
+	if _, err := os.Stat(firstPath); !os.IsNotExist(err) {
+		t.Fatalf("expected old cached v0.8.2 installer to be removed when v0.8.3 downloaded")
+	}
+
+	// 4. 用户同意 UAC -> 返回 (true, nil) 且清空缓存指针；再次 Apply 提示未找到已下载安装包。
+	var secondPath string
+	app.launchInstaller = func(installerPath, _, _ string) (bool, error) {
+		secondPath = installerPath
+		return true, nil
+	}
+	started, err = app.ApplyDownloadedUpdate()
+	if err != nil || !started || secondPath == "" || secondPath == firstPath {
+		t.Fatalf("second ApplyDownloadedUpdate failed: started=%v path=%q err=%v", started, secondPath, err)
+	}
+	if startedAgain, err := app.ApplyDownloadedUpdate(); err == nil || startedAgain {
+		t.Fatalf("expected pending cache cleared after successful launch, got (%v, %v)", startedAgain, err)
+	}
+
+	// 5. 便携版目录（无 uninstall.exe）不应附加 --target-dir；若缓存文件在启动前被篡改，SHA-256 校验必须拦截。
+	portableDir := filepath.Join(t.TempDir(), "Downloads")
+	if err := os.MkdirAll(portableDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	app.selfExecutableFn = func() (string, error) {
+		return filepath.Join(portableDir, setup.ExeName), nil
+	}
+	if err := app.DownloadUpdate(infoV1); err != nil {
+		t.Fatal(err)
+	}
+	if args := app.buildUpdateInstallerArgs(); strings.Contains(args, "--target-dir") {
+		t.Fatalf("loose portable exe must NOT pass --target-dir, got %q", args)
+	}
+	// 篡改已缓存安装包内容，验证 ApplyDownloadedUpdate 拒绝拉起并删除。
+	app.mu.Lock()
+	tamperedPath := app.pendingInstallerPath
+	app.mu.Unlock()
+	if err := os.WriteFile(tamperedPath, []byte("tampered"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if started, err := app.ApplyDownloadedUpdate(); err == nil || started {
+		t.Fatalf("expected tampered pending installer to be rejected, got (%v, %v)", started, err)
+	}
+	if _, err := os.Stat(tamperedPath); !os.IsNotExist(err) {
+		t.Fatalf("expected tampered installer to be deleted, stat err=%v", err)
+	}
 }
 
 func TestWindowsSystemProxyParsingAndOverrides(t *testing.T) {

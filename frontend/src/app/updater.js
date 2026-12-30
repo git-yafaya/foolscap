@@ -3,6 +3,7 @@ import { getBuiltInRelease, isNewerVersion } from '../core/changelog.js'
 
 const FALLBACK_VERSION = '0.8.1'
 const STARTUP_CHECK_DELAY = 2500
+const FINAL_FLUSH_TIMEOUT_MS = 1500
 const RELEASES_PAGE_URL = 'https://github.com/git-yafaya/foolscap/releases/latest'
 
 const cleanVersion = (version) => String(version ?? '').trim().replace(/^v/i, '')
@@ -23,8 +24,41 @@ export function resolveUpgradeFromVersion({ currentVersion, lastSeenVersion = ''
 }
 
 /** 创建更新协调器；界面与系统能力均由外部注入，保持模块不直接依赖视图层。 */
-export function createUpdater({ platform, preferences, drafts, annotations, confirm, promptUpdate, notify, startupDelay = STARTUP_CHECK_DELAY }) {
+export function createUpdater({
+  platform,
+  preferences,
+  drafts,
+  annotations,
+  confirm,
+  promptUpdate,
+  notify,
+  startupDelay = STARTUP_CHECK_DELAY,
+  finalFlushTimeoutMs = FINAL_FLUSH_TIMEOUT_MS,
+}) {
   let busy = false
+
+  /** 清理主窗口在关闭“恢复上次会话”时写入的一次性更新草稿，次窗口由关闭保护自行管理。 */
+  async function cleanupPrimaryOnceDraft() {
+    if (!drafts.isSecondary && preferences.get('restoreSession') === false) await drafts.cleanup?.()
+  }
+
+  /** 安装程序已带 --wait-pid 启动后的限时尽力补刷：最多等待 timeoutMs，任何异常或超时都不阻塞退出。 */
+  async function bestEffortFinalFlush(timeoutMs) {
+    let timer = null
+    const flushTask = Promise.allSettled([
+      Promise.resolve().then(() => annotations?.flush?.()),
+      Promise.resolve().then(() => drafts.flush({ forceOnce: true })),
+    ])
+    const timeoutTask = new Promise((resolve) => {
+      timer = setTimeout(resolve, Math.max(0, timeoutMs))
+      timer?.unref?.()
+    })
+    try {
+      await Promise.race([flushTask, timeoutTask])
+    } finally {
+      if (timer) clearTimeout(timer)
+    }
+  }
 
   /** 在手动更新或下载失败时向用户提供“前往下载页面”回退入口；无打开外链能力时返回 false 交由调用方抛错。 */
   async function offerManualDownloadPage(title, error) {
@@ -102,10 +136,63 @@ export function createUpdater({ platform, preferences, drafts, annotations, conf
         notify(error?.message || '草稿保存失败，已取消本次更新退出，请先手动保存文件。')
         return false
       }
+
+      const useTwoStep = typeof platform.downloadUpdate === 'function' && typeof platform.applyDownloadedUpdate === 'function'
+      if (useTwoStep) {
+        try {
+          const downloaded = await platform.downloadUpdate(info)
+          if (downloaded === false) {
+            await cleanupPrimaryOnceDraft()
+            return false
+          }
+        } catch (error) {
+          await cleanupPrimaryOnceDraft()
+          if (await offerManualDownloadPage('下载更新失败', error)) return false
+          if (manual) throw error
+          notify(error?.message || '下载更新失败，请稍后重试。')
+          return false
+        }
+
+        // 下载期间用户可能继续输入；在发起 UAC 安装前落盘最新草稿与红笔，失败则提前中止不留悬挂安装器。
+        try {
+          await annotations?.flush?.()
+          const postFlushed = await drafts.flush({ forceOnce: true })
+          if (postFlushed === false || drafts.atRisk) {
+            await cleanupPrimaryOnceDraft()
+            notify('更新已下载，但草稿保存失败，已取消安装。请先手动保存文件后再重试。')
+            return false
+          }
+        } catch (error) {
+          await cleanupPrimaryOnceDraft()
+          notify(error?.message || '更新已下载，但草稿保存失败，已取消安装。请先手动保存文件后再重试。')
+          return false
+        }
+
+        notify('请在系统弹窗中允许安装更新…')
+        try {
+          const started = await platform.applyDownloadedUpdate()
+          if (started) {
+            // 安装程序已启动并等待当前进程退出，限时尽力补刷后必须无条件退出。
+            await bestEffortFinalFlush(finalFlushTimeoutMs)
+            await platform.confirmClose()
+            return true
+          }
+          await cleanupPrimaryOnceDraft()
+          notify('未完成管理员授权，更新未安装；再次点击即可直接安装（无需重新下载）。')
+          return false
+        } catch (error) {
+          await cleanupPrimaryOnceDraft()
+          if (await offerManualDownloadPage('启动更新安装失败', error)) return false
+          if (manual) throw error
+          notify(error?.message || '启动更新安装失败，请稍后重试。')
+          return false
+        }
+      }
+
+      // 兼容旧版单步合并接口（仅用于旧测试桩或未升级桌面壳）。
       try {
         const started = await platform.downloadAndApplyUpdate(info)
         if (started) {
-          // 下载期间用户可能继续输入，退出前再次落盘草稿与红笔标注，保存失败时拒绝退出以防丢稿。
           try {
             await annotations?.flush?.()
             const postFlushed = await drafts.flush({ forceOnce: true })
@@ -120,11 +207,11 @@ export function createUpdater({ platform, preferences, drafts, annotations, conf
           await platform.confirmClose()
           return true
         }
-        if (!drafts.isSecondary && preferences.get('restoreSession') === false) await drafts.cleanup?.()
+        await cleanupPrimaryOnceDraft()
         notify('已取消安装更新。')
         return false
       } catch (error) {
-        if (!drafts.isSecondary && preferences.get('restoreSession') === false) await drafts.cleanup?.()
+        await cleanupPrimaryOnceDraft()
         if (await offerManualDownloadPage('下载更新失败', error)) return false
         if (manual) throw error
         notify(error?.message || '下载更新失败，请稍后重试。')

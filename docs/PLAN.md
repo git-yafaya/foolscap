@@ -177,7 +177,7 @@ frontend/
 | `readLocalImage` | 按 `.md` 所在目录读取相对路径图片，校验后缀与文件头魔数，上限 20 MB |
 | `setAlwaysOnTop` / `rememberWindowSide` / `snapNearestHalf` / `bringWindowToFront` | 切换窗口置顶状态；记录双击前窗口偏向并在三击时还原最大化、补偿 DWM 透明边框后贴靠左/右半屏；外部打开或新开窗口时通过 Win32 API 前台弹出激活 |
 | `getWindowSession` / `ackHandoff` / `readOrphanDrafts` / `ackOrphanDraft` / `removeStore` / `spawnNewWindow` / `spawnWindowWithDraft` | 读取次窗口会话、`handoffToken` 与非破坏孤儿草稿列表，待前端 `drafts.flush()` 落盘成功后再两阶段确认删除（超 30 秒滞留 handoff 亦可自动回收）；移除草稿键及按坐标派生新窗口（支持单标签一窗一档与标签撕离无损传递未保存草稿） |
-| `getAppVersion` / `getPreviousVersion` / `checkForUpdate` / `downloadAndApplyUpdate` | 查询当前版本、安装程序记录的升级前版本与 GitHub Releases 最新版（优先环境变量代理，其次读取 Windows 系统代理设置，代理失败直连回退）；校验下载地址白名单与 SHA-256、流式空闲断流超时（慢速稳定下载不受总时长截断）后提权静默安装并重拉起 |
+| `getAppVersion` / `getPreviousVersion` / `checkForUpdate` / `downloadUpdate` / `applyDownloadedUpdate` / `downloadAndApplyUpdate` | 查询当前版本、安装程序记录的升级前版本与 GitHub Releases 最新版（优先环境变量代理，其次读取 Windows 系统代理设置，代理失败直连回退）；支持两步拆分的下载校验（唯一临时文件、SHA-256 校验、同版本取消 UAC 后复用缓存免重下）与提权安装（携带当前安装目录与 UAC 属主窗口句柄，取消不清空缓存；保留旧 `downloadAndApplyUpdate` 兼容接口） |
 | `listSystemFonts` / `getFontsState` / `downloadManagedFont` / `loadCachedFont` / `importLocalFont` / `removeImportedFont` | 经 Win32 `EnumFontFamiliesExW` 枚举本机字体；按白名单流式下载（支持多镜像快速切源与空闲断流超时）并魔数校验 4 款 `SIL OFL 1.1` 开源字体至 `%AppData%\Foolscap\fonts\` 离线缓存；支持本地 `.ttf`/`.otf`/`.woff2` 导入与移除 |
 
 - 恢复草稿时，未改动的文件从磁盘重新读取且不在 `drafts.json` 中重复保存正文；文件已不存在时提示并跳过；草稿损坏时安全降级不阻塞启动。

@@ -39,6 +39,8 @@ const (
 	maxUpdateResponseBytes     = 2 * 1024 * 1024
 	maxInstallerBytes          = 200 * 1024 * 1024
 	sha256HexLength            = 64
+	updateTempFilePrefix       = "foolscap-update-"
+	staleInstallerMaxAge       = 24 * time.Hour
 )
 
 var (
@@ -157,20 +159,42 @@ func (a *App) CheckForUpdate() (*UpdateInfo, error) {
 	}, nil
 }
 
-// DownloadAndApplyUpdate 校验下载地址白名单、流式下载并核验 SHA-256 后提权启动静默更新安装程序。
-func (a *App) DownloadAndApplyUpdate(info UpdateInfo) (bool, error) {
+// DownloadUpdate 校验下载地址并流式下载更新安装包至唯一临时文件，核验 SHA-256 后缓存待安装；已下载且校验一致时直接复用。
+func (a *App) DownloadUpdate(info UpdateInfo) error {
 	if a.hasOtherInstances() {
-		return false, errOtherWindowOpen
+		return errOtherWindowOpen
 	}
 	if _, err := validateUpdateURL(info.AssetURL, a.allowUpdateURL); err != nil {
-		return false, err
+		return err
 	}
 
 	expectedSHA256 := ""
 	if strings.TrimSpace(info.SHA256) != "" {
 		expectedSHA256 = extractSHA256Digest(info.SHA256)
 		if expectedSHA256 == "" {
-			return false, errors.New("更新安装包的校验摘要格式无效。")
+			return errors.New("更新安装包的校验摘要格式无效。")
+		}
+	}
+
+	cleanVer := cleanVersionTag(info.LatestVersion)
+	trimmedAssetURL := strings.TrimSpace(info.AssetURL)
+
+	// 若同版本安装包已在本次会话中下载且磁盘完整性校验通过，直接复用（取消 UAC 后重试无需重复下载）。
+	a.mu.Lock()
+	cachedPath := a.pendingInstallerPath
+	cachedVer := a.pendingInstallerVersion
+	cachedSHA := a.pendingInstallerSHA256
+	cachedURL := a.pendingInstallerAssetURL
+	a.mu.Unlock()
+
+	if cachedPath != "" && cleanVer != "" && cachedVer == cleanVer && cachedURL == trimmedAssetURL {
+		verifyHash := expectedSHA256
+		if verifyHash == "" {
+			verifyHash = cachedSHA
+		}
+		if verifyHash != "" && verifyFileSHA256(cachedPath, verifyHash) == nil {
+			a.pruneStaleUpdateInstallers(filepath.Dir(cachedPath), cachedPath)
+			return nil
 		}
 	}
 
@@ -203,31 +227,30 @@ func (a *App) DownloadAndApplyUpdate(info UpdateInfo) (bool, error) {
 	)
 	if err != nil {
 		if errors.Is(err, errUntrustedUpdateURL) {
-			return false, errUntrustedUpdateURL
+			return errUntrustedUpdateURL
 		}
 		if errors.Is(err, errTooManyUpdateRedirs) {
-			return false, errTooManyUpdateRedirs
+			return errTooManyUpdateRedirs
 		}
-		return false, errors.New("下载更新安装包失败，请检查网络后重试。")
+		return errors.New("下载更新安装包失败，请检查网络后重试。")
 	}
 	defer closeIdle()
 	defer resp.Body.Close()
 
 	if resp.StatusCode != http.StatusOK {
-		return false, fmt.Errorf("下载更新安装包失败（服务器返回 %d）。", resp.StatusCode)
+		return fmt.Errorf("下载更新安装包失败（服务器返回 %d）。", resp.StatusCode)
 	}
 
 	targetDir := a.updateDownloadDir
 	if targetDir == "" {
 		targetDir = os.TempDir()
 	}
-	cleanVer := sanitizeVersionForFilename(info.LatestVersion)
-	installerPath := filepath.Join(targetDir, fmt.Sprintf("foolscap-update-%s-installer.exe", cleanVer))
-
-	outFile, err := os.OpenFile(installerPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o700)
+	safeVer := sanitizeVersionForFilename(info.LatestVersion)
+	outFile, err := os.CreateTemp(targetDir, fmt.Sprintf("%s%s-*.exe", updateTempFilePrefix, safeVer))
 	if err != nil {
-		return false, errors.New("无法在临时目录创建更新安装程序。")
+		return errors.New("无法在临时目录创建更新安装程序。")
 	}
+	installerPath := outFile.Name()
 
 	completed := false
 	defer func() {
@@ -244,42 +267,204 @@ func (a *App) DownloadAndApplyUpdate(info UpdateInfo) (bool, error) {
 	written, err := io.Copy(io.MultiWriter(outFile, hasher), io.LimitReader(idleReader, maxInstallerBytes+1))
 	if err != nil {
 		if errors.Is(err, errDownloadIdleTimeout) {
-			return false, errors.New("下载更新安装包长时间无响应，请检查网络后重试。")
+			return errors.New("下载更新安装包长时间无响应，请检查网络后重试。")
 		}
-		return false, errors.New("下载更新安装包中断，请稍后重试。")
+		return errors.New("下载更新安装包中断，请稍后重试。")
 	}
 	if written == 0 || written > maxInstallerBytes {
-		return false, errors.New("下载的更新安装包大小异常，已中止安装。")
+		return errors.New("下载的更新安装包大小异常，已中止安装。")
 	}
 	if err := outFile.Close(); err != nil {
-		return false, errors.New("写入更新安装包失败，请检查磁盘空间。")
+		return errors.New("写入更新安装包失败，请检查磁盘空间。")
 	}
 
-	if expectedSHA256 != "" {
-		actualSHA256 := hex.EncodeToString(hasher.Sum(nil))
-		if !strings.EqualFold(actualSHA256, expectedSHA256) {
-			_ = os.Remove(installerPath)
-			return false, errors.New("更新安装包 SHA-256 校验未通过，已自动删除。")
-		}
+	actualSHA256 := hex.EncodeToString(hasher.Sum(nil))
+	if expectedSHA256 != "" && !strings.EqualFold(actualSHA256, expectedSHA256) {
+		_ = os.Remove(installerPath)
+		return errors.New("更新安装包 SHA-256 校验未通过，已自动删除。")
 	}
 	completed = true
 
-	// 下载期间若用户又打开了其他稿纸窗口，在拉起静默更新前再次校验，避免覆盖安装被运行锁拦截。
+	// 下载完成后切换缓存指针，并清理上一份旧待安装临时文件与超过 24 小时的历史残留安装包。
+	a.mu.Lock()
+	oldPendingPath := a.pendingInstallerPath
+	a.pendingInstallerPath = installerPath
+	a.pendingInstallerVersion = cleanVer
+	a.pendingInstallerSHA256 = actualSHA256
+	a.pendingInstallerAssetURL = trimmedAssetURL
+	a.mu.Unlock()
+
+	if oldPendingPath != "" && oldPendingPath != installerPath {
+		_ = os.Remove(oldPendingPath)
+	}
+	a.pruneStaleUpdateInstallers(targetDir, installerPath)
+	return nil
+}
+
+// ApplyDownloadedUpdate 校验已缓存安装包后通过 UAC 提权启动静默更新；用户取消授权时保留缓存以支持秒级重试。
+func (a *App) ApplyDownloadedUpdate() (bool, error) {
 	if a.hasOtherInstances() {
-		_ = os.Remove(installerPath)
 		return false, errOtherWindowOpen
 	}
 
-	args := fmt.Sprintf("/S --wait-pid=%d --relaunch", os.Getpid())
+	a.mu.Lock()
+	installerPath := a.pendingInstallerPath
+	expectedSHA256 := a.pendingInstallerSHA256
+	a.mu.Unlock()
+
+	if strings.TrimSpace(installerPath) == "" {
+		return false, errors.New("未找到已下载的更新安装包，请重新下载。")
+	}
+
+	info, statErr := os.Stat(installerPath)
+	if statErr != nil || info.IsDir() || !info.Mode().IsRegular() || info.Size() <= 0 {
+		a.clearPendingInstaller(installerPath, false)
+		return false, errors.New("未找到已下载的更新安装包，请重新下载。")
+	}
+	if expectedSHA256 != "" && verifyFileSHA256(installerPath, expectedSHA256) != nil {
+		a.clearPendingInstaller(installerPath, true)
+		return false, errors.New("更新安装包 SHA-256 校验未通过，已自动删除。")
+	}
+
+	args := a.buildUpdateInstallerArgs()
 	launcher := a.launchInstaller
 	if launcher == nil {
 		launcher = launchInstallerElevated
 	}
-	started, launchErr := launcher(installerPath, args, targetDir)
-	if !started {
-		_ = os.Remove(installerPath)
+	started, launchErr := launcher(installerPath, args, filepath.Dir(installerPath))
+	if started {
+		a.clearPendingInstaller(installerPath, false)
+		return true, nil
 	}
-	return started, launchErr
+	if launchErr != nil {
+		a.clearPendingInstaller(installerPath, true)
+		return false, launchErr
+	}
+	// 用户取消 UAC 授权时保留已校验的临时安装包，方便再次点击直接拉起安装。
+	return false, nil
+}
+
+// DownloadAndApplyUpdate 保留旧版一步下载并启动更新接口以兼容既有调用方与测试。
+func (a *App) DownloadAndApplyUpdate(info UpdateInfo) (bool, error) {
+	if err := a.DownloadUpdate(info); err != nil {
+		return false, err
+	}
+	return a.ApplyDownloadedUpdate()
+}
+
+func (a *App) clearPendingInstaller(expectedPath string, removeFile bool) {
+	a.mu.Lock()
+	if expectedPath == "" || a.pendingInstallerPath == expectedPath {
+		a.pendingInstallerPath = ""
+		a.pendingInstallerVersion = ""
+		a.pendingInstallerSHA256 = ""
+		a.pendingInstallerAssetURL = ""
+	}
+	a.mu.Unlock()
+	if removeFile && expectedPath != "" {
+		_ = os.Remove(expectedPath)
+	}
+}
+
+func (a *App) buildUpdateInstallerArgs() string {
+	args := fmt.Sprintf("/S --wait-pid=%d --relaunch", os.Getpid())
+	if targetDir := a.detectRunningInstallDir(); targetDir != "" {
+		// 去除末尾反斜杠，避免 Windows CommandLineToArgvW 把 \" 解析为转义引号。
+		cleanDir := strings.TrimRight(filepath.Clean(targetDir), `\`)
+		if cleanDir != "" && !strings.ContainsAny(cleanDir, "\"\r\n") {
+			args += fmt.Sprintf(` --target-dir="%s"`, cleanDir)
+		}
+	}
+	return args
+}
+
+// detectRunningInstallDir 仅当当前运行的程序目录存在常规 uninstall.exe 时返回该精确目录，避免把散落便携版目录当作安装目录。
+func (a *App) detectRunningInstallDir() string {
+	exePath, err := a.resolveSelfExecutable()
+	if err != nil || strings.TrimSpace(exePath) == "" {
+		return ""
+	}
+	exeDir := filepath.Clean(filepath.Dir(exePath))
+	if exeDir == "" || !filepath.IsAbs(exeDir) {
+		return ""
+	}
+	uninstInfo, err := os.Stat(filepath.Join(exeDir, setup.UninstallExeName))
+	if err != nil || uninstInfo.IsDir() || !uninstInfo.Mode().IsRegular() {
+		return ""
+	}
+	return exeDir
+}
+
+func (a *App) updateNow() time.Time {
+	if a.updateNowFn != nil {
+		return a.updateNowFn()
+	}
+	return time.Now()
+}
+
+// pruneStaleUpdateInstallers 尽力清理临时目录中超过 24 小时的历史更新安装包，忽略被占用的文件。
+func (a *App) pruneStaleUpdateInstallers(dir string, keepPath string) {
+	if strings.TrimSpace(dir) == "" {
+		return
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	now := a.updateNow()
+	cleanKeep := ""
+	if keepPath != "" {
+		cleanKeep = filepath.Clean(keepPath)
+	}
+	for _, entry := range entries {
+		if entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		lower := strings.ToLower(name)
+		if !strings.HasPrefix(lower, updateTempFilePrefix) || !strings.HasSuffix(lower, ".exe") {
+			continue
+		}
+		fullPath := filepath.Clean(filepath.Join(dir, name))
+		if cleanKeep != "" && strings.EqualFold(fullPath, cleanKeep) {
+			continue
+		}
+		info, infoErr := entry.Info()
+		if infoErr != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		if now.Sub(info.ModTime()) > staleInstallerMaxAge {
+			_ = os.Remove(fullPath)
+		}
+	}
+}
+
+func verifyFileSHA256(filePath string, expectedHex string) error {
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return err
+	}
+	if info.IsDir() || !info.Mode().IsRegular() || info.Size() <= 0 || info.Size() > maxInstallerBytes {
+		return errors.New("invalid installer file")
+	}
+	f, err := os.Open(filePath)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+
+	hasher := sha256.New()
+	written, err := io.Copy(hasher, io.LimitReader(f, maxInstallerBytes+1))
+	if err != nil || written <= 0 || written > maxInstallerBytes {
+		return errors.New("failed to hash installer file")
+	}
+	if expectedHex != "" {
+		actual := hex.EncodeToString(hasher.Sum(nil))
+		if !strings.EqualFold(actual, expectedHex) {
+			return errors.New("sha256 mismatch")
+		}
+	}
+	return nil
 }
 
 func (a *App) effectiveVersion() string {

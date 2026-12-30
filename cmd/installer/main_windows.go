@@ -25,6 +25,7 @@ const (
 	mbOK            = 0x00000000
 	mbIconError     = 0x00000010
 	mbSetForeground = 0x00010000
+	mbTopmost       = 0x00040000
 )
 
 var (
@@ -35,6 +36,7 @@ var (
 type installRunner struct {
 	defaultDir               func(string) string
 	normalizeDir             func(string) string
+	detectDirFromPID         func(int) string
 	isAppRunning             func() bool
 	waitForExit              func(int, time.Duration) error
 	detectInstallPrefs       func(bool) setup.InstallOptions
@@ -45,6 +47,7 @@ type installRunner struct {
 	hasConflictingUserChoice func() bool
 	openDefaultAppsSettings  func() error
 	runUI                    func(setupui.Config) int
+	logf                     func(format string, args ...any)
 	appCompressed            []byte
 	uninstCompress           []byte
 }
@@ -53,6 +56,7 @@ func defaultInstallRunner() installRunner {
 	return installRunner{
 		defaultDir:               setup.DefaultInstallDir,
 		normalizeDir:             setup.NormalizeSelectedFolder,
+		detectDirFromPID:         setup.DetectInstalledDirFromPID,
 		isAppRunning:             setup.IsAppRunning,
 		waitForExit:              setup.WaitForAppExit,
 		detectInstallPrefs:       setup.DetectExistingInstallPreferences,
@@ -63,6 +67,7 @@ func defaultInstallRunner() installRunner {
 		hasConflictingUserChoice: setup.HasConflictingUserChoice,
 		openDefaultAppsSettings:  setup.OpenDefaultAppsSettings,
 		runUI:                    setupui.Run,
+		logf:                     setup.AppendUpdateLog,
 		appCompressed:            compressedAppPayload,
 		uninstCompress:           compressedUninstallPayload,
 	}
@@ -81,7 +86,7 @@ func showNativeErrorDialog(title, msg string) {
 		0,
 		uintptr(unsafe.Pointer(msgPtr)),
 		uintptr(unsafe.Pointer(titlePtr)),
-		mbOK|mbIconError|mbSetForeground,
+		mbOK|mbIconError|mbSetForeground|mbTopmost,
 	)
 }
 
@@ -96,8 +101,34 @@ func main() {
 
 // runInstaller 执行安装程序主流程并返回进程退出码。
 func runInstaller(args []string, r installRunner) int {
+	logf := r.logf
+	if logf == nil {
+		logf = func(string, ...any) {}
+	}
+
 	cli := setup.ParseInstallArgs(args)
-	initialDir := r.defaultDir(cli.InstallDir)
+	logf("installer start: args=%q", args)
+
+	// 在等待旧进程退出前先解析精确安装目录：优先使用 --target-dir，其次在旧版客户端仅传 --wait-pid 时原地探测旧进程所在安装目录。
+	initialDir := ""
+	dirSource := "default"
+	switch {
+	case cli.TargetDir != "" && setup.ValidateInstallDir(cli.TargetDir) == nil:
+		initialDir = filepath.Clean(cli.TargetDir)
+		dirSource = "target-dir"
+	case cli.WaitPID > 0 && cli.TargetDir == "" && cli.InstallDir == "" && r.detectDirFromPID != nil:
+		if pidDir := r.detectDirFromPID(cli.WaitPID); pidDir != "" && setup.ValidateInstallDir(pidDir) == nil {
+			initialDir = filepath.Clean(pidDir)
+			dirSource = "wait-pid"
+		}
+	}
+	if initialDir == "" {
+		initialDir = r.defaultDir(cli.InstallDir)
+		if cli.InstallDir != "" {
+			dirSource = "cli-dir"
+		}
+	}
+	logf("resolved initialDir=%q (source=%s, waitPID=%d, silent=%v, relaunch=%v)", initialDir, dirSource, cli.WaitPID, cli.Silent, cli.Relaunch)
 
 	checkFileExists := r.fileExists
 	if checkFileExists == nil {
@@ -111,6 +142,7 @@ func runInstaller(args []string, r installRunner) int {
 		}
 		exePath := filepath.Join(initialDir, setup.ExeName)
 		canReopen := allowReopen && initialDir != "" && r.launchApp != nil && checkFileExists(exePath)
+		logf("auto-update failure: err=%v allowReopen=%v canReopen=%v dir=%q", err, allowReopen, canReopen, initialDir)
 
 		if r.showError != nil {
 			var msg string
@@ -138,19 +170,26 @@ func runInstaller(args []string, r installRunner) int {
 		}
 
 		if canReopen {
-			_ = r.launchApp(initialDir)
+			if reopenErr := r.launchApp(initialDir); reopenErr != nil {
+				logf("reopen previous version failed: %v", reopenErr)
+			}
 		}
 	}
 
 	if (cli.WaitPID > 0 || cli.Relaunch) && r.waitForExit != nil {
 		// 仅在静默模式下按等待失败直接返回退出码；交互模式继续进入向导，由界面向用户展示运行中提示与重试入口。
-		if err := r.waitForExit(cli.WaitPID, waitExitTimeout); err != nil && cli.Silent {
-			// 等待旧进程退出超时说明旧稿纸仍在运行，此时只弹窗提示而不重复拉起。
-			handleRelaunchFailure(err, false)
-			if errors.Is(err, setup.ErrAppRunning) {
-				return setup.ExitCodeRunning
+		if err := r.waitForExit(cli.WaitPID, waitExitTimeout); err != nil {
+			logf("WaitForAppExit(pid=%d) failed: %v", cli.WaitPID, err)
+			if cli.Silent {
+				// 等待旧进程退出超时说明旧稿纸仍在运行，此时只弹窗提示而不重复拉起。
+				handleRelaunchFailure(err, false)
+				if errors.Is(err, setup.ErrAppRunning) {
+					return setup.ExitCodeRunning
+				}
+				return exitCodeError
 			}
-			return exitCodeError
+		} else {
+			logf("WaitForAppExit(pid=%d) succeeded", cli.WaitPID)
 		}
 	}
 
@@ -175,6 +214,7 @@ func runInstaller(args []string, r installRunner) int {
 
 	if cli.Silent {
 		if r.isAppRunning() {
+			logf("silent install aborted: app still running")
 			handleRelaunchFailure(setup.ErrAppRunning, false)
 			return setup.ExitCodeRunning
 		}
@@ -189,6 +229,7 @@ func runInstaller(args []string, r installRunner) int {
 		opts.InstallDir = initialDir
 		err := execute(opts, nil)
 		if err != nil {
+			logf("silent install failed: dir=%q err=%v", initialDir, err)
 			if errors.Is(err, setup.ErrAppRunning) {
 				handleRelaunchFailure(err, false)
 				return setup.ExitCodeRunning
@@ -196,9 +237,14 @@ func runInstaller(args []string, r installRunner) int {
 			handleRelaunchFailure(err, true)
 			return exitCodeError
 		}
+		logf("silent install succeeded: dir=%q", initialDir)
 		if cli.Relaunch && r.launchApp != nil {
-			// 更新文件与注册表已成功落盘，自动重启失败不影响安装退出码。
-			_ = r.launchApp(initialDir)
+			// 更新文件与注册表已成功落盘，记录重启结果但不改变成功退出码。
+			if launchErr := r.launchApp(initialDir); launchErr != nil {
+				logf("post-install relaunch failed: dir=%q err=%v", initialDir, launchErr)
+			} else {
+				logf("post-install relaunch succeeded: dir=%q", initialDir)
+			}
 		}
 		return exitCodeOK
 	}

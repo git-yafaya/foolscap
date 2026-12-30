@@ -9,16 +9,17 @@ import (
 )
 
 const (
-	flagSilent        = "/S"
-	flagDefault       = "/DEFAULT"
-	flagPurge         = "/PURGE"
-	flagDirPrefix     = "/D="
-	flagRunFromTemp   = "--run-from-temp="
-	flagWaitPIDPrefix = "--wait-pid="
-	flagRelaunch      = "--relaunch"
+	flagSilent          = "/S"
+	flagDefault         = "/DEFAULT"
+	flagPurge           = "/PURGE"
+	flagDirPrefix       = "/D="
+	flagTargetDirPrefix = "--target-dir="
+	flagRunFromTemp     = "--run-from-temp="
+	flagWaitPIDPrefix   = "--wait-pid="
+	flagRelaunch        = "--relaunch"
 )
 
-// ParseInstallArgs 解析安装程序的命令行参数，支持 /S、/DEFAULT、--relaunch、--wait-pid=<pid>（均忽略大小写）与 /D=<路径>（兼容未加引号的尾部含空格路径）。
+// ParseInstallArgs 解析安装程序的命令行参数，支持 /S、/DEFAULT、--relaunch、--wait-pid=<pid>、--target-dir=<精确路径> 与 /D=<路径>。
 func ParseInstallArgs(args []string) InstallCLIArgs {
 	var parsed InstallCLIArgs
 	for i := 0; i < len(args); i++ {
@@ -44,6 +45,19 @@ func ParseInstallArgs(args []string) InstallCLIArgs {
 			}
 			continue
 		}
+		if hasFoldPrefix(arg, flagTargetDirPrefix) {
+			parts := []string{arg[len(flagTargetDirPrefix):]}
+			for i+1 < len(args) {
+				next := args[i+1]
+				if isInstallSwitch(next) {
+					break
+				}
+				i++
+				parts = append(parts, next)
+			}
+			parsed.TargetDir = cleanInstallDir(strings.Join(parts, " "))
+			continue
+		}
 		if hasFoldPrefix(arg, flagDirPrefix) {
 			parts := []string{arg[len(flagDirPrefix):]}
 			// 兼容 NSIS 风格的未加引号尾部 /D=D:\My Dir，向后拼接后续参数，直到遇到独立的安装开关。
@@ -65,7 +79,9 @@ func isInstallSwitch(arg string) bool {
 	return strings.EqualFold(arg, flagSilent) ||
 		strings.EqualFold(arg, flagDefault) ||
 		strings.EqualFold(arg, flagRelaunch) ||
-		hasFoldPrefix(arg, flagWaitPIDPrefix)
+		hasFoldPrefix(arg, flagWaitPIDPrefix) ||
+		hasFoldPrefix(arg, flagTargetDirPrefix) ||
+		hasFoldPrefix(arg, flagDirPrefix)
 }
 
 func hasFoldPrefix(s, prefix string) bool {
