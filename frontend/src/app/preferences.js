@@ -6,7 +6,6 @@ import { DEFAULT_CUSTOM_COLORS, isValidPaletteId, sanitizeCustomColors } from '.
 
 const FONT = { min: 10, max: 32, default: 15 }
 const MAX_RECENT_FILES = 10
-const WIN_UNC_PATH_RE = /^[\\/]{2}(?![.?][\\/])[^\\/]+[\\/][^\\/]+/
 const THEMES = new Set(['system', 'light', 'dark'])
 const TAB_MODES = new Set(['multi', 'single'])
 const DEFAULTS = {
@@ -29,14 +28,6 @@ const DEFAULTS = {
 
 const clampFont = (size) => Math.min(FONT.max, Math.max(FONT.min, size))
 
-/** 规范化最近打开路径比对键，支持 Windows 盘符与 UNC 共享路径忽略大小写与斜杠方向。 */
-function normalizeRecentPathKey(filePath) {
-  if (typeof filePath !== 'string') return ''
-  const trimmed = filePath.trim()
-  if (!trimmed) return ''
-  return WIN_UNC_PATH_RE.test(trimmed) ? trimmed.replaceAll('/', '\\').toLowerCase() : normalizePathKey(trimmed)
-}
-
 /** 清理并去重最近打开路径列表（Windows 盘符与 UNC 路径忽略大小写与斜杠差异），最多保留 10 条。 */
 function sanitizeRecentFiles(list) {
   if (!Array.isArray(list)) return []
@@ -46,7 +37,7 @@ function sanitizeRecentFiles(list) {
     if (typeof item !== 'string') continue
     const trimmed = item.trim()
     if (!trimmed) continue
-    const key = normalizeRecentPathKey(trimmed)
+    const key = normalizePathKey(trimmed)
     if (!key || seen.has(key)) continue
     seen.add(key)
     result.push(trimmed)
@@ -264,7 +255,7 @@ export async function loadPreferences({ platform, onError, notify, onCorruptBack
   /** 原子置顶新增一条最近打开路径，避免多窗口互相覆盖彼此的最近打开记录。 */
   function addRecentFile(filePath) {
     const trimmed = typeof filePath === 'string' ? filePath.trim() : ''
-    const targetKey = normalizeRecentPathKey(trimmed)
+    const targetKey = normalizePathKey(trimmed)
     if (!targetKey) return Promise.resolve()
     values.recentFiles = sanitizeRecentFiles([trimmed, ...values.recentFiles])
     emitSnapshot()
@@ -274,9 +265,9 @@ export async function loadPreferences({ platform, onError, notify, onCorruptBack
   /** 原子移除一条失效的最近打开路径，避免覆盖其他窗口新写入的记录。 */
   function removeRecentFile(filePath) {
     const trimmed = typeof filePath === 'string' ? filePath.trim() : ''
-    const targetKey = normalizeRecentPathKey(trimmed)
+    const targetKey = normalizePathKey(trimmed)
     if (!targetKey) return Promise.resolve()
-    const next = values.recentFiles.filter((item) => normalizeRecentPathKey(item) !== targetKey)
+    const next = values.recentFiles.filter((item) => normalizePathKey(item) !== targetKey)
     values.recentFiles = next
     emitSnapshot()
     return persistPatch({ __recentRemove: trimmed })

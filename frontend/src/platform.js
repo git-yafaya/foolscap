@@ -5,6 +5,8 @@ const B64_BYTES_CHUNK = 32766
 const B64_CHARS_CHUNK = 43688
 // 超过 256 KB 的文件在桌面端走二进制 HTTP 通道，绕开 Wails JSON + Base64 膨胀开销。
 const BLOB_TRANSFER_THRESHOLD = 256 * 1024
+// 架构边界约束（test/architecture.test.js 强制 ALLOWED['platform.js'] = []）：platform.js 不得依赖 core/，
+// 因此浏览器回退路径去重在此独立维护一份规则，需与 core/paths.js 的 normalizePathKey 保持完全一致（由测试校验）。
 const WIN_DRIVE_PATH_RE = /^[a-z]:[\\/]/i
 const WIN_UNC_PATH_RE = /^[\\/]{2}(?![.?][\\/])[^\\/]+[\\/][^\\/]+/
 const MAX_RECENT_FILES = 10
@@ -12,7 +14,7 @@ const MAX_RECENT_FILES = 10
 const goApp = () => (typeof window !== 'undefined' ? (window.go?.desktop?.App ?? window.go?.main?.App) : undefined)
 const wailsRuntime = () => (typeof window !== 'undefined' ? window.runtime : undefined)
 
-/** 规范化最近打开路径比对键，支持 Windows 盘符与 UNC 网络共享路径忽略大小写和斜杠差异。 */
+/** 规范化最近打开路径比对键，语义与 core/paths.js 的 normalizePathKey 保持一致。 */
 function normalizeRecentKey(filePath) {
   if (typeof filePath !== 'string') return ''
   const trimmed = filePath.trim()

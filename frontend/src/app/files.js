@@ -2,13 +2,12 @@
 import { applyChange, decodeAgain, fromDraft, isDirty, isPristine, openDocument, savedChange, snapshot, toDraft } from '../core/document.js'
 import { LINE_ENDINGS, labelOf } from '../core/encoding.js'
 import { doesFilenameMatchLanguage, preferredExtension, replaceFilenameExtension } from '../core/languages.js'
-import { RAW_BYTES_RELEASE_THRESHOLD, fileBaseName, normalizePathKey, samePath } from '../core/paths.js'
+import { RAW_BYTES_RELEASE_THRESHOLD, fileBaseName, samePath } from '../core/paths.js'
 
 const MAX_RECENT_FILES = 10
 const MAX_CLOSED_TABS = 20
 // 关闭超大脏/无路径文档时拒绝把整篇字符串留在撤回栈里，防止关掉 100 MiB 标签后内存不释放。
 const MAX_CLOSED_TAB_TEXT_LENGTH = 4_000_000
-const WIN_UNC_PATH_RE = /^[\\/]{2}(?![.?][\\/])[^\\/]+[\\/][^\\/]+/
 const hasExtension = (name) => /\.[^./\\]+$/.test(name)
 
 const nonNegativeInt = (value) => {
@@ -21,21 +20,6 @@ const nonNegativeScroll = (value) => {
   return Number.isFinite(n) && n > 0 ? Math.round(n) : 0
 }
 
-/** 规范化文件路径键，支持 Windows 盘符与 UNC 网络共享路径忽略大小写与斜杠差异。 */
-function normalizeFilePathKey(filePath) {
-  if (typeof filePath !== 'string') return ''
-  const trimmed = filePath.trim()
-  if (!trimmed) return ''
-  return WIN_UNC_PATH_RE.test(trimmed) ? trimmed.replaceAll('/', '\\').toLowerCase() : normalizePathKey(trimmed)
-}
-
-/** 判断两个文件路径是否指向同一文件（兼容 Windows 盘符与 UNC 网络共享路径）。 */
-function sameFilePath(a, b) {
-  if (samePath(a, b)) return true
-  const keyA = normalizeFilePathKey(a)
-  const keyB = normalizeFilePathKey(b)
-  return Boolean(keyA && keyB) && keyA === keyB
-}
 
 /** 计算保存对话框的建议文件名，使未命名文档与“另存为”自动匹配当前语言的标准后缀。 */
 function resolveSaveName(doc, { saveAs }) {
@@ -86,7 +70,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
       return
     }
     const current = preferences.get('recentFiles') ?? []
-    const next = [trimmed, ...current.filter((item) => !sameFilePath(item, trimmed))].slice(0, MAX_RECENT_FILES)
+    const next = [trimmed, ...current.filter((item) => !samePath(item, trimmed))].slice(0, MAX_RECENT_FILES)
     preferences.set('recentFiles', next)
   }
 
@@ -98,7 +82,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
       return
     }
     const current = preferences.get('recentFiles') ?? []
-    const next = current.filter((item) => !sameFilePath(item, filePath))
+    const next = current.filter((item) => !samePath(item, filePath))
     if (next.length !== current.length) preferences.set('recentFiles', next)
   }
 
@@ -149,7 +133,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
     if (!filePath) return 'missing'
     if (typeof platform.statFiles === 'function') {
       const stats = (await platform.statFiles([filePath])) ?? []
-      const stat = Array.isArray(stats) ? stats.find((item) => item && sameFilePath(item.path, filePath)) : null
+      const stat = Array.isArray(stats) ? stats.find((item) => item && samePath(item.path, filePath)) : null
       if (stat) return stat.exists ? 'exists' : 'missing'
       return 'unknown'
     }
@@ -165,7 +149,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
       let openedInCurrent = false
       for (const file of files) {
         if (file.path) recordRecent(file.path)
-        const existing = file.path && workspace.docs.find((doc) => sameFilePath(doc.path, file.path))
+        const existing = file.path && workspace.docs.find((doc) => samePath(doc.path, file.path))
         if (existing) {
           workspace.activate(existing)
           continue
@@ -200,7 +184,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
     let last
     for (const file of files) {
       if (file.path) recordRecent(file.path)
-      const existing = file.path && workspace.docs.find((doc) => sameFilePath(doc.path, file.path))
+      const existing = file.path && workspace.docs.find((doc) => samePath(doc.path, file.path))
       if (existing) {
         last = existing
         continue
@@ -230,14 +214,14 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
     const fresh = []
     let activatedExisting = false
     for (const filePath of clean) {
-      const existing = workspace.docs.find((doc) => sameFilePath(doc.path, filePath))
+      const existing = workspace.docs.find((doc) => samePath(doc.path, filePath))
       if (existing) {
         workspace.activate(existing)
         recordRecent(existing.path)
         activatedExisting = true
         continue
       }
-      if (!fresh.some((item) => sameFilePath(item, filePath))) fresh.push(filePath)
+      if (!fresh.some((item) => samePath(item, filePath))) fresh.push(filePath)
     }
     if (!fresh.length) {
       if (activatedExisting) await platform.bringWindowToFront?.()
@@ -434,7 +418,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
     }
     pending.bytes = null
     const conflictingTabs = target.path
-      ? workspace.docs.filter((other) => other !== doc && sameFilePath(other.path, target.path))
+      ? workspace.docs.filter((other) => other !== doc && samePath(other.path, target.path))
       : []
     workspace.update(doc, change)
     // 另存为或改名覆盖其他已打开标签的路径时：干净标签直接关闭，有未保存改动的保留并标记未保存。
@@ -543,7 +527,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
   async function reopenClosed() {
     while (closedTabs.length) {
       const entry = closedTabs.pop()
-      const existing = entry.path && workspace.docs.find((doc) => sameFilePath(doc.path, entry.path))
+      const existing = entry.path && workspace.docs.find((doc) => samePath(doc.path, entry.path))
       if (existing) {
         workspace.activate(existing)
         return true
@@ -619,7 +603,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
   /** 打开最近打开列表中的指定路径；仅明确确认文件不存在时才清理记录，无法取得状态时不误删。 */
   async function openRecent(filePath) {
     if (!filePath) return false
-    const existing = workspace.docs.find((doc) => sameFilePath(doc.path, filePath))
+    const existing = workspace.docs.find((doc) => samePath(doc.path, filePath))
     if (existing) {
       workspace.activate(existing)
       recordRecent(existing.path)
@@ -708,7 +692,7 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
 
       for (const doc of tracked) {
         if (!workspace.docs.includes(doc)) continue
-        const stat = stats.find((item) => item && sameFilePath(item.path, doc.path))
+        const stat = stats.find((item) => item && samePath(item.path, doc.path))
         if (!stat) continue
 
         if (!stat.exists) {

@@ -8,7 +8,6 @@ const VIEW_STATE_SAVE_DELAY = 1500
 const READ_RETRY_DELAY = 20
 // 脏大文件超过 1600 万字符时跳过定时序列化草稿，避免百兆文档每 600ms 卡顿界面。
 const MAX_DRAFT_TEXT_LENGTH = 16_000_000
-const WIN_UNC_PATH_RE = /^[\\/]{2}(?![.?][\\/])[^\\/]+[\\/][^\\/]+/
 
 const nonNegativeInt = (value) => {
   const n = Math.trunc(Number(value))
@@ -18,21 +17,6 @@ const nonNegativeInt = (value) => {
 const nonNegativeScroll = (value) => {
   const n = Number(value)
   return Number.isFinite(n) && n > 0 ? Math.round(n) : 0
-}
-
-/** 规范化路径比对键，兼容 Windows 盘符与 UNC 网络共享路径。 */
-function normalizeFilePathKey(filePath) {
-  if (typeof filePath !== 'string') return ''
-  const trimmed = filePath.trim()
-  if (!trimmed) return ''
-  return WIN_UNC_PATH_RE.test(trimmed) ? trimmed.replaceAll('/', '\\').toLowerCase() : normalizePathKey(trimmed)
-}
-
-function sameFilePath(a, b) {
-  if (samePath(a, b)) return true
-  const keyA = normalizeFilePathKey(a)
-  const keyB = normalizeFilePathKey(b)
-  return Boolean(keyA && keyB) && keyA === keyB
 }
 
 /** 从原始 JSON 字符串中解析草稿条目列表与 preserveOnce 标记（兼容单份草稿对象或 { docs } 包装格式）。 */
@@ -119,7 +103,7 @@ export function createDrafts({
       const view = sampleView(doc)
       return {
         index,
-        path: doc.path ? normalizeFilePathKey(doc.path) : null,
+        path: doc.path ? normalizePathKey(doc.path) : null,
         name: doc.name,
         cursor: view.cursor,
         scrollTop: view.scrollTop,
@@ -320,7 +304,7 @@ export function createDrafts({
     for (let i = 0; i < docs.length; i++) {
       const doc = docs[i]
       const match = doc.path
-        ? entries.find((item) => item?.path && sameFilePath(item.path, doc.path))
+        ? entries.find((item) => item?.path && samePath(item.path, doc.path))
         : entries.find((item) => item && !item.path && item.index === i && item.name === doc.name) ??
           entries.find((item) => item && !item.path && item.index === i)
       if (!match) continue
@@ -464,7 +448,7 @@ export function createDrafts({
             if (!entry || typeof entry !== 'object') continue
             const hasDraftMarks = !entry.path && Array.isArray(entry.annotations) && entry.annotations.length > 0
             if (!entry.dirty && !entry.path && !entry.text && !hasDraftMarks) continue
-            if (!entry.dirty && entry.path && docs.some((existing) => sameFilePath(existing.path, entry.path))) continue
+            if (!entry.dirty && entry.path && docs.some((existing) => samePath(existing.path, entry.path))) continue
             const doc = await restoreEntry(entry, readDisk)
             if (!doc) continue
             docs.push(doc)
