@@ -4,7 +4,7 @@
 
 ## 项目现状
 
-面向 Windows 的纸墨风文本与 Markdown 编辑器，现已迭代至 **`v0.8.1`** 并在 Windows 11 上验证发布（浏览器预览模式继续保留可用）：
+面向 Windows 的纸墨风文本与 Markdown 编辑器，现已迭代至 **`v0.8.2`** 并在 Windows 11 上验证发布（浏览器预览模式继续保留可用）：
 
 - **桌面外壳与文件安全**：Wails v2（v2.17.5）无边框窗口、`MoveFileEx` 原子读写、窗口获焦外部修改自动同步（`StatFiles`）与保存冲突检测、`%AppData%\Foolscap` 草稿（含次窗口独立草稿、两阶段确认交接与孤儿回收 `AckHandoff` / `AckOrphanDraft`、光标/滚动/阅读页码恢复及主菜单“恢复上次会话”开关）、`StoreLockMutex` 跨进程原子增量合并偏好与红笔标注（`PatchPreferences` / `PatchAnnotationsStore` + `annotations.json` 损坏备份与读错保护）及最近打开持久化、无损编码覆盖 `UTF-8`（含 BOM）/ `UTF-16 LE/BE` / `GBK` / `Big5` / `Shift_JIS`、按语言自动匹配保存后缀与安全原子重命名（校准 140 余种语言）、100 MiB 大文件秒级加载与保存（>256 KB 经 Wails 二进制流桥接 `/__foolscap_blob/` 64 KB 流式直读与 `/__foolscap_upload/` 零 Base64 直传，配零正则换行探测、64 KB 编码预检、分块 `toText` 文档树与低内存分块 `Ctrl+F` 查找，>2 MB 关闭高亮与装饰并释放原始字节、>16M 字符跳过草稿缓存、>100 MiB 拒绝打开）、命令行与单实例前台弹出激活（`AllowSetForegroundWindow` + `BringMainWindowToFront`）、与 `tabMode` 解耦的 `PrimaryWindowMutex` 与 `RunningInstanceMutex` 多窗口运行态识别、资源管理器高亮定位（`SHOpenFolderAndSelectItems`）、右上角窗口置顶与标题栏双击最大化 / 三击就近贴靠半屏。
 - **编辑效率与全文件阅读**：细粒度代码高亮、类 iA Writer 的 Markdown 静态微渲染（`H1`–`H6` 独立色相与字号阶梯、语法符号柔化退后、中文粗体/斜体与已完成任务样式）、智能输入辅助（括号/反引号补全与选区包裹、三层中文输入法防冲突保护与“自动补全括号”开关、三反引号围栏闭合、选区粘贴 URL 两步撤销转链接、任务清单回车续写）、非侵入式红笔校对与批注（`Ctrl+R` 划线 / `Ctrl+Shift+R` 更改与备注 / 顶部红笔按钮 `#redpen` 与划词浮条 / 「划线 · 更改 · 备注」三种模式与一键采纳更改 / 状态栏 `红笔 N` 列表跳转，编辑与阅读双模式同步、未存盘草稿亦可保留、独立存于 `%AppData%\Foolscap\annotations.json` 不改动原文件）、`Ctrl+G` 跳转到行、多标签拖拽排序 / 拖出窗口撕离或右键“在新窗口中打开” / `Ctrl+Shift+T` 恢复关闭标签，以及单标签模式（标题栏完整显示文件名、一窗一档）；全文件常驻阅读模式（`Ctrl+E`，超 300 KB 大文件自动按页瞬时渲染），支持 Markdown 排版、点击勾选任务回写源码、相对路径本地图片、点击本地相对/`file://` 文件链接与 `#章节` 跳转、代码只读高亮、纯文本居中阅读及 `Ctrl+P` 白底黑字分页打印（分页阅读支持选“仅当前页 / 全部内容”）。

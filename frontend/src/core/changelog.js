@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.8.1'
+export const CURRENT_VERSION = '0.8.2'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,55 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.8.2',
+    previousVersion: '0.8.1',
+    date: '2026-12-30',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.8.2`,
+    summary: [
+      '稿纸 0.8.2 全面加固应用内自动更新可靠性与文件替换容错，并修复红笔撤销防丢、阅读模式跨格式选区定位、另存为覆盖冲突与 Windows 网络共享路径统一等 5 项边界问题。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、红笔标注、快捷键与字体缓存自动保留',
+            body: '覆盖安装或应用内更新升级后，未保存草稿、红笔标注、主题配色、双字体搭配及本地字体缓存均自动兼容并原样保留。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'fix',
+        label: '安全与修复',
+        layout: 'cards',
+        items: [
+          {
+            title: '应用内自动更新可靠性加固',
+            body: '文件替换与权限加固补充瞬态锁步进退避重试，拆分下载/刷盘/提权两阶段流程并缓存已校验安装包支持取消授权后免重下重试；提权窗口绑定主窗句柄并在置顶时临时避让防止 UAC 被遮挡，自动识别移动后的安装目录，升级脱权重启并记录限长 64 KB 的 `update.log`。',
+          },
+          {
+            title: '文件保存替换备份与另存为冲突保护',
+            body: 'Windows `ReplaceFileW` 覆盖写入时自动创建同目录临时备份并在成功后清理，遇到替换故障时检查磁盘状态优先补写新内容或回退备份，无法恢复时保留临时/备份文件并在报错中标明路径；另存为覆盖已打开的未保存标签时保留修改时间并标记冲突，旧标签再次保存前显式确认防止静默覆盖。',
+          },
+          {
+            title: '红笔撤销防丢与阅读模式跨格式选区定位',
+            body: '编辑区红笔撤销改用单事务按 ID 增量合并，撤销较早输入时不再误删后续新增红笔标注或回滚最新备注；阅读模式新增可见文本与行内语法偏移映射，跨加粗、斜体、行内代码与链接选区精准定位源码或显式提示切回编辑模式，避免错标与采纳串位。',
+          },
+          {
+            title: '网络共享路径统一与标注存储模块整理',
+            body: '统一 Windows 盘符与 UNC 网络共享路径归一化逻辑，读取 `annotations.json` 时自动兼容折叠旧版混大小写与正斜杠共享路径键并在后续保存时原子清理；将红笔标注持久化与跨进程增量合并逻辑拆出至独立的 `app/annotations-store.js`。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.8.1',
     previousVersion: '0.8.0',
