@@ -13,6 +13,7 @@ const FENCE_OPEN_RE = /^[ \t]{0,3}(?:>[ \t]?)*[ \t]{0,3}(`{3,}|~{3,})([^\r\n]*)$
 const FENCE_CLOSE_RE = /^[ \t]{0,3}(?:>[ \t]?)*[ \t]{0,3}(`{3,}|~{3,})[ \t]*$/
 const REF_DEF_LINE_RE = /^[ \t]{0,3}\[[^\]\r\n]+\]:[ \t]*\S[^\r\n]*$/
 const TABLE_DELIM_LINE_RE = /^[ \t]*\|?[ \t:|-]+\|[ \t:|-]*$/
+const HR_LINE_RE = /^[ \t]{0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$/
 const LINE_BLOCK_PREFIX_RE = /^(?:[ \t]{0,3}(?:>[ \t]?)+|[ \t]{0,3}#{1,6}[ \t]+|[ \t]*(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?)/
 const WORD_CHAR_RE = /[\p{L}\p{N}]/u
 const ESCAPABLE_RE = /^[\\`*_{}[\]()#+\-.!~|<>]/
@@ -471,7 +472,7 @@ function projectVisibleMarkdown(source, { stripFrontmatter = true } = {}) {
       continue
     }
 
-    if (REF_DEF_LINE_RE.test(line) || TABLE_DELIM_LINE_RE.test(line)) {
+    if (REF_DEF_LINE_RE.test(line) || TABLE_DELIM_LINE_RE.test(line) || HR_LINE_RE.test(line)) {
       pos = nextPos
       continue
     }
@@ -566,25 +567,34 @@ function findReaderQuoteMatch(fullText, annotation, cursor) {
     if (positions.length === 1) return { start: positions[0], end: positions[0] + needle.length }
 
     let bestPos = positions.find((p) => p >= cursor) ?? positions[0]
-    if (annotation.prefix || annotation.suffix) {
+    if (targetBefore || targetAfter) {
       let bestScore = -1
       for (const pos of positions) {
         let score = 0
-        const rawBeforeOk =
-          Boolean(annotation.prefix) &&
-          fullText.slice(Math.max(0, pos - annotation.prefix.length), pos).endsWith(annotation.prefix)
-        const rawAfterOk =
-          Boolean(annotation.suffix) &&
-          fullText.slice(pos + needle.length, pos + needle.length + annotation.suffix.length).startsWith(annotation.suffix)
-        if (rawBeforeOk) score += 1000
-        if (rawAfterOk) score += 1000
-
         const renderedBefore = compactText(fullText.slice(Math.max(0, pos - CONTEXT_WINDOW_CHARS), pos))
         const renderedAfter = compactText(
           fullText.slice(pos + needle.length, Math.min(fullText.length, pos + needle.length + CONTEXT_WINDOW_CHARS)),
         )
-        score += commonSuffixLength(renderedBefore, targetBefore) * 4
-        score += commonPrefixLength(renderedAfter, targetAfter) * 4
+        if (targetBefore) score += commonSuffixLength(renderedBefore, targetBefore) * 4
+        else if (!renderedBefore) score += 2
+        if (targetAfter) score += commonPrefixLength(renderedAfter, targetAfter) * 4
+        else if (!renderedAfter) score += 2
+
+        // 仅当剥离空白与 Markdown 标记后仍有有效前后文时给原文精确匹配小额加分，避免纯换行或列表/引用前缀虚高分盖过真实位置。
+        if (
+          targetBefore &&
+          annotation.prefix &&
+          fullText.slice(Math.max(0, pos - annotation.prefix.length), pos).endsWith(annotation.prefix)
+        ) {
+          score += 4
+        }
+        if (
+          targetAfter &&
+          annotation.suffix &&
+          fullText.slice(pos + needle.length, pos + needle.length + annotation.suffix.length).startsWith(annotation.suffix)
+        ) {
+          score += 4
+        }
         if (pos >= cursor) score += 1
 
         if (score > bestScore) {
@@ -666,14 +676,14 @@ export function applyReaderAnnotations(reader, list) {
 
 /** 核对单一候选在渲染出现次数不一致时是否真正匹配前后文，避免跨格式选区误落到另一处无格式文字。 */
 function singleCandidateMatchesContext(cand, contextBefore, contextAfter, targetBefore, targetAfter) {
-  if (!contextBefore && !contextAfter) return false
+  if (!targetBefore && !targetAfter) return false
   if (targetBefore) {
-    const rawOk = Boolean(contextBefore) && cand.rawBefore.endsWith(contextBefore)
+    const rawOk = Boolean(contextBefore && contextBefore.trim()) && cand.rawBefore.endsWith(contextBefore)
     const overlap = commonSuffixLength(cand.srcBefore, targetBefore)
     if (!rawOk && overlap < Math.min(2, targetBefore.length)) return false
   }
   if (targetAfter) {
-    const rawOk = Boolean(contextAfter) && cand.rawAfter.startsWith(contextAfter)
+    const rawOk = Boolean(contextAfter && contextAfter.trim()) && cand.rawAfter.startsWith(contextAfter)
     const overlap = commonPrefixLength(cand.srcAfter, targetAfter)
     if (!rawOk && overlap < Math.min(2, targetAfter.length)) return false
   }
@@ -709,9 +719,11 @@ export function locateQuoteInContent(
       : String(content)
 
   const isMarkdown = options?.markdown !== false
+  const hasNonSpaceBefore = Boolean(contextBefore && contextBefore.trim())
+  const hasNonSpaceAfter = Boolean(contextAfter && contextAfter.trim())
   const targetBefore = compactText(contextBefore).slice(-CONTEXT_WINDOW_CHARS)
   const targetAfter = compactText(contextAfter).slice(0, CONTEXT_WINDOW_CHARS)
-  const hasContext = Boolean(contextBefore || contextAfter)
+  const hasContext = Boolean(targetBefore || targetAfter)
   const occIndex = options?.occurrenceIndex
   const totalRendered = options?.totalRenderedOccurrences
 
@@ -784,35 +796,42 @@ export function locateQuoteInContent(
     return finalizeCandidate(only)
   }
 
+  // 仅用非空白渲染前后文计算语境得分；不给纯空白/换行加原始匹配高分，也不让 Markdown 格式符号导致纯文本候选不公平领先。
   const scored = candidates.map((cand) => {
-    let score = 0
-    if (contextBefore && cand.rawBefore.endsWith(contextBefore)) {
-      score += 1000 + contextBefore.length
-    }
-    if (contextAfter && cand.rawAfter.startsWith(contextAfter)) {
-      score += 1000 + contextAfter.length
-    }
+    let contextScore = 0
+    let overlapTotal = 0
     if (hasContext) {
-      if (targetBefore) score += commonSuffixLength(cand.srcBefore, targetBefore) * 4
-      else if (!cand.srcBefore) score += 2
-
-      if (targetAfter) score += commonPrefixLength(cand.srcAfter, targetAfter) * 4
-      else if (!cand.srcAfter) score += 2
+      if (targetBefore) {
+        const len = commonSuffixLength(cand.srcBefore, targetBefore)
+        overlapTotal += len
+        contextScore += len * 4
+      } else if (!cand.srcBefore) {
+        contextScore += 2
+      }
+      if (targetAfter) {
+        const len = commonPrefixLength(cand.srcAfter, targetAfter)
+        overlapTotal += len
+        contextScore += len * 4
+      } else if (!cand.srcAfter) {
+        contextScore += 2
+      }
     }
-    return { cand, score }
+    let rawBonus = 0
+    if (!isMarkdown) {
+      if (hasNonSpaceBefore && cand.rawBefore.endsWith(contextBefore)) rawBonus += 1000 + targetBefore.length
+      if (hasNonSpaceAfter && cand.rawAfter.startsWith(contextAfter)) rawBonus += 1000 + targetAfter.length
+    }
+    return { cand, contextScore, overlapTotal, score: contextScore + rawBonus }
   })
 
+  let maxContextScore = -1
   let maxScore = -1
   for (const entry of scored) {
+    if (entry.contextScore > maxContextScore) maxContextScore = entry.contextScore
     if (entry.score > maxScore) maxScore = entry.score
   }
-  const winners = scored.filter((entry) => entry.score === maxScore)
 
-  if (winners.length === 1 && maxScore > 0) {
-    return finalizeCandidate(winners[0].cand)
-  }
-
-  // 上下文仍并列或为空时，仅在渲染出现次数与可见原文出现次数严格一一对应时按出现序号定位。
+  // 1. 阅读页出现次数与候选数严格一致时，优先按出现序号定位并用前后文核对；若两者冲突则返回 ambiguous，绝不误改另一处。
   if (
     Number.isInteger(occIndex) &&
     Number.isInteger(totalRendered) &&
@@ -820,10 +839,20 @@ export function locateQuoteInContent(
     occIndex >= 0 &&
     occIndex < candidates.length
   ) {
-    const byOcc = candidates[occIndex]
-    if (maxScore <= 0 || winners.some((w) => w.cand === byOcc)) {
-      return finalizeCandidate(byOcc)
+    const occEntry = scored[occIndex]
+    if (!hasContext) {
+      return finalizeCandidate(occEntry.cand)
     }
+    if (occEntry.contextScore === maxContextScore) {
+      return finalizeCandidate(occEntry.cand)
+    }
+    return { from: 0, to: 0, text: needle, ambiguous: true }
+  }
+
+  // 2. 出现次数未知或与候选数不一致时，仅在前后文唯一最高且存在真实字符重叠时采用，否则返回 ambiguous。
+  const winners = scored.filter((entry) => entry.score === maxScore)
+  if (winners.length === 1 && maxScore > 0 && (!hasContext || winners[0].overlapTotal > 0)) {
+    return finalizeCandidate(winners[0].cand)
   }
 
   return { from: 0, to: 0, text: needle, ambiguous: true }

@@ -43,9 +43,11 @@ type uninstallDeps struct {
 	shortcutPaths        func() []string
 	resolveUser          func() InitiatingUser
 	currentExePath       func() (string, error)
+	tempDir              func() string
 	chdirToTemp          func() error
 	scheduleDelayedClean func(filePath, emptyDirPath string) error
 	removeUninstFile     func(path string) error
+	removeFile           func(path string) error
 	removeAll            func(path string) error
 }
 
@@ -164,14 +166,24 @@ func performUninstallWith(opts UninstallOptions, report func(float64, string), d
 	if removeAllFn == nil {
 		removeAllFn = os.RemoveAll
 	}
+	removeFileFn := deps.removeFile
+	if removeFileFn == nil {
+		removeFileFn = os.Remove
+	}
+	tempDirFn := deps.tempDir
+	if tempDirFn == nil {
+		tempDirFn = os.TempDir
+	}
 	if opts.PurgeUserData {
 		emit(0.65, "正在删除草稿、偏好与缓存数据…")
 		user := resolveUserFn()
 		appDataDir := cleanInstallDir(user.AppDataDir)
 		if user.Resolved && appDataDir != "" {
-			if err := purgeUserDataInDirs(appDataDir, user.LocalAppDataDir, removeAllFn); err != nil {
+			if err := purgeUserDataInDir(appDataDir, removeAllFn); err != nil {
 				return outcome, err
 			}
+			// 清理自动更新诊断日志为尽力而为的非致命步骤，仅删 update.log 及空目录，失败不阻断卸载。
+			cleanUpdateLog(user, tempDirFn(), removeFileFn)
 			outcome.UserDataPurged = true
 		} else if !user.SameAccount {
 			// 跨账号管理员授权且未能可靠定位发起用户的 %AppData% 时，绝不误删当前管理员数据，由完成页如实说明。
@@ -232,20 +244,17 @@ func defaultUninstallDeps() uninstallDeps {
 		},
 		resolveUser:          ResolveInitiatingUser,
 		currentExePath:       os.Executable,
+		tempDir:              os.TempDir,
 		chdirToTemp:          func() error { return os.Chdir(os.TempDir()) },
 		scheduleDelayedClean: scheduleDelayedDelete,
 		removeUninstFile:     removeFileWithRetry,
+		removeFile:           os.Remove,
 		removeAll:            os.RemoveAll,
 	}
 }
 
-func purgeUserDataInDir(appDataDir string, removeAllFn func(string) error) error {
-	return purgeUserDataInDirs(appDataDir, "", removeAllFn)
-}
-
-// purgeUserDataInDirs 清理 %AppData%\Foolscap、%AppData%\foolscap.exe 与 %LOCALAPPDATA%\Foolscap，
-// 对所有目标均做空路径、卷根目录与符号链接/重解析点安全防护。
-func purgeUserDataInDirs(roamingAppData, localAppData string, removeAllFn func(string) error) error {
+// purgeUserDataInDir 清理发起用户 Roaming %AppData% 下的稿纸数据目录，对所有目标均做空路径、卷根目录与重解析点安全防护。
+func purgeUserDataInDir(roamingAppData string, removeAllFn func(string) error) error {
 	roamingDir := cleanInstallDir(roamingAppData)
 	if roamingDir == "" || !filepath.IsAbs(roamingDir) || isVolumeRoot(roamingDir) {
 		return fmt.Errorf("当前用户数据目录无效，已取消清理。")
@@ -255,16 +264,86 @@ func purgeUserDataInDirs(roamingAppData, localAppData string, removeAllFn func(s
 		filepath.Join(roamingDir, AppDataDirName),
 		filepath.Join(roamingDir, ExeName),
 	}
-	if localDir := cleanInstallDir(localAppData); localDir != "" && filepath.IsAbs(localDir) && !isVolumeRoot(localDir) && !samePath(localDir, roamingDir) {
-		targets = append(targets, filepath.Join(localDir, AppDataDirName))
-	}
-
 	for _, target := range targets {
 		if err := safeRemoveUserDataTarget(target, removeAllFn); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// cleanUpdateLog 尽力清理已确认目标用户的 update.log 与空 %LOCALAPPDATA%\Foolscap 目录及归属临时日志，绝不递归删目录，且出错不中断卸载。
+func cleanUpdateLog(user InitiatingUser, currentTempDir string, removeFn func(string) error) {
+	if !user.Resolved {
+		return
+	}
+	if removeFn == nil {
+		removeFn = os.Remove
+	}
+
+	// 1. 仅移除 %LOCALAPPDATA%\Foolscap\update.log；仅当目录为普通目录且变为空时才非递归移除该目录。
+	localDir := cleanInstallDir(user.LocalAppDataDir)
+	if localDir != "" && filepath.IsAbs(localDir) && !isVolumeRoot(localDir) {
+		logDir := filepath.Join(localDir, AppDataDirName)
+		if dirInfo, err := os.Lstat(logDir); err == nil && dirInfo.IsDir() && (dirInfo.Mode()&os.ModeSymlink) == 0 && !isReparsePoint(logDir) {
+			logFile := filepath.Join(logDir, updateLogFileName)
+			if isSafeRegularLogFile(logFile) {
+				_ = removeFn(logFile)
+			}
+			// 非递归移除：若目录中仍有其他文件，os.Remove 会自动保留目录并返回错误，此处按约定忽略。
+			_ = removeFn(logDir)
+		}
+	}
+
+	// 2. 清理归属同一用户的临时备用日志 foolscap-update.log；跨账号时绝不触碰当前管理员的 %TEMP%。
+	for _, td := range resolveScopedTempDirs(user, currentTempDir) {
+		fallbackLog := filepath.Join(td, updateLogFallbackFileName)
+		if isSafeRegularLogFile(fallbackLog) {
+			_ = removeFn(fallbackLog)
+		}
+	}
+}
+
+// isSafeRegularLogFile 校验目标为真实普通文件而非目录、符号链接或重解析点。
+func isSafeRegularLogFile(path string) bool {
+	cleanPath := cleanInstallDir(path)
+	if cleanPath == "" || !filepath.IsAbs(cleanPath) || isVolumeRoot(cleanPath) {
+		return false
+	}
+	info, err := os.Lstat(cleanPath)
+	if err != nil {
+		return false
+	}
+	if info.IsDir() || (info.Mode()&os.ModeSymlink) != 0 || isReparsePoint(cleanPath) {
+		return false
+	}
+	return info.Mode().IsRegular()
+}
+
+// resolveScopedTempDirs 返回严格归属发起用户的临时目录候选列表；跨账号场景严禁回退到当前管理员的 currentTempDir。
+func resolveScopedTempDirs(user InitiatingUser, currentTempDir string) []string {
+	if !user.Resolved {
+		return nil
+	}
+	var dirs []string
+	addIfSafe := func(raw string) {
+		cleaned := cleanInstallDir(raw)
+		if cleaned == "" || !filepath.IsAbs(cleaned) || isVolumeRoot(cleaned) {
+			return
+		}
+		if info, err := os.Lstat(cleaned); err != nil || !info.IsDir() || (info.Mode()&os.ModeSymlink) != 0 || isReparsePoint(cleaned) {
+			return
+		}
+		dirs = appendUniquePath(dirs, cleaned)
+	}
+
+	if localDir := cleanInstallDir(user.LocalAppDataDir); localDir != "" && filepath.IsAbs(localDir) && !isVolumeRoot(localDir) {
+		addIfSafe(filepath.Join(localDir, "Temp"))
+	}
+	if user.SameAccount {
+		addIfSafe(currentTempDir)
+	}
+	return dirs
 }
 
 // safeRemoveUserDataTarget 拒绝操作卷根目录；若目标为符号链接或目录联接，仅移除链接本身而不递归进入目标外路径。
@@ -287,26 +366,32 @@ func safeRemoveUserDataTarget(target string, removeAllFn func(string) error) err
 	return nil
 }
 
-// EstimateUserDataBytes 有界估算发起用户的稿纸数据与缓存总大小（涵盖 Roaming 与 LocalAppData），跳过符号链接防越界与慢扫。
+// EstimateUserDataBytes 有界估算发起用户的稿纸数据与更新日志总大小，跳过符号链接防越界与慢扫。
 func EstimateUserDataBytes() (uint64, bool) {
 	user := ResolveInitiatingUser()
 	if !user.Resolved || cleanInstallDir(user.AppDataDir) == "" {
 		return 0, false
 	}
-	dirs := userDataDirectories(user.AppDataDir, user.LocalAppDataDir)
-	return estimateUserDataBytesInDirs(dirs, maxUserDataScanEntries, maxUserDataScanDepth), true
+	targets := userDataEstimateTargets(user, os.TempDir())
+	return estimateUserDataBytesInDirs(targets, maxUserDataScanEntries, maxUserDataScanDepth), true
 }
 
-func userDataDirectories(roamingAppData, localAppData string) []string {
-	var dirs []string
-	roaming := cleanInstallDir(roamingAppData)
+func userDataEstimateTargets(user InitiatingUser, currentTempDir string) []string {
+	var targets []string
+	roaming := cleanInstallDir(user.AppDataDir)
 	if roaming != "" && filepath.IsAbs(roaming) && !isVolumeRoot(roaming) {
-		dirs = append(dirs, filepath.Join(roaming, AppDataDirName), filepath.Join(roaming, ExeName))
+		targets = append(targets, filepath.Join(roaming, AppDataDirName), filepath.Join(roaming, ExeName))
 	}
-	if local := cleanInstallDir(localAppData); local != "" && filepath.IsAbs(local) && !isVolumeRoot(local) && !samePath(local, roaming) {
-		dirs = append(dirs, filepath.Join(local, AppDataDirName))
+	if local := cleanInstallDir(user.LocalAppDataDir); local != "" && filepath.IsAbs(local) && !isVolumeRoot(local) && !samePath(local, roaming) {
+		logDir := filepath.Join(local, AppDataDirName)
+		if info, err := os.Lstat(logDir); err == nil && info.IsDir() && (info.Mode()&os.ModeSymlink) == 0 && !isReparsePoint(logDir) {
+			targets = append(targets, filepath.Join(logDir, updateLogFileName))
+		}
 	}
-	return dirs
+	for _, td := range resolveScopedTempDirs(user, currentTempDir) {
+		targets = append(targets, filepath.Join(td, updateLogFallbackFileName))
+	}
+	return targets
 }
 
 func estimateUserDataBytesInDirs(roots []string, maxEntries, maxDepth int) uint64 {

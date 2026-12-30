@@ -16,8 +16,9 @@ import (
 )
 
 const (
-	updateLogFileName = "update.log"
-	maxUpdateLogBytes = 64 * 1024
+	updateLogFileName         = "update.log"
+	updateLogFallbackFileName = "foolscap-" + updateLogFileName
+	maxUpdateLogBytes         = 64 * 1024
 )
 
 var (
@@ -49,7 +50,7 @@ func defaultUpdateLogPath() string {
 	if localAppData != "" {
 		return filepath.Join(cleanInstallDir(localAppData), AppDataDirName, updateLogFileName)
 	}
-	return filepath.Join(os.TempDir(), "foolscap-"+updateLogFileName)
+	return filepath.Join(os.TempDir(), updateLogFallbackFileName)
 }
 
 func writeUpdateLogLine(logPath string, maxBytes int, line string) {

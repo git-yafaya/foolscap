@@ -124,7 +124,7 @@ frontend/
    & "$(go env GOPATH)\bin\wails.exe" doctor
    ```
 
-3. 运行 Go 与前端测试：
+3. 运行 Go 与前端测试（如需在本地校验 100 MiB 大文件严格性能上限，可额外运行 `npm run test:perf`）：
 
    ```powershell
    go vet ./...
@@ -132,6 +132,7 @@ frontend/
    cd frontend
    npm install
    npm test
+   npm run test:perf
    npm run build
    ```
 
