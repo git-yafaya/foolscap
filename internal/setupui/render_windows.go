@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"strings"
+	"unsafe"
 )
 
 // RenderPreviewPNG 以指定 DPI 和状态名离屏渲染界面截图到 PNG 文件，无需创建真实窗口。
@@ -131,9 +132,23 @@ func drawWindowControls(c *offscreenCanvas, st *uiState, l layout, pal palette) 
 	c.drawRoundLinePx(ccx+crossHalf, ccy-crossHalf, ccx-crossHalf, ccy+crossHalf, stroke, closeInk)
 }
 
-// drawFoolscapIcon 按 frontend/public/icon.svg 的几何比例矢量绘制绿格稿纸图标。
+// addArcCapsuleFigures 用多段圆头胶囊细分逼近圆弧描边，保证与直线胶囊具有一致的绕向以供单次 Winding 填充。
+func addArcCapsuleFigures(path uintptr, cx, cy, radius, startRad, endRad, width float32) {
+	const steps = 16
+	prevX := cx + radius*float32(math.Cos(float64(startRad)))
+	prevY := cy + radius*float32(math.Sin(float64(startRad)))
+	for i := 1; i <= steps; i++ {
+		t := startRad + (endRad-startRad)*float32(i)/steps
+		curX := cx + radius*float32(math.Cos(float64(t)))
+		curY := cy + radius*float32(math.Sin(float64(t)))
+		addCapsuleFigure(path, prevX, prevY, curX, curY, width)
+		prevX, prevY = curX, curY
+	}
+}
+
+// drawFoolscapIcon 按 frontend/public/icon.svg 的几何比例矢量绘制现代折角稿纸图标。
 func drawFoolscapIcon(c *offscreenCanvas, rc rectF, pal palette) {
-	// icon.svg 纸张外框位于 viewBox(0..64) 的 (9, 5) 尺寸 46×54。
+	// icon.svg 纸张外框位于 viewBox(0..64) 的 (9, 5) 尺寸 46×54，右上角 (42, 5)->(55, 18) 折角。
 	const (
 		sheetX = 9.0
 		sheetY = 5.0
@@ -154,23 +169,99 @@ func drawFoolscapIcon(c *offscreenCanvas, rc rectF, pal palette) {
 	my := func(v float32) float32 { return oy + (v-sheetY)*u }
 	ms := func(v float32) float32 { return v * u }
 
-	// 纸张底色与柔和描边。
-	c.fillRoundedRectPx(mx(9), my(5), ms(46), ms(54), ms(8), pal.iconSheet)
-	c.strokeRoundedRectPx(mx(9.75), my(5.75), ms(44.5), ms(52.5), ms(7.25), ms(1.5), pal.iconBorder)
+	// 1. 折角纸张底色：三圆角 (r=8) + 右上 45° 裁切折线 (42,5)->(55,18)。
+	var sheetPath uintptr
+	if st, _, _ := procGdipCreatePath.Call(fillModeWinding, uintptr(unsafe.Pointer(&sheetPath))); st == 0 && sheetPath != 0 {
+		defer procGdipDeletePath.Call(sheetPath)
+		kSheet := ms(8) * bezierCircleKappa
+		procGdipStartPathFigure.Call(sheetPath)
+		topAndRight := [4]gpPointF{
+			{X: mx(17), Y: my(5)},
+			{X: mx(42), Y: my(5)},
+			{X: mx(55), Y: my(18)},
+			{X: mx(55), Y: my(51)},
+		}
+		brArc := [4]gpPointF{
+			{X: mx(55), Y: my(51)},
+			{X: mx(55), Y: my(51) + kSheet},
+			{X: mx(47) + kSheet, Y: my(59)},
+			{X: mx(47), Y: my(59)},
+		}
+		blArc := [4]gpPointF{
+			{X: mx(17), Y: my(59)},
+			{X: mx(17) - kSheet, Y: my(59)},
+			{X: mx(9), Y: my(51) + kSheet},
+			{X: mx(9), Y: my(51)},
+		}
+		tlArc := [4]gpPointF{
+			{X: mx(9), Y: my(13)},
+			{X: mx(9), Y: my(13) - kSheet},
+			{X: mx(17) - kSheet, Y: my(5)},
+			{X: mx(17), Y: my(5)},
+		}
+		procGdipAddPathLine2.Call(sheetPath, uintptr(unsafe.Pointer(&topAndRight[0])), 4)
+		procGdipAddPathBeziers.Call(sheetPath, uintptr(unsafe.Pointer(&brArc[0])), 4)
+		procGdipAddPathBeziers.Call(sheetPath, uintptr(unsafe.Pointer(&blArc[0])), 4)
+		procGdipAddPathBeziers.Call(sheetPath, uintptr(unsafe.Pointer(&tlArc[0])), 4)
+		procGdipClosePathFigure.Call(sheetPath)
+		c.fillPath(sheetPath, pal.iconSheet)
+	}
 
-	// 三条淡墨绿稿纸格线。
-	gridW := ms(2)
-	c.drawRoundLinePx(mx(18), my(20), mx(46), my(20), gridW, pal.iconGrid)
-	c.drawRoundLinePx(mx(18), my(30), mx(46), my(30), gridW, pal.iconGrid)
-	c.drawRoundLinePx(mx(18), my(40), mx(46), my(40), gridW, pal.iconGrid)
+	// 2. 右上折角页耳：带 r=3.31 圆角内折弯。
+	var flapPath uintptr
+	if st, _, _ := procGdipCreatePath.Call(fillModeWinding, uintptr(unsafe.Pointer(&flapPath))); st == 0 && flapPath != 0 {
+		defer procGdipDeletePath.Call(flapPath)
+		kFlap := ms(3.31) * bezierCircleKappa
+		procGdipStartPathFigure.Call(flapPath)
+		flapOuter := [4]gpPointF{
+			{X: mx(42), Y: my(5)},
+			{X: mx(55), Y: my(18)},
+			{X: mx(54.25), Y: my(18.31)},
+			{X: mx(45), Y: my(18.31)},
+		}
+		flapArc := [4]gpPointF{
+			{X: mx(45), Y: my(18.31)},
+			{X: mx(45) - kFlap, Y: my(18.31)},
+			{X: mx(41.69), Y: my(15) + kFlap},
+			{X: mx(41.69), Y: my(15)},
+		}
+		flapLeft := [2]gpPointF{
+			{X: mx(41.69), Y: my(15)},
+			{X: mx(41.69), Y: my(5.75)},
+		}
+		procGdipAddPathLine2.Call(flapPath, uintptr(unsafe.Pointer(&flapOuter[0])), 4)
+		procGdipAddPathBeziers.Call(flapPath, uintptr(unsafe.Pointer(&flapArc[0])), 4)
+		procGdipAddPathLine2.Call(flapPath, uintptr(unsafe.Pointer(&flapLeft[0])), 2)
+		procGdipClosePathFigure.Call(flapPath)
+		c.fillPath(flapPath, pal.iconFlap)
+	}
 
-	// 两段墨水文字线。
-	inkW := ms(4)
-	c.drawRoundLinePx(mx(18), my(20), mx(38), my(20), inkW, pal.ink)
-	c.drawRoundLinePx(mx(18), my(30), mx(30), my(30), inkW, pal.ink)
+	// 3. 半透明墨色外框与折角内折痕：合并进同一 Winding 路径单次填充，避免半透明交汇处叠色变深。
+	var borderPath uintptr
+	if st, _, _ := procGdipCreatePath.Call(fillModeWinding, uintptr(unsafe.Pointer(&borderPath))); st == 0 && borderPath != 0 {
+		defer procGdipDeletePath.Call(borderPath)
+		borderW := ms(1.5)
+		addCapsuleFigure(borderPath, mx(17), my(5.75), mx(41.69), my(5.75), borderW)
+		addCapsuleFigure(borderPath, mx(41.69), my(5.75), mx(54.25), my(18.31), borderW)
+		addCapsuleFigure(borderPath, mx(54.25), my(18.31), mx(54.25), my(51), borderW)
+		addArcCapsuleFigures(borderPath, mx(47), my(51), ms(7.25), 0, 0.5*math.Pi, borderW)
+		addCapsuleFigure(borderPath, mx(47), my(58.25), mx(17), my(58.25), borderW)
+		addArcCapsuleFigures(borderPath, mx(17), my(51), ms(7.25), 0.5*math.Pi, math.Pi, borderW)
+		addCapsuleFigure(borderPath, mx(9.75), my(51), mx(9.75), my(13), borderW)
+		addArcCapsuleFigures(borderPath, mx(17), my(13), ms(7.25), math.Pi, 1.5*math.Pi, borderW)
 
-	// 墨绿竖直光标。
-	c.drawRoundLinePx(mx(36), my(25), mx(36), my(35), ms(3.5), pal.accentBright)
+		addCapsuleFigure(borderPath, mx(41.69), my(5.75), mx(41.69), my(15), borderW)
+		addArcCapsuleFigures(borderPath, mx(45), my(15), ms(3.31), math.Pi, 0.5*math.Pi, borderW)
+		addCapsuleFigure(borderPath, mx(45), my(18.31), mx(54.25), my(18.31), borderW)
+		c.fillPath(borderPath, pal.iconBorder)
+	}
+
+	// 4. 墨绿标题引导短横、三段正文墨迹线与右下墨绿竖直光标。
+	c.drawRoundLinePx(mx(18.6), my(22.3), mx(20.9), my(22.3), ms(4.2), pal.accentBright)
+	c.drawRoundLinePx(mx(29.6), my(22.3), mx(37.7), my(22.3), ms(4.2), pal.ink)
+	c.drawRoundLinePx(mx(18.4), my(34), mx(45.1), my(34), ms(3.8), pal.ink)
+	c.drawRoundLinePx(mx(18.4), my(45.5), mx(30.3), my(45.5), ms(3.8), pal.ink)
+	c.drawRoundLinePx(mx(39), my(42.3), mx(39), my(48.7), ms(3.6), pal.accentBright)
 }
 
 // headerSubtitle 返回顶部副标题文案，安装模式下按全新安装、升级与覆盖重装动态呈现。
