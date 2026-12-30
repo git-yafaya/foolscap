@@ -56,7 +56,7 @@ frontend/
     platform.js    页面与系统之间唯一的接口（已接入 Wails、二进制流直传、跨进程原子合并与两阶段草稿确认，保留浏览器回退）
     core/          数据和规则，不涉及界面
       workspace.js   打开了哪些文档；修改文档的唯一入口，改动后发出事件
-      paths.js       Windows 路径规范化、路径比较与 RAW_BYTES_RELEASE_THRESHOLD 单一真相源
+      paths.js       Windows 盘符与 UNC 网络共享路径规范化、路径比较与 RAW_BYTES_RELEASE_THRESHOLD 单一真相源
       document.js    单个文档：打开（含分块 toText 文档树构建）、光标与阅读位置、未存盘草稿红笔标注、是否有改动、草稿
       encoding.js    字节与文本互转（UTF-8 / UTF-16 / GBK / Big5 / Shift_JIS，零正则换行探测与 64 KB 预检）
       annotations.js 非侵入式红笔校对（划线/更改/备注）、共享 findAnnotationAt、上下文锚定与大文件免全量拼接重锚
@@ -67,7 +67,7 @@ frontend/
       fonts.js       内置免费商用开源字体目录、双槽字体栈构造与偏好校验
       markdown-tasks.js GFM 任务清单安全回写（跳过 Frontmatter 与代码块）
       changelog.js   版本比较、内置更新日志与 Release Markdown 结构化解析
-    app/           操作流程：命令表、打开保存关闭与外部同步、草稿（含独立 view_state 视图位置恢复、两阶段确认与大文件草稿保护）、红笔标注协调与增量持久化（annotations.js）、红笔交互与采纳控制器（red-pen-controller.js）、偏好（跨进程增量合并）、自动更新（updater.js）、字体管理（fonts.js）
+    app/           操作流程：命令表、打开保存关闭与外部同步、草稿（含独立 view_state 视图位置恢复、两阶段确认与大文件草稿保护）、红笔标注协调与生命周期（annotations.js）、红笔标注持久化与跨进程增量合并存储（annotations-store.js）、红笔交互与采纳控制器（red-pen-controller.js）、偏好（跨进程增量合并）、自动更新（updater.js）、字体管理（fonts.js）
     editor/        CodeMirror 封装、查找替换（WeakMap 缓存与低内存分块检索）、代码块、Markdown 视口语法装饰（markdown-decorations.js）、红笔校对装饰/替换徽章与偏移映射（red-pen.js）、智能输入辅助（smart-input.js）
     views/         界面区域：标签页（拖拽与右键菜单）、状态栏、主菜单、调色盘、跳转到行弹窗（goto-line.js）、红笔校对与列表弹窗（annotations.js）、阅读模式红笔渲染与划词映射（reader-annotations.js）、划词快捷浮条（redpen-toolbar.js）、自定义字体弹窗（font-dialog.js）、快捷键设置弹窗（shortcuts-dialog.js）、关于弹窗（about.js）、更新内容弹窗（release-notes.js）、正文与阅读页、快捷键（动态 keybindings 分发）、窗口
     ui/            通用部件：菜单与二级浮层（menu.js）、自绘下拉框（select.js）、确认框、提示条、分段选择、复制按钮

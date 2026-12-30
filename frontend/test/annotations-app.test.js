@@ -4,6 +4,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { Text } from '@codemirror/state'
 import { createAnnotations, createRedPenController } from '../src/app/annotations.js'
+import { createAnnotationsStore } from '../src/app/annotations-store.js'
 import { createCommands } from '../src/app/commands.js'
 import { createDrafts } from '../src/app/drafts.js'
 import { createFiles } from '../src/app/files.js'
@@ -1765,4 +1766,140 @@ test('#49 同族不同字重本地导入字体按 ID 独立注册与构建字体
   // 3. 升级兼容：旧版本仅保存了 { source: 'imported', id, family: 'Arial', label: 'Arial' } 的设置仍可正常解析到唯一族名
   const legacyPref = { cjk: DEFAULT_CJK_SLOT, latin: { source: 'imported', id: 'imp-legacy01', family: 'Arial', label: 'Arial' } }
   assert.ok(buildFontStack(legacyPref).startsWith('"__FoolscapImported_imp-legacy01",'))
+})
+
+test('#57 createAnnotationsStore 独立存储模块：条目增量合并、读错保护与旧版混合大小写 UNC 键折叠迁移', async () => {
+  // 1. 模块边界核验：存储细节拆至 app/annotations-store.js，app/annotations.js 不再直连底层存储接口
+  const annSource = readFileSync(fileURLToPath(new URL('../src/app/annotations.js', import.meta.url)), 'utf8')
+  const storeSource = readFileSync(fileURLToPath(new URL('../src/app/annotations-store.js', import.meta.url)), 'utf8')
+  assert.match(annSource, /from\s+['"]\.\/annotations-store\.js['"]/)
+  assert.doesNotMatch(annSource, /\bloadAnnotationsStore\b|\bpatchAnnotationsStore\b|\bpendingItemPatches\b/)
+  assert.match(storeSource, /from\s+['"]\.\.\/core\/paths\.js['"]/)
+
+  // 2. 磁盘同时存在规范 UNC 键、混合大小写旧键与正斜杠旧键 -> load 按 ID 折叠合并，规范键优先，只读不写盘
+  const m1Legacy = { id: 'm1', kind: 'note', from: 0, to: 3, quote: '第一段', prefix: '', suffix: '', replacement: '', note: '旧键备注', createdAt: 1 }
+  const m1Canonical = { id: 'm1', kind: 'note', from: 0, to: 3, quote: '第一段', prefix: '', suffix: '', replacement: '', note: '规范键备注', createdAt: 2 }
+  const m2Legacy = { id: 'm2', kind: 'mark', from: 4, to: 7, quote: '第二段', prefix: '', suffix: '', replacement: '', note: '', createdAt: 3 }
+  const m3Slash = { id: 'm3', kind: 'replace', from: 8, to: 11, quote: '第三段', prefix: '', suffix: '', replacement: '改第三段', note: '', createdAt: 4 }
+  const disk = createSharedAnnotationDisk({
+    '\\\\NAS\\Share\\doc.md': [m1Legacy, m2Legacy],
+    '//NAS/Share/doc.md': [m3Slash],
+    '\\\\nas\\share\\doc.md': [m1Canonical],
+  })
+  const store = createAnnotationsStore({ platform: disk.platform, notify: () => {} })
+  assert.equal(await store.load(), true)
+
+  const key = '\\\\nas\\share\\doc.md'
+  const loaded = store.get(key)
+  assert.deepEqual(loaded.map((x) => x.id), ['m1', 'm2', 'm3'])
+  assert.equal(loaded.find((x) => x.id === 'm1').note, '规范键备注', '同 ID 时规范键条目优先于历史旧键')
+
+  // 无修改时 flush 不触碰磁盘
+  await store.flush()
+  assert.equal(disk.patches.length, 0)
+
+  // 模拟另一新窗口已在规范键并发新增 m9，而本窗口新增 m4 并删除 m2 -> 落盘后退役旧键、保留 m1/m3/m4/m9、不复活 m2
+  const m9Concurrent = { id: 'm9', kind: 'mark', from: 12, to: 15, quote: '他窗段', prefix: '', suffix: '', replacement: '', note: '', createdAt: 9 }
+  disk.files[key].push(m9Concurrent)
+
+  const m4Local = { id: 'm4', kind: 'note', from: 16, to: 19, quote: '第四段', prefix: '', suffix: '', replacement: '', note: '本地新增', createdAt: 10 }
+  store.recordItemUpsert(key, m4Local)
+  store.recordItemDelete(key, 'm2')
+  await store.flush()
+
+  assert.equal(disk.files['\\\\NAS\\Share\\doc.md'], undefined, '旧混合大小写 UNC 键应被原子清理')
+  assert.equal(disk.files['//NAS/Share/doc.md'], undefined, '旧正斜杠 UNC 键应被原子清理')
+  assert.deepEqual(
+    disk.files[key].map((x) => x.id).sort(),
+    ['m1', 'm3', 'm4', 'm9'],
+    '迁移旧键后应完整保留规范键原有项、他窗并发项、旧键未删项与本地新增项，且不复活已删项',
+  )
+
+  // 3. 读失败保护态拒绝落盘，恢复读取后 preserveDirty 保留未写改动
+  let failRead = true
+  const notices = []
+  const guardedStore = createAnnotationsStore({
+    platform: {
+      loadAnnotationsStore: async () => {
+        if (failRead) throw new Error('EACCES')
+        return disk.platform.loadAnnotationsStore()
+      },
+      patchAnnotationsStore: disk.platform.patchAnnotationsStore,
+    },
+    notify: (m) => notices.push(m),
+  })
+  assert.equal(await guardedStore.load(), false)
+  assert.equal(guardedStore.isReadFailed(), true)
+  assert.match(notices[0], /暂停保存/)
+
+  const m5 = { id: 'm5', kind: 'mark', from: 20, to: 23, quote: '第五段', prefix: '', suffix: '', replacement: '', note: '', createdAt: 11 }
+  guardedStore.recordItemUpsert(key, m5)
+  const patchesBefore = disk.patches.length
+  await guardedStore.flush()
+  assert.equal(disk.patches.length, patchesBefore, '读失败保护态绝不可写盘')
+
+  failRead = false
+  assert.equal(await guardedStore.load({ preserveDirty: true, reportFailure: false }), true)
+  assert.equal(guardedStore.isReadFailed(), false)
+  await guardedStore.flush()
+  assert.equal(disk.files[key].some((x) => x.id === 'm5'), true)
+  assert.equal(disk.files[key].some((x) => x.id === 'm4'), true)
+
+  // 4. recordWholeFileDelete 同时清理规范键与尚未迁移的历史旧键
+  const disk2 = createSharedAnnotationDisk({
+    '\\\\NAS\\Share\\clear.md': [m2Legacy],
+  })
+  const store2 = createAnnotationsStore({ platform: disk2.platform })
+  await store2.load()
+  store2.recordWholeFileDelete('\\\\nas\\share\\clear.md')
+  await store2.flush()
+  assert.deepEqual(disk2.files, {})
+})
+
+test('#57 共享文件 UNC 路径大小写不同时仍能显示与操作已有标注，且升级后历史标注不丢失', async () => {
+  const text = '第一段网络共享正文。\n第二段网络共享正文。\n第三段网络共享正文。'
+  const legacyKey = '\\\\NAS\\Share\\Team\\Doc.md'
+  const canonicalKey = '\\\\nas\\share\\team\\doc.md'
+  const disk = createSharedAnnotationDisk({
+    [legacyKey]: [
+      { id: 'u1', kind: 'mark', from: 0, to: 9, quote: '第一段网络共享正文', prefix: '', suffix: '。', replacement: '', note: '', createdAt: 1 },
+      { id: 'u2', kind: 'note', from: 11, to: 20, quote: '第二段网络共享正文', prefix: '\n', suffix: '。', replacement: '', note: '旧版共享备注', createdAt: 2 },
+    ],
+  })
+
+  // 1. 升级后以全小写 UNC 路径打开 -> 立即可见旧版混合大小写键下的全部 2 条标注，且未改动时不写盘
+  const ws1 = createWorkspace()
+  const ann1 = createAnnotations({ workspace: ws1, platform: disk.platform })
+  await ann1.init()
+  const docLower = openDocument({ name: 'doc.md', path: '\\\\nas\\share\\team\\doc.md', bytes: encode(text, 'utf-8', '\n') }).doc
+  ws1.add(docLower)
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(ann1.forDoc(docLower).map((x) => x.id), ['u1', 'u2'])
+  assert.equal(disk.patches.length, 0)
+
+  // 2. 以正斜杠 UNC 路径打开同一共享文件 -> 同样可见全部 2 条标注
+  const wsSlash = createWorkspace()
+  const annSlash = createAnnotations({ workspace: wsSlash, platform: disk.platform })
+  await annSlash.init()
+  const docSlash = openDocument({ name: 'Doc.md', path: '//NAS/Share/Team/Doc.md', bytes: encode(text, 'utf-8', '\n') }).doc
+  wsSlash.add(docSlash)
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(annSlash.forDoc(docSlash).map((x) => x.id), ['u1', 'u2'])
+
+  // 3. 在小写路径上新增第 3 条并删除第 1 条 -> 旧混合大小写键清理，规范键保留 u2 与 u3
+  const u3 = ann1.addMark(docLower, { from: 22, to: 31 }, { kind: 'replace', replacement: '新第三段' })
+  assert.equal(ann1.remove(docLower, 'u1'), true)
+  await ann1.flush()
+
+  assert.equal(disk.files[legacyKey], undefined, '修改后旧混合大小写 UNC 键应被清理，避免已删标注复活')
+  assert.deepEqual(disk.files[canonicalKey].map((x) => x.id).sort(), ['u2', u3.id].sort())
+
+  // 4. 新会话改用大写 UNC 路径重新打开 -> 仍看到 u2 与 u3，u1 不会复活
+  const ws2 = createWorkspace()
+  const ann2 = createAnnotations({ workspace: ws2, platform: disk.platform })
+  await ann2.init()
+  const docUpper = openDocument({ name: 'DOC.MD', path: '\\\\NAS\\SHARE\\TEAM\\DOC.MD', bytes: encode(text, 'utf-8', '\n') }).doc
+  ws2.add(docUpper)
+  await new Promise((r) => setTimeout(r, 10))
+  assert.deepEqual(ann2.forDoc(docUpper).map((x) => x.id).sort(), ['u2', u3.id].sort())
 })
