@@ -34,7 +34,7 @@ Download the installer from **[GitHub Releases (latest)](https://github.com/git-
 - **Dual Chinese/English font pairing & on-demand fonts**: Pair separate Chinese and English/code fonts from installed system fonts or imported `.ttf` / `.otf` / `.woff2` files in **Custom Font…**; curated `SIL OFL 1.1` fonts (LXGW WenKai, LXGW Neo ZhiSong, JetBrains Mono, IBM Plex Mono) download on demand over fast multi-mirror CDNs and cache offline, keeping the installer slim.
 - **Five paper-and-ink themes & 3-color palette**: Switch Foolscap, Ivory, Rice Paper, Moonlight, and Snow (light/dark) live from the top-left menu's **Display** submenu via custom-drawn dropdowns, or craft a custom paper/ink/accent palette with live WCAG contrast checks.
 - **~140 languages, fast 100 MiB files & multi-encoding safety**: Fine-grained highlighting with language-matched save extensions, plus sub-second loading, OOM-free `Ctrl+F` search, and saving for files up to 100 MiB via a binary blob bridge, zero-RegExp detection, and chunked document trees (skipping highlighting above 2 MB); convert or reopen `UTF-8`, `UTF-16`, `GBK`, `Big5`, `Shift_JIS`, and line endings from the status bar with read-only protection so files are never corrupted.
-- **Thoughtful desktop & multi-window workflow**: External file opens bring Foolscap straight to the foreground; switch **Multi-Tab** or **Single-Tab** (full filename in title bar, one window per document) under **Display → Tabs**, tear off tabs or right-click **Open in New Window**, with cross-process atomic multi-window storage and cursor/reading-position draft recovery; includes **Restore previous session**, full custom keybindings (**Shortcuts…** with conflict detection & basic-edit key protection), focus-sync, always-on-top pin, and half-screen snap.
+- **Thoughtful desktop & multi-window workflow**: External file opens bring Foolscap straight to the foreground; switch **Multi-Tab** or **Single-Tab** (full filename in title bar, one window per document) under **Display → Tabs** (alongside Word Wrap & Line Numbers), tear off tabs or right-click **Open in New Window**, with cross-process atomic multi-window storage and cursor/reading-position draft recovery; organized into compact submenus (**Recent**, **Red Pen**, **Display**, **Settings**) including **Auto-pair brackets**, **Restore previous session**, full custom keybindings (**Settings → Shortcuts…** with conflict detection & basic-edit key protection), focus-sync, always-on-top pin, and half-screen snap.
 
 | Ivory · Reading View & Display Submenu | Dark Mode · Fine-Grained Code Highlighting |
 | :---: | :---: |
@@ -46,7 +46,7 @@ Download the installer from **[GitHub Releases (latest)](https://github.com/git-
 
 ## Shortcuts & Window Actions
 
-Defaults are listed below; open **Shortcuts…** in the top-left main menu to rebind, clear, or reset any command (`Ctrl` / `Alt` combos and `F1`–`F12`, with conflict detection and protection for core edit keys `Ctrl+C/V/X/Z/Y/A`).
+Defaults are listed below; open **Settings → Shortcuts…** in the top-left main menu to rebind, clear, or reset any command (`Ctrl` / `Alt` combos and `F1`–`F12`, with conflict detection and protection for core edit keys `Ctrl+C/V/X/Z/Y/A`).
 
 | Action | Shortcut / Gesture |
 | --- | --- |

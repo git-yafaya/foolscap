@@ -7,6 +7,22 @@ export function closeMenu() {
   openedMenu?.close()
 }
 
+/** 创建标准菜单项（支持勾选状态与快捷键提示）；默认点击后关闭主菜单并执行命令。 */
+export function createMenuItem(item, { onSelect = closeMenu } = {}) {
+  const role = item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'
+  const button = el('button', { type: 'button', className: 'menu-item', role, disabled: Boolean(item.disabled) })
+  button.innerHTML = item.checked ? icon('check') : ''
+  button.append(el('span', { textContent: item.label }))
+  if (item.hint) button.append(el('kbd', { textContent: item.hint }))
+  if (item.checked !== undefined) button.setAttribute('aria-checked', String(Boolean(item.checked)))
+  button.onclick = () => {
+    if (button.disabled) return
+    onSelect?.(button)
+    item.run?.()
+  }
+  return button
+}
+
 /**
  * 在按钮旁打开菜单，再点一次收起。
  * items 可以是 { label, hint, checked, disabled, run }、{ heading }、'separator' 或现成元素。
@@ -44,19 +60,7 @@ export function openMenu(anchor, items, { filter, maxHeight = MENU_MAX_HEIGHT, p
     if (item === 'separator') list.append(el('hr'))
     else if (item instanceof Element) list.append(item)
     else if (item.heading) list.append(el('p', { className: 'menu-heading', textContent: item.heading }))
-    else {
-      const role = item.checked === undefined ? 'menuitem' : 'menuitemcheckbox'
-      const button = el('button', { className: 'menu-item', role, disabled: Boolean(item.disabled) })
-      button.innerHTML = item.checked ? icon('check') : ''
-      button.append(el('span', { textContent: item.label }))
-      if (item.hint) button.append(el('kbd', { textContent: item.hint }))
-      if (item.checked !== undefined) button.setAttribute('aria-checked', item.checked)
-      button.onclick = () => {
-        close()
-        item.run()
-      }
-      list.append(button)
-    }
+    else list.append(createMenuItem(item, { onSelect: close }))
   }
 
   if (filter) {
@@ -100,6 +104,7 @@ export function openMenu(anchor, items, { filter, maxHeight = MENU_MAX_HEIGHT, p
 const MENU_MAX_HEIGHT = 440
 const SUBMENU_GAP = 6
 const SUBMENU_MARGIN = 6
+const SUBMENU_HOVER_DELAY = 120
 let nextSubmenuId = 0
 
 /** 在鼠标右键坐标处展开上下文菜单，并按视口边界自动翻转与裁切高度。 */
@@ -172,11 +177,18 @@ function placeSubmenu(panel, trigger, hostMenu) {
   panel.dataset.side = placeRight ? 'right' : 'left'
 }
 
-/** 创建挂在菜单项旁的二级浮层面板（如“显示”“最近打开”），与主菜单共享关闭与键盘边界。 */
+/** 创建挂在菜单项旁的二级浮层面板（如“最近打开”“红笔”“显示”“设置”），与主菜单共享关闭与键盘边界。 */
 export function submenu({ label, content, onOpen, panelClass = '' }) {
   const panelId = `submenu-panel-${++nextSubmenuId}`
   let isOpen = false
   let hostMenu = null
+  let hoverTimer = null
+
+  const clearHoverTimer = () => {
+    if (!hoverTimer) return
+    clearTimeout(hoverTimer)
+    hoverTimer = null
+  }
 
   const arrow = el('span', { className: 'menu-submenu-arrow', aria: { hidden: 'true' } })
   arrow.innerHTML = icon('chevronRight')
@@ -242,6 +254,7 @@ export function submenu({ label, content, onOpen, panelClass = '' }) {
   }
 
   function close({ restoreFocus = false } = {}) {
+    clearHoverTimer()
     if (!isOpen) return
     isOpen = false
     // 通知面板内嵌套弹层（如主题下拉框）同步收起并清理监听。
@@ -259,11 +272,18 @@ export function submenu({ label, content, onOpen, panelClass = '' }) {
   }
 
   function open({ focusInside = false } = {}) {
+    clearHoverTimer()
     if (isOpen) return
+    hostMenu = root.closest?.('.menu') ?? null
+    // 展开当前二级浮层前，先收起同一主菜单下已展开的兄弟二级浮层，避免多个浮层重叠。
+    if (hostMenu) {
+      for (const sibling of hostMenu.querySelectorAll('.menu-submenu')) {
+        if (sibling !== root) sibling.close?.()
+      }
+    }
     isOpen = true
     panel.hidden = false
     showTopLayer()
-    hostMenu = root.closest?.('.menu') ?? null
     placeSubmenu(panel, trigger, hostMenu)
     trigger.setAttribute('aria-expanded', 'true')
     onOpen?.()
@@ -275,7 +295,21 @@ export function submenu({ label, content, onOpen, panelClass = '' }) {
     if (focusInside) panelButtons()[0]?.focus()
   }
 
+  trigger.onpointerenter = (event) => {
+    if (event?.pointerType === 'touch' || isOpen) return
+    clearHoverTimer()
+    hoverTimer = setTimeout(() => {
+      hoverTimer = null
+      if (!root.parentNode || !root.closest?.('.menu')) return
+      open({ focusInside: false })
+    }, SUBMENU_HOVER_DELAY)
+    hoverTimer?.unref?.()
+  }
+
+  trigger.onpointerleave = clearHoverTimer
+
   trigger.onclick = () => {
+    clearHoverTimer()
     if (isOpen) close({ restoreFocus: true })
     else open({ focusInside: false })
   }
@@ -301,13 +335,18 @@ export function submenu({ label, content, onOpen, panelClass = '' }) {
       panelButtons()[0]?.focus()
       return
     }
-    if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+    if (event.key === 'ArrowDown' || event.key === 'ArrowUp' || event.key === 'Home' || event.key === 'End') {
       const buttons = panelButtons()
       if (!buttons.length) return
       const index = buttons.indexOf(document.activeElement)
-      const next = event.key === 'ArrowDown'
-        ? buttons[(index + 1) % buttons.length]
-        : buttons.at(index <= 0 ? -1 : index - 1)
+      const next =
+        event.key === 'Home'
+          ? buttons[0]
+          : event.key === 'End'
+            ? buttons.at(-1)
+            : event.key === 'ArrowDown'
+              ? buttons[(index + 1) % buttons.length]
+              : buttons.at(index <= 0 ? -1 : index - 1)
       next?.focus()
       event.preventDefault()
       event.stopPropagation()

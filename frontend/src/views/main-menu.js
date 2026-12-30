@@ -1,10 +1,10 @@
-// 本模块负责标题栏主菜单，内容取自命令表和偏好。
+// 本模块负责标题栏主菜单的分组层级与二级浮层（最近打开、红笔、显示、设置），内容取自命令表和偏好。
 import { DEFAULT_FONT_ID, MANAGED_FONTS, fontDisplayLabel, isDefaultFontPref, sanitizeFontPreference } from '../core/fonts.js'
 import { splitFilePath } from '../core/paths.js'
 import { PALETTES, sanitizeCustomColors } from '../core/themes.js'
 import { confirmDialog } from '../ui/dialog.js'
-import { byId, el } from '../ui/dom.js'
-import { closeMenu, openMenu, submenu } from '../ui/menu.js'
+import { byId, el, icon } from '../ui/dom.js'
+import { closeMenu, createMenuItem, openMenu, submenu } from '../ui/menu.js'
 import { segmented } from '../ui/segmented.js'
 import { select } from '../ui/select.js'
 import { guard } from '../ui/toast.js'
@@ -14,8 +14,6 @@ import { openShortcutsDialog } from './shortcuts-dialog.js'
 import { shortcutText } from './shortcuts.js'
 import { applyFontPreference } from './window.js'
 
-const FIND_COMMANDS = ['find', 'replace', 'goToLine', 'redPenMark', 'redPenNote', 'redPenList']
-const VIEW_COMMANDS = ['reading', 'wrap', 'lineNumbers', 'autoPair', 'restoreSession']
 const THEMES = [{ id: 'system', label: '跟随系统' }, { id: 'light', label: '浅色' }, { id: 'dark', label: '深色' }]
 const TAB_MODES = [{ id: 'multi', label: '多标签' }, { id: 'single', label: '单标签' }]
 
@@ -50,6 +48,16 @@ function fontSelectValue(pref) {
   return 'custom'
 }
 
+/** 刷新勾选菜单项的图标与 aria-checked 状态（用于子菜单再次打开时同步外部偏好变化）。 */
+function syncCheckedItem(button, item) {
+  if (!button || !item || item.checked === undefined) return
+  const checked = Boolean(item.checked)
+  button.innerHTML = checked ? icon('check') : ''
+  button.append(el('span', { textContent: item.label }))
+  if (item.hint) button.append(el('kbd', { textContent: item.hint }))
+  button.setAttribute('aria-checked', String(checked))
+}
+
 export function createMainMenu({
   commands,
   preferences,
@@ -72,10 +80,14 @@ export function createMainMenu({
     }
   }
 
-  /** 构建“最近打开”二级浮层，列出最多 10 条本地文件记录并支持一键清空。 */
-  function recentSubmenu() {
+  /** 构建“最近打开”二级浮层：顶部放“恢复关闭的标签页”，下方列出最近文件并支持一键清空。 */
+  function recentSubmenu(keybindings) {
     const recent = preferences.get('recentFiles') ?? []
     const content = []
+    const reopenItem = itemOf('reopenClosed', keybindings)
+    if (reopenItem) {
+      content.push(createMenuItem(reopenItem), el('hr'))
+    }
     if (!recent.length) {
       content.push(el('p', { className: 'menu-empty', textContent: '暂无最近打开的文件' }))
     } else {
@@ -116,10 +128,51 @@ export function createMainMenu({
     return submenu({ label: '最近打开', content, panelClass: 'recent-panel' })
   }
 
+  /** 构建“红笔”二级浮层，收纳划线、更改/备注与标注列表入口。 */
+  function redPenSubmenu(keybindings) {
+    const mark = itemOf('redPenMark', keybindings)
+    const note = itemOf('redPenNote', keybindings)
+    const list = itemOf('redPenList', keybindings)
+    const content = []
+    if (mark) content.push(createMenuItem(mark))
+    if (note) content.push(createMenuItem(note))
+    if (content.length && list) content.push(el('hr'))
+    if (list) content.push(createMenuItem(list))
+    return submenu({ label: '红笔', content, panelClass: 'action-panel' })
+  }
+
+  /** 构建“显示”面板内的实时开关行（自动换行 / 显示行号），点击即时生效且不收起浮层。 */
+  function toggleRow(id, keybindings) {
+    const command = commands[id]
+    if (!command) return null
+    const hint = shortcutText(command, id, keybindings)
+    const button = el(
+      'button',
+      {
+        type: 'button',
+        className: 'menu-row menu-toggle-row',
+        role: 'menuitemcheckbox',
+        aria: { checked: String(Boolean(command.checked?.())) },
+        onclick: () => {
+          command.run()
+          button.setAttribute('aria-checked', String(Boolean(command.checked?.())))
+        },
+      },
+      el('span', { textContent: command.label }),
+      ...(hint ? [el('kbd', { textContent: hint })] : []),
+      el('span', { className: 'menu-switch', aria: { hidden: 'true' } }),
+    )
+    return {
+      node: button,
+      sync: () => button.setAttribute('aria-checked', String(Boolean(command.checked?.()))),
+    }
+  }
+
   function fontStepper() {
     const value = el('output', { textContent: preferences.get('fontSize') })
     const step = (text, { label, run }) =>
       el('button', {
+        type: 'button',
         textContent: text,
         aria: { label },
         onclick: () => {
@@ -219,7 +272,7 @@ export function createMainMenu({
     })
   }
 
-  function displaySubmenu() {
+  function displaySubmenu(keybindings) {
     const fontControl = fontSelect()
     const fontSize = fontStepper()
     const appearance = segmented({
@@ -235,6 +288,10 @@ export function createMainMenu({
       options: TAB_MODES,
       onChange: (mode) => (onChangeTabMode ? onChangeTabMode(mode) : preferences.set('tabMode', mode)),
     })
+    const wrapToggle = toggleRow('wrap', keybindings)
+    const lineNumbersToggle = toggleRow('lineNumbers', keybindings)
+    const toggleNodes = [wrapToggle?.node, lineNumbersToggle?.node].filter(Boolean)
+
     return submenu({
       label: '显示',
       content: [
@@ -243,6 +300,7 @@ export function createMainMenu({
         row('外观', appearance),
         row('主题', palette),
         row('标签页', tabMode),
+        ...(toggleNodes.length ? [el('hr'), ...toggleNodes] : []),
       ],
       onOpen: () => {
         const currentFont = sanitizeFontPreference(preferences.get('font'))
@@ -251,6 +309,32 @@ export function createMainMenu({
         appearance.setValue(preferences.get('theme'))
         palette.setValue(preferences.get('palette') || 'foolscap')
         tabMode.setValue(preferences.get('tabMode') || 'multi')
+        wrapToggle?.sync()
+        lineNumbersToggle?.sync()
+      },
+    })
+  }
+
+  /** 构建“设置”二级浮层，收纳自动补全括号、恢复上次会话与快捷键弹窗入口。 */
+  function settingsSubmenu(keybindings) {
+    const autoPairItem = itemOf('autoPair', keybindings)
+    const restoreItem = itemOf('restoreSession', keybindings)
+    const autoPairBtn = autoPairItem ? createMenuItem(autoPairItem) : null
+    const restoreBtn = restoreItem ? createMenuItem(restoreItem) : null
+    const shortcutsBtn = createMenuItem({
+      label: '快捷键…',
+      run: () => openShortcutsDialog({ commands, preferences, confirm }),
+    })
+    const toggles = [autoPairBtn, restoreBtn].filter(Boolean)
+    const content = [...toggles, ...(toggles.length ? [el('hr')] : []), shortcutsBtn]
+
+    return submenu({
+      label: '设置',
+      content,
+      panelClass: 'action-panel',
+      onOpen: () => {
+        if (autoPairBtn) syncCheckedItem(autoPairBtn, itemOf('autoPair', keybindings))
+        if (restoreBtn) syncCheckedItem(restoreBtn, itemOf('restoreSession', keybindings))
       },
     })
   }
@@ -260,25 +344,30 @@ export function createMainMenu({
     const fileGroup = [
       itemOf('new', keybindings),
       itemOf('open', keybindings),
-      recentSubmenu(),
-      itemOf('reopenClosed', keybindings),
+      recentSubmenu(keybindings),
       itemOf('save', keybindings),
       itemOf('saveAs', keybindings),
       itemOf('print', keybindings),
     ].filter(Boolean)
-    const findGroup = FIND_COMMANDS.map((id) => itemOf(id, keybindings)).filter(Boolean)
-    const viewGroup = VIEW_COMMANDS.map((id) => itemOf(id, keybindings)).filter(Boolean)
+    const searchGroup = [
+      itemOf('find', keybindings),
+      itemOf('replace', keybindings),
+      itemOf('goToLine', keybindings),
+      redPenSubmenu(keybindings),
+    ].filter(Boolean)
+    const viewGroup = [
+      itemOf('reading', keybindings),
+      displaySubmenu(keybindings),
+      settingsSubmenu(keybindings),
+    ].filter(Boolean)
     const items = [
       ...fileGroup,
       'separator',
-      ...findGroup,
+      ...searchGroup,
       'separator',
       ...viewGroup,
-      displaySubmenu(),
-      'separator',
-      { label: '快捷键…', run: () => openShortcutsDialog({ commands, preferences, confirm }) },
     ]
-    if (onOpenAbout) items.push({ label: '关于…', run: onOpenAbout })
+    if (onOpenAbout) items.push('separator', { label: '关于…', run: onOpenAbout })
     openMenu(currentTarget, items, { maxHeight: 720 })
   }
 }

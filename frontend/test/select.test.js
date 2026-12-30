@@ -20,11 +20,10 @@ function createDom({ width = 1280, height = 800 } = {}) {
     if (!selector) return false
     if (selector === '[hidden]') return el.hidden
     if (selector === 'button:not(:disabled)') return el.tagName === 'BUTTON' && !el.disabled
-    if (selector === 'dialog.palette-dialog') return el.tagName === 'DIALOG' && el.classList.contains('palette-dialog')
-    if (selector === 'dialog.font-dialog') return el.tagName === 'DIALOG' && el.classList.contains('font-dialog')
-    if (selector === 'button.font-option') return el.tagName === 'BUTTON' && el.classList.contains('font-option')
-    if (selector === 'button.font-imported-select') return el.tagName === 'BUTTON' && el.classList.contains('font-imported-select')
-    if (selector === 'button.font-preset-chip') return el.tagName === 'BUTTON' && el.classList.contains('font-preset-chip')
+    if (selector.includes('.') && !selector.startsWith('.')) {
+      const [tag, ...classes] = selector.split('.')
+      return el.tagName === tag.toUpperCase() && classes.every((c) => el.classList.contains(c))
+    }
     if (selector === '[aria-checked=true]') return el.getAttribute('aria-checked') === 'true'
     if (selector.startsWith('.')) return el.classList.contains(selector.slice(1))
     if (selector.startsWith('#')) return el.id === selector.slice(1)
@@ -119,6 +118,7 @@ function createDom({ width = 1280, height = 800 } = {}) {
 
     getAttribute(name) {
       if (name === 'id' && this.id) return this.id
+      if (name === 'role' && this.role) return this.role
       return this.attributes.has(name) ? this.attributes.get(name) : null
     }
 
@@ -298,7 +298,7 @@ function withDom(opts, fn) {
   }
 }
 
-async function setupMainMenu(env, { onOpenAbout, onOpenRecent, onClearRecent, fonts } = {}) {
+async function setupMainMenu(env, { onOpenAbout, onOpenRecent, onClearRecent, fonts, files = {}, redPen } = {}) {
   const menuButton = env.doc.createElement('button')
   menuButton.id = 'menu'
   menuButton._rect = { left: 40, top: 9, right: 70, bottom: 39, width: 30, height: 30 }
@@ -310,9 +310,21 @@ async function setupMainMenu(env, { onOpenAbout, onOpenRecent, onClearRecent, fo
     platform: { load: async () => null, store: async () => {} },
     onError: assert.fail,
   })
-  const commands = createCommands({ workspace, files: {}, preferences, openSearch: () => {} })
+  const commands = createCommands({ workspace, files, preferences, openSearch: () => {}, redPen })
   createMainMenu({ commands, preferences, fonts, onOpenRecent, onClearRecent, onOpenAbout })
   return { menuButton, preferences }
+}
+
+/** 提取主菜单顶层列表的直接可见分组结构（菜单项文案、二级入口文案或分隔线）。 */
+function topLevelLayout(menu) {
+  const list = menu.querySelector('.menu-list')
+  return list.children.map((node) => {
+    if (node.tagName === 'HR') return 'separator'
+    if (node.classList.contains('menu-submenu')) {
+      return `${node.querySelector('.menu-submenu-trigger')?.querySelector('span')?.textContent} ›`
+    }
+    return node.querySelector('span')?.textContent ?? node.textContent
+  })
 }
 
 /** 按按钮文案定位主菜单中的指定二级入口与其对应浮层面板。 */
@@ -341,10 +353,27 @@ test('主菜单收起“显示”二级面板与“关于…”入口：无原�
     assert.equal(menu.style.right, 'auto')
     assert.equal(menu.querySelectorAll('select').length, 0, '绝不使用原生 <select>')
 
-    // 顶层菜单精简：仅保留单一“关于…”入口，不含旧版底部更新三项
+    // 顶层菜单按 4 组精简为 14 项 + 3 条分隔线，彻底消除竖向滚动条
+    assert.deepEqual(topLevelLayout(menu), [
+      '新建',
+      '打开…',
+      '最近打开 ›',
+      '保存',
+      '另存为…',
+      '打印…',
+      'separator',
+      '查找',
+      '替换',
+      '跳转到行…',
+      '红笔 ›',
+      'separator',
+      '阅读模式',
+      '显示 ›',
+      '设置 ›',
+      'separator',
+      '关于…',
+    ])
     const itemLabels = menu.querySelectorAll('.menu-item').map((btn) => btn.querySelector('span')?.textContent)
-    assert.ok(itemLabels.includes('显示'), '主菜单应包含“显示”二级入口')
-    assert.ok(itemLabels.includes('关于…'), '主菜单底部应包含“关于…”入口')
     assert.equal(itemLabels.includes('更新内容…'), false, '更新内容应已收归关于窗口')
     assert.equal(itemLabels.includes('检查更新…'), false, '检查更新应已收归关于窗口')
     assert.equal(itemLabels.includes('自动检查更新'), false, '自动检查更新应已收归关于窗口')
@@ -367,8 +396,25 @@ test('主菜单收起“显示”二级面板与“关于…”入口：无原�
     assert.equal(displayPanel.style.left, '266px')
     assert.deepEqual(
       displayPanel.querySelectorAll('.menu-row').map((r) => r.children[0].textContent),
-      ['字体', '字号', '外观', '主题', '标签页'],
+      ['字体', '字号', '外观', '主题', '标签页', '自动换行', '显示行号'],
     )
+
+    // 在“显示”面板内直接切换“自动换行”与“显示行号”，面板与主菜单保持打开并同步 aria-checked
+    const wrapToggle = displayPanel.querySelectorAll('.menu-toggle-row')[0]
+    const lineNumToggle = displayPanel.querySelectorAll('.menu-toggle-row')[1]
+    assert.equal(wrapToggle.getAttribute('role'), 'menuitemcheckbox')
+    assert.equal(wrapToggle.getAttribute('aria-checked'), String(Boolean(preferences.get('wrap'))))
+    assert.equal(lineNumToggle.getAttribute('aria-checked'), String(Boolean(preferences.get('lineNumbers'))))
+    const prevWrap = preferences.get('wrap')
+    const prevLineNum = preferences.get('lineNumbers')
+    wrapToggle.click()
+    lineNumToggle.click()
+    assert.equal(preferences.get('wrap'), !prevWrap)
+    assert.equal(preferences.get('lineNumbers'), !prevLineNum)
+    assert.equal(wrapToggle.getAttribute('aria-checked'), String(!prevWrap))
+    assert.equal(lineNumToggle.getAttribute('aria-checked'), String(!prevLineNum))
+    assert.equal(displayPanel.hidden, false, '切换自动换行和行号后显示面板应保持打开')
+    assert.ok(env.doc.querySelector('.menu'), '切换自动换行和行号后主菜单应保持打开')
 
     // 面板内点击主题下拉触发器（第 2 个自绘下拉）与“象牙白”选项：主菜单与显示面板均保持打开
     const trigger = displayPanel.querySelectorAll('.select-trigger')[1]
@@ -634,47 +680,62 @@ test('显示面板内“字体”自绘下拉框：未下载字体显示“需�
   })
 })
 
-test('主菜单“最近打开”二级面板、新增命令项及右键坐标上下文菜单边界自适应', async () => {
+test('主菜单“最近打开”二级面板（含恢复关闭标签页）及右键坐标上下文菜单边界自适应', async () => {
   await withDom({ width: 1280, height: 800 }, async (env) => {
     const openedRecent = []
     let cleared = 0
+    let canReopen = false
+    let reopenedCount = 0
     const { menuButton, preferences } = await setupMainMenu(env, {
       onOpenRecent: (p) => openedRecent.push(p),
       onClearRecent: () => { cleared++ },
+      files: {
+        canReopenClosed: () => canReopen,
+        reopenClosed: () => { reopenedCount++ },
+      },
     })
 
-    // 1. 空列表显示“暂无最近打开的文件”且清空按钮禁用
+    // 1. 空列表且无可恢复标签时：“最近打开”父项仍可展开，顶部“恢复关闭的标签页”禁用，显示空状态且清空按钮禁用
     menuButton.click()
     const menu = env.doc.querySelector('.menu')
-    const labels = menu.querySelectorAll('.menu-item').map((btn) => btn.querySelector('span')?.textContent)
-    assert.ok(labels.includes('最近打开'))
-    assert.ok(labels.includes('恢复关闭的标签页'))
-    assert.ok(labels.includes('打印…'))
-    assert.ok(labels.includes('跳转到行…'))
-    assert.ok(labels.includes('自动补全括号'))
-    const autoPairBtn = menu.querySelectorAll('.menu-item').find((btn) => btn.querySelector('span')?.textContent === '自动补全括号')
-    assert.equal(autoPairBtn.getAttribute('aria-checked'), 'true')
-    assert.ok(labels.includes('恢复上次会话'))
-    const restoreBtn = menu.querySelectorAll('.menu-item').find((btn) => btn.querySelector('span')?.textContent === '恢复上次会话')
-    assert.equal(restoreBtn.getAttribute('aria-checked'), 'true')
-
     const { trigger: recentTrigger, panel: recentPanel } = findSubmenu(menu, '最近打开')
+    assert.equal(recentTrigger.disabled, false, '最近打开父项绝不可禁用')
     recentTrigger.click()
     assert.equal(recentPanel.hidden, false)
+    const emptyItems = recentPanel.querySelectorAll('.menu-item')
+    assert.equal(emptyItems.length, 2, '恢复关闭的标签页 + 清空最近打开记录')
+    assert.equal(emptyItems[0].querySelector('span')?.textContent, '恢复关闭的标签页')
+    assert.equal(emptyItems[0].querySelector('kbd')?.textContent, 'Ctrl+Shift+T')
+    assert.equal(emptyItems[0].disabled, true)
+    emptyItems[0].click()
+    assert.equal(reopenedCount, 0)
     assert.equal(recentPanel.querySelector('.menu-empty')?.textContent, '暂无最近打开的文件')
-    assert.equal(recentPanel.querySelectorAll('.menu-item').at(-1).disabled, true)
+    assert.equal(emptyItems.at(-1).disabled, true)
     closeMenu()
 
-    // 2. 有最近记录时展示文件名与目录，点击条目关菜单并触发打开，清空按钮可用
+    // 1b. 最近列表为空但有可恢复标签页时：仍可通过“最近打开 ›”点击“恢复关闭的标签页”
+    canReopen = true
+    menuButton.click()
+    const { trigger: rtEmpty, panel: rpEmpty } = findSubmenu(env.doc.querySelector('.menu'), '最近打开')
+    assert.equal(rtEmpty.disabled, false)
+    rtEmpty.click()
+    const reopenBtn = rpEmpty.querySelectorAll('.menu-item')[0]
+    assert.equal(reopenBtn.disabled, false)
+    reopenBtn.click()
+    assert.equal(reopenedCount, 1)
+    assert.equal(env.doc.querySelector('.menu'), null)
+
+    // 2. 有最近记录时：顶部为“恢复关闭的标签页”，其下展示文件名与目录，点击条目关菜单并触发打开，清空按钮可用
     preferences.set('recentFiles', ['D:\\docs\\notes.md', 'C:\\tmp\\app.lua'])
     menuButton.click()
     const { trigger: rt2, panel: rp2 } = findSubmenu(env.doc.querySelector('.menu'), '最近打开')
     rt2.click()
     const items = rp2.querySelectorAll('.menu-item')
-    assert.equal(items.length, 3, '2 条最近文件 + 1 个清空按钮')
-    assert.equal(items[0].querySelector('.recent-name')?.textContent, 'notes.md')
-    assert.equal(items[0].querySelector('.recent-dir')?.textContent, 'D:\\docs')
-    items[0].click()
+    assert.equal(items.length, 4, '恢复关闭的标签页 + 2 条最近文件 + 1 个清空按钮')
+    assert.equal(items[0].querySelector('span')?.textContent, '恢复关闭的标签页')
+    assert.equal(items[1].querySelector('.recent-name')?.textContent, 'notes.md')
+    assert.equal(items[1].querySelector('.recent-dir')?.textContent, 'D:\\docs')
+    items[1].click()
     assert.deepEqual(openedRecent, ['D:\\docs\\notes.md'])
     assert.equal(env.doc.querySelector('.menu'), null)
 
@@ -692,6 +753,132 @@ test('主菜单“最近打开”二级面板、新增命令项及右键坐标�
     assert.ok(ctxMenu)
     assert.equal(ctxMenu.style.top, 'auto')
     assert.ok(Number.parseInt(ctxMenu.style.left, 10) < 1200)
+    closeMenu()
+  })
+})
+
+test('主菜单“红笔 ›”“设置 ›”二级浮层、兄弟子菜单互斥关闭与动态快捷键提示', async () => {
+  await withDom({ width: 1280, height: 800 }, async (env) => {
+    const redPenCalls = []
+    const { menuButton, preferences } = await setupMainMenu(env, {
+      redPen: {
+        mark: () => redPenCalls.push('mark'),
+        note: () => redPenCalls.push('note'),
+        list: () => redPenCalls.push('list'),
+      },
+      onOpenAbout: () => {},
+    })
+    // 为红笔列表和自动换行绑定自定义快捷键，验证二级菜单动态显示 <kbd>
+    preferences.set('keybindings', { redPenList: 'alt+l', wrap: 'alt+z' })
+
+    menuButton.click()
+    const menu = env.doc.querySelector('.menu')
+    const recentSub = findSubmenu(menu, '最近打开')
+    const redPenSub = findSubmenu(menu, '红笔')
+    const displaySub = findSubmenu(menu, '显示')
+    const settingsSub = findSubmenu(menu, '设置')
+
+    // 1. 兄弟二级子菜单互斥：展开一个时自动收起先前已展开的兄弟子菜单
+    recentSub.trigger.click()
+    assert.equal(recentSub.panel.hidden, false)
+    redPenSub.trigger.click()
+    assert.equal(recentSub.panel.hidden, true, '打开“红笔 ›”应关闭兄弟“最近打开 ›”')
+    assert.equal(recentSub.trigger.getAttribute('aria-expanded'), 'false')
+    assert.equal(redPenSub.panel.hidden, false)
+
+    // 2. “红笔 ›”三项与动态快捷键提示
+    const redPenItems = redPenSub.panel.querySelectorAll('.menu-item')
+    assert.deepEqual(
+      redPenItems.map((b) => b.querySelector('span')?.textContent),
+      ['红笔划线', '红笔更改 / 备注…', '红笔标注列表…'],
+    )
+    assert.equal(redPenItems[0].querySelector('kbd')?.textContent, 'Ctrl+R')
+    assert.equal(redPenItems[1].querySelector('kbd')?.textContent, 'Ctrl+Shift+R')
+    assert.equal(redPenItems[2].querySelector('kbd')?.textContent, 'Alt+L')
+
+    // 切换到“显示 ›”应关闭“红笔 ›”，且“自动换行”显示自定义快捷键提示
+    displaySub.trigger.click()
+    assert.equal(redPenSub.panel.hidden, true)
+    assert.equal(displaySub.panel.hidden, false)
+    assert.equal(displaySub.panel.querySelectorAll('.menu-toggle-row')[0].querySelector('kbd')?.textContent, 'Alt+Z')
+
+    // 切换到“设置 ›”应关闭“显示 ›”
+    settingsSub.trigger.click()
+    assert.equal(displaySub.panel.hidden, true)
+    assert.equal(settingsSub.panel.hidden, false)
+
+    // 3. “设置 ›”包含自动补全括号、恢复上次会话与快捷键…，支持键盘导航与切换
+    const settingItems = settingsSub.panel.querySelectorAll('.menu-item')
+    assert.deepEqual(
+      settingItems.map((b) => b.querySelector('span')?.textContent),
+      ['自动补全括号', '恢复上次会话', '快捷键…'],
+    )
+    assert.equal(settingItems[0].getAttribute('role'), 'menuitemcheckbox')
+    assert.equal(settingItems[0].getAttribute('aria-checked'), 'true')
+    assert.equal(settingItems[1].getAttribute('role'), 'menuitemcheckbox')
+    assert.equal(settingItems[1].getAttribute('aria-checked'), 'true')
+
+    // 键盘 Home / End / ArrowLeft 归还焦点
+    settingItems[0].focus()
+    settingItems[0].dispatchEvent({ type: 'keydown', key: 'End' })
+    assert.equal(env.doc.activeElement, settingItems[2])
+    settingItems[2].dispatchEvent({ type: 'keydown', key: 'Home' })
+    assert.equal(env.doc.activeElement, settingItems[0])
+    settingItems[0].dispatchEvent({ type: 'keydown', key: 'ArrowLeft' })
+    assert.equal(settingsSub.panel.hidden, true)
+    assert.equal(env.doc.activeElement, settingsSub.trigger)
+
+    // 点击“自动补全括号”与“恢复上次会话”更新偏好
+    settingsSub.trigger.click()
+    settingItems[0].click()
+    assert.equal(preferences.get('autoPair'), false)
+    assert.equal(env.doc.querySelector('.menu'), null)
+
+    menuButton.click()
+    const settings2 = findSubmenu(env.doc.querySelector('.menu'), '设置')
+    settings2.trigger.click()
+    const settingItems2 = settings2.panel.querySelectorAll('.menu-item')
+    assert.equal(settingItems2[0].getAttribute('aria-checked'), 'false')
+    settingItems2[1].click()
+    assert.equal(preferences.get('restoreSession'), false)
+
+    // 点击“快捷键…”打开快捷键设置弹窗
+    menuButton.click()
+    const settings3 = findSubmenu(env.doc.querySelector('.menu'), '设置')
+    settings3.trigger.click()
+    settings3.panel.querySelectorAll('.menu-item')[2].click()
+    assert.equal(env.doc.querySelector('.menu'), null)
+    const shortcutsDialog = env.doc.querySelector('dialog.shortcuts-dialog')
+    assert.ok(shortcutsDialog, '应打开快捷键设置对话框')
+    shortcutsDialog.close('cancel')
+
+    // 点击“红笔 ›”三项触发对应命令回调
+    for (let i = 0; i < 3; i++) {
+      menuButton.click()
+      const rp = findSubmenu(env.doc.querySelector('.menu'), '红笔')
+      rp.trigger.click()
+      rp.panel.querySelectorAll('.menu-item')[i].click()
+    }
+    assert.deepEqual(redPenCalls, ['mark', 'note', 'list'])
+
+    // 4. 悬停防误触：短暂划过 (<120ms) 不展开，停留 >=120ms 展开并关闭兄弟子菜单
+    menuButton.click()
+    const menuHover = env.doc.querySelector('.menu')
+    const rpHover = findSubmenu(menuHover, '红笔')
+    const setHover = findSubmenu(menuHover, '设置')
+    rpHover.trigger.onpointerenter({ pointerType: 'mouse' })
+    rpHover.trigger.onpointerleave()
+    await new Promise((r) => setTimeout(r, 150))
+    assert.equal(rpHover.panel.hidden, true, '短暂划过子菜单入口不应意外展开')
+
+    rpHover.trigger.onpointerenter({ pointerType: 'mouse' })
+    await new Promise((r) => setTimeout(r, 150))
+    assert.equal(rpHover.panel.hidden, false, '悬停停留应平滑展开子菜单')
+
+    setHover.trigger.onpointerenter({ pointerType: 'mouse' })
+    await new Promise((r) => setTimeout(r, 150))
+    assert.equal(rpHover.panel.hidden, true, '悬停切换兄弟子菜单应收起原面板')
+    assert.equal(setHover.panel.hidden, false)
     closeMenu()
   })
 })
