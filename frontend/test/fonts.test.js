@@ -481,6 +481,10 @@ test('openFontDialog 导入本地字体分配给当前激活槽位，删除导�
     await flushMicrotasks()
 
     assert.equal(dialog.querySelector('strong.font-current-name').textContent, '自定等宽 + 共用字体')
+    // 已导入字体预览筹码应使用按唯一 ID 隔离的 CSS 字体族名（与 #49 注册别名一致）
+    const importedChips = dialog.querySelectorAll('button.font-imported-select')
+    assert.equal(importedChips[0].style.fontFamily, '"__FoolscapImported_imp-shared", var(--font-ui)')
+    assert.equal(importedChips[1].style.fontFamily, '"__FoolscapImported_imp-latin", var(--font-ui)')
 
     // 删除被 cjk（及原始 saved 两槽）使用的 imp-shared -> cjk 归位默认，saved 同步清理，latin 的自定等宽保持不变
     dialog.querySelectorAll('button.font-imported-remove')[0].click()

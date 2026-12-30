@@ -7,6 +7,7 @@ import { createCommands } from '../src/app/commands.js'
 import { loadPreferences } from '../src/app/preferences.js'
 import { openDocument } from '../src/core/document.js'
 import { encode } from '../src/core/encoding.js'
+import { LATIN_UNICODE_RANGE } from '../src/core/fonts.js'
 import { createWorkspace } from '../src/core/workspace.js'
 import { MAX_HIGHLIGHT_LENGTH, shouldHighlight } from '../src/editor/editor.js'
 import * as platform from '../src/platform.js'
@@ -920,4 +921,84 @@ test('#49 applyFontPreference 对已导入英文字体按唯一 ID 使用拉丁�
     })
     assert.match(props.get('--font-text'), /^"__FoolscapLatin____FoolscapImported_arial-bold"/)
   })
+})
+
+test('registerFontFace 传入原始未加引号字体族名并与 applyFontPreference 端到端匹配（镜像 WebView2 行为）', async () => {
+  const prevFontFace = globalThis.FontFace
+  const props = new Map()
+  const constructed = []
+  const fontSet = new Set()
+
+  // 镜像真实 Chromium/WebView2：new FontFace(family, ...) 把传入字符串按字面量保存为 face.family（若误包引号会写入字面量引号）
+  class ChromiumLikeFontFace {
+    constructor(family, source, descriptors) {
+      this.family = family
+      this.source = source
+      this.descriptors = descriptors
+      this.status = 'unloaded'
+      constructed.push({ family, descriptors })
+    }
+    async load() {
+      this.status = 'loaded'
+      return this
+    }
+  }
+
+  const mockDoc = {
+    documentElement: { style: { setProperty: (k, v) => props.set(k, v) } },
+    head: { append: () => {} },
+    getElementById: () => null,
+    fonts: {
+      add: (face) => fontSet.add(face),
+      [Symbol.iterator]: () => fontSet[Symbol.iterator](),
+      // 镜像 Chromium：document.fonts.check 对未注册字体也会返回 true，验证 hasLoadedFontFace 不误判
+      check: () => true,
+    },
+  }
+
+  globalThis.FontFace = ChromiumLikeFontFace
+  try {
+    await withWindow({}, mockDoc, async () => {
+      const dummyBytes = new Uint8Array([0, 1, 0, 0])
+      assert.equal(await platform.registerFontFace('LXGW WenKai Mono', dummyBytes), true)
+      assert.equal(await platform.registerFontFace('JetBrains Mono', dummyBytes), true)
+      assert.equal(
+        await platform.registerFontFace('__FoolscapLatin__JetBrains Mono', dummyBytes, {
+          unicodeRange: LATIN_UNICODE_RANGE,
+        }),
+        true,
+      )
+
+      // 绝不外包双引号
+      assert.deepEqual(
+        constructed.map((c) => c.family),
+        ['LXGW WenKai Mono', 'JetBrains Mono', '__FoolscapLatin__JetBrains Mono'],
+      )
+      assert.equal(constructed[2].descriptors?.unicodeRange, LATIN_UNICODE_RANGE)
+
+      // 1. 默认中文 + JetBrains Mono：命中未加引号的 __FoolscapLatin__JetBrains Mono
+      applyFontPreference({
+        cjk: { source: 'builtin', id: 'default-cjk', family: '', label: '' },
+        latin: { source: 'managed', id: 'jetbrains-mono', family: 'JetBrains Mono', label: 'JetBrains Mono' },
+      })
+      assert.match(props.get('--font-text'), /^"__FoolscapLatin__JetBrains Mono", 'Microsoft YaHei UI'/)
+
+      // 2. 霞鹜文楷等宽 + 跟随中文字体：直接使用已注册的 LXGW WenKai Mono
+      applyFontPreference({
+        cjk: { source: 'managed', id: 'lxgw-wenkai-mono', family: 'LXGW WenKai Mono', label: '霞鹜文楷等宽' },
+        latin: { source: 'follow', id: 'follow-cjk', family: '', label: '' },
+      })
+      assert.match(props.get('--font-text'), /^"LXGW WenKai Mono",/)
+
+      // 3. 未注册的托管英文字体：即便 document.fonts.check 返回 true，也不误用不存在的隔离别名
+      applyFontPreference({
+        cjk: { source: 'builtin', id: 'default-cjk', family: '', label: '' },
+        latin: { source: 'managed', id: 'ibm-plex-mono', family: 'IBM Plex Mono', label: 'IBM Plex Mono' },
+      })
+      assert.match(props.get('--font-text'), /^"IBM Plex Mono", 'Microsoft YaHei UI'/)
+    })
+  } finally {
+    if (prevFontFace === undefined) delete globalThis.FontFace
+    else globalThis.FontFace = prevFontFace
+  }
 })

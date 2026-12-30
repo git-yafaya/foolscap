@@ -18,12 +18,16 @@ const isTitlebarEmpty = (event) => event.button === 0 && !event.target?.closest?
 function hasLoadedFontFace(alias) {
   const fonts = document.fonts
   if (!fonts) return false
-  try {
-    for (const face of fonts) {
-      const normalized = String(face?.family ?? '').replace(/^["']|["']$/g, '')
-      if (normalized === alias && face.status === 'loaded') return true
-    }
-  } catch {}
+  if (typeof fonts[Symbol.iterator] === 'function') {
+    try {
+      for (const face of fonts) {
+        const raw = String(face?.family ?? '').trim()
+        const normalized = raw.replace(/^["']|["']$/g, '')
+        if ((raw === alias || normalized === alias) && face.status === 'loaded') return true
+      }
+      return false
+    } catch {}
+  }
   try {
     const escaped = alias.replace(/\\/g, '\\\\').replace(/"/g, '\\"')
     return typeof fonts.check === 'function' && fonts.check(`15px "${escaped}"`, 'A')

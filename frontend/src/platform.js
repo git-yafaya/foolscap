@@ -849,9 +849,8 @@ export async function registerFontFace(family, base64OrBuffer, { unicodeRange = 
       : new Uint8Array(base64OrBuffer)
   const slice = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
   const descriptors = range ? { unicodeRange: range } : undefined
-  // 用双引号包裹字体族名，避免导入文件名以数字开头或含括号/空格时被 FontFace 拒绝。
-  const cssFamily = `"${name.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
-  const face = descriptors ? new FontFace(cssFamily, slice, descriptors) : new FontFace(cssFamily, slice)
+  // FontFace 构造函数接收未加引号的原始字体族名；额外包引号会被浏览器当作字面量引号，导致 CSS font-family 无法匹配。
+  const face = descriptors ? new FontFace(name, slice, descriptors) : new FontFace(name, slice)
   const loaded = await face.load()
   document.fonts.add(loaded)
   registeredFontFaces.add(key)

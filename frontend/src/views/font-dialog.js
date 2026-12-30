@@ -10,6 +10,7 @@ import {
   cloneFontPreference,
   fontDisplayLabel,
   fontSlotLabel,
+  importedFontCssFamily,
   isDefaultFontPref,
   isSameFontPref,
   quoteFontFamily,
@@ -527,7 +528,7 @@ export function openFontDialog({ preferences, fonts, onPreview } = {}) {
         el('span', { className: 'font-imported-label', textContent: item.label }),
       )
       selectBtn.setAttribute('data-font-id', item.id)
-      selectBtn.style.fontFamily = sampleFontFamily(item.family)
+      selectBtn.style.fontFamily = sampleFontFamily(importedFontCssFamily(item.id) || item.family)
 
       const removeBtn = el(
         'button',
