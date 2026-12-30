@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.8.2'
+export const CURRENT_VERSION = '0.8.3'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,51 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.8.3',
+    previousVersion: '0.8.2',
+    date: '2026-12-30',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.8.3`,
+    summary: [
+      '稿纸 0.8.3 重新梳理左上角主菜单分类与无滚动条布局，细化多子菜单悬停与矮窗自适应体验，并补全全局动态快捷键提示与「快捷键…」自身自定义改键。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、红笔标注、快捷键与字体缓存自动保留',
+            body: '覆盖安装或应用内更新升级后，未保存草稿、红笔标注、主题配色、双字体搭配及本地字体缓存均自动兼容并原样保留。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'fix',
+        label: '体验优化与修复',
+        layout: 'cards',
+        items: [
+          {
+            title: '主菜单分类精简与无滚动条布局',
+            body: '一级菜单收拢为文件、查找与校对、视图与设置、关于 4 组共 14 行，默认窗口高度下完整展示不再出现竖向滚动条；新增「红笔 ›」与「设置 ›」子菜单，将「恢复关闭的标签页」置于「最近打开 ›」顶部，并将「自动换行」「显示行号」实时拨动开关整合进「显示 ›」面板。',
+          },
+          {
+            title: '多子菜单悬停与矮窗体验打磨',
+            body: '支持兄弟子菜单互斥展开、鼠标滑回普通菜单项带斜穿保护延迟自动收起、悬停刚展开 250 ms 内点击触发项防误关保护，以及矮窗口下子面板高度动态自适应与内部滚动，并补齐 `Home`/`End` 键盘导航。',
+          },
+          {
+            title: '全局快捷键提示同步与「快捷键…」自定义改键',
+            body: '标签右键菜单、顶栏与浮条红笔按钮、状态栏行列号跳转与红笔空列表提示全面跟随自定义按键及清空状态实时刷新；命令表新增「快捷键…」命令，支持为快捷键面板本身绑定自定义快捷键并在「设置 ›」实时显示。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.8.2',
     previousVersion: '0.8.1',

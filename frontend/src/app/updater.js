@@ -1,7 +1,7 @@
 // 本模块负责应用自动更新流程：检查新版本、记住跳过版本、落盘草稿并拉起安装程序。
 import { getBuiltInRelease, isNewerVersion } from '../core/changelog.js'
 
-const FALLBACK_VERSION = '0.8.2'
+const FALLBACK_VERSION = '0.8.3'
 const STARTUP_CHECK_DELAY = 2500
 const FINAL_FLUSH_TIMEOUT_MS = 1500
 const RELEASES_PAGE_URL = 'https://github.com/git-yafaya/foolscap/releases/latest'
