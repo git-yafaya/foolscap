@@ -10,13 +10,14 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"sync"
 
 	"foolscap/internal/setup"
 )
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "用法：packtool.go <syso|compress> [flags]")
+		fmt.Fprintln(os.Stderr, "用法：packtool.go <syso|compress|compress-batch> [flags]")
 		os.Exit(2)
 	}
 
@@ -26,6 +27,8 @@ func main() {
 		err = runSyso(os.Args[2:])
 	case "compress":
 		err = runCompress(os.Args[2:])
+	case "compress-batch":
+		err = runCompressBatch(os.Args[2:])
 	default:
 		err = fmt.Errorf("未知子命令：%s", os.Args[1])
 	}
@@ -73,17 +76,46 @@ func runCompress(args []string) error {
 	if *inPath == "" || *outPath == "" {
 		return fmt.Errorf("必须同时指定 -in 与 -out")
 	}
+	return compressFile(*inPath, *outPath)
+}
 
-	inFile, err := os.Open(*inPath)
+// runCompressBatch 并发压缩多组 <输入路径> <输出路径> 文件，缩短打包耗时。
+func runCompressBatch(args []string) error {
+	if len(args) == 0 || len(args)%2 != 0 {
+		return fmt.Errorf("compress-batch 需要成对的 <in> <out> 参数")
+	}
+	errs := make([]error, len(args)/2)
+	var wg sync.WaitGroup
+	for i := 0; i < len(args); i += 2 {
+		idx := i / 2
+		inPath, outPath := args[i], args[i+1]
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[idx] = compressFile(inPath, outPath)
+		}()
+	}
+	wg.Wait()
+	for _, err := range errs {
+		if err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// compressFile 使用最高压缩率 zlib 压缩单个文件并写入目标路径。
+func compressFile(inPath string, outPath string) error {
+	inFile, err := os.Open(inPath)
 	if err != nil {
 		return fmt.Errorf("打开输入文件失败：%w", err)
 	}
 	defer inFile.Close()
 
-	if err := os.MkdirAll(filepath.Dir(*outPath), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(outPath), 0o755); err != nil {
 		return fmt.Errorf("创建输出目录失败：%w", err)
 	}
-	outFile, err := os.Create(*outPath)
+	outFile, err := os.Create(outPath)
 	if err != nil {
 		return fmt.Errorf("创建输出文件失败：%w", err)
 	}
@@ -91,22 +123,22 @@ func runCompress(args []string) error {
 	zw, err := zlib.NewWriterLevel(outFile, zlib.BestCompression)
 	if err != nil {
 		_ = outFile.Close()
-		_ = os.Remove(*outPath)
+		_ = os.Remove(outPath)
 		return fmt.Errorf("初始化 zlib 压缩器失败：%w", err)
 	}
 	if _, err := io.Copy(zw, inFile); err != nil {
 		_ = zw.Close()
 		_ = outFile.Close()
-		_ = os.Remove(*outPath)
+		_ = os.Remove(outPath)
 		return fmt.Errorf("压缩文件内容失败：%w", err)
 	}
 	if err := zw.Close(); err != nil {
 		_ = outFile.Close()
-		_ = os.Remove(*outPath)
+		_ = os.Remove(outPath)
 		return fmt.Errorf("结束 zlib 压缩流失败：%w", err)
 	}
 	if err := outFile.Close(); err != nil {
-		_ = os.Remove(*outPath)
+		_ = os.Remove(outPath)
 		return fmt.Errorf("关闭输出文件失败：%w", err)
 	}
 	return nil

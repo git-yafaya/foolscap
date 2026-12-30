@@ -2,6 +2,7 @@
 # 无需 NSIS：自动完成 Wails 主程序构建、.syso 资源生成、uninstall.exe 编译、载荷压缩、可选 3 阶段 Authenticode 签名与自解压安装包编译，并在结束时清理全部临时文件。
 param(
     [switch]$SkipWailsBuild,
+    [switch]$SkipFrontendBuild,
     [string]$SignThumbprint = $env:FOOLSCAP_SIGN_THUMBPRINT,
     [string]$SignPfxPath = $env:FOOLSCAP_SIGN_PFX,
     [string]$SignPfxPassword = $env:FOOLSCAP_SIGN_PASSWORD,
@@ -23,6 +24,8 @@ $installerOut = Join-Path $repoRoot 'build\bin\foolscap-amd64-installer.exe'
 $icoPath = Join-Path $repoRoot 'build\windows\icon.ico'
 $wailsJsonPath = Join-Path $repoRoot 'wails.json'
 $packTool = Join-Path $repoRoot 'cmd\installer\packtool.go'
+$packToolExe = Join-Path ([System.IO.Path]::GetTempPath()) ("foolscap-packtool-" + [Guid]::NewGuid().ToString('N') + '.exe')
+$frontendDistIndex = Join-Path $repoRoot 'frontend\dist\index.html'
 $script:SignToolPath = $null
 
 function Invoke-Checked {
@@ -196,8 +199,17 @@ try {
             }
             $wailsExe = $cmd.Source
         }
-        Write-Host '[1/5] Building build/bin/foolscap.exe via Wails...'
-        Invoke-Checked -FilePath $wailsExe -Arguments @('build')
+        $wailsArgs = @('build', '-skipbindings')
+        if ($SkipFrontendBuild) {
+            if (-not (Test-Path -LiteralPath $frontendDistIndex)) {
+                throw "已指定 -SkipFrontendBuild，但未找到已构建的前端产物：$frontendDistIndex"
+            }
+            $wailsArgs += '-s'
+            Write-Host '[1/5] Building build/bin/foolscap.exe via Wails (-skipbindings -s)...'
+        } else {
+            Write-Host '[1/5] Building build/bin/foolscap.exe via Wails (-skipbindings)...'
+        }
+        Invoke-Checked -FilePath $wailsExe -Arguments $wailsArgs
     } else {
         Write-Host '[1/5] Skipping Wails build (-SkipWailsBuild)...'
     }
@@ -212,18 +224,19 @@ try {
     # 签名阶段 1/3：在压缩内嵌载荷前先对主程序 foolscap.exe 签名。
     Invoke-AuthenticodeSign -FilePath $appExe
 
-    # 2. 生成卸载与安装程序的 .syso 资源（图标 + PerMonitorV2 + requireAdministrator + 版本信息）
+    # 2. 一次性编译打包辅助工具并生成卸载与安装程序的 .syso 资源（图标 + PerMonitorV2 + requireAdministrator + 版本信息）
     Write-Host "[2/5] Generating Windows .syso resources (version $version)..."
-    Invoke-Checked -FilePath 'go' -Arguments @(
-        'run', $packTool, 'syso',
+    Invoke-Checked -FilePath 'go' -Arguments @('build', '-o', $packToolExe, $packTool)
+    Invoke-Checked -FilePath $packToolExe -Arguments @(
+        'syso',
         '-ico', $icoPath,
         '-out', $uninstSyso,
         '-role', 'uninstaller',
         '-version', $version,
         '-admin=true'
     )
-    Invoke-Checked -FilePath 'go' -Arguments @(
-        'run', $packTool, 'syso',
+    Invoke-Checked -FilePath $packToolExe -Arguments @(
+        'syso',
         '-ico', $icoPath,
         '-out', $instSyso,
         '-role', 'installer',
@@ -244,17 +257,12 @@ try {
     # 签名阶段 2/3：在压缩内嵌载荷前对暂存 uninstall.exe 签名。
     Invoke-AuthenticodeSign -FilePath $uninstStageExe
 
-    # 4. 压缩主程序与卸载程序为内嵌载荷
-    Write-Host '[4/5] Compressing payloads (zlib level 9)...'
-    Invoke-Checked -FilePath 'go' -Arguments @(
-        'run', $packTool, 'compress',
-        '-in', $appExe,
-        '-out', $appZlib
-    )
-    Invoke-Checked -FilePath 'go' -Arguments @(
-        'run', $packTool, 'compress',
-        '-in', $uninstStageExe,
-        '-out', $uninstZlib
+    # 4. 并发压缩主程序与卸载程序为内嵌载荷
+    Write-Host '[4/5] Compressing payloads in parallel (zlib level 9)...'
+    Invoke-Checked -FilePath $packToolExe -Arguments @(
+        'compress-batch',
+        $appExe, $appZlib,
+        $uninstStageExe, $uninstZlib
     )
     Remove-Item -LiteralPath $uninstStageExe -Force -ErrorAction SilentlyContinue
 
@@ -280,7 +288,8 @@ try {
     Write-Host "Built installer: $installerOut ($($info.Length) B / $mib MiB)"
 }
 finally {
-    # 无论构建成败，清理全部临时 .syso 与暂存载荷，保持工作区干净。
+    # 无论构建成败，清理全部临时 .syso、打包工具副本与暂存载荷，保持工作区干净。
+    Remove-Item -LiteralPath $packToolExe -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $uninstSyso -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $instSyso -Force -ErrorAction SilentlyContinue
     Remove-Item -LiteralPath $payloadDir -Recurse -Force -ErrorAction SilentlyContinue
