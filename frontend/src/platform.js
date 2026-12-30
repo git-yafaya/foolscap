@@ -251,6 +251,18 @@ export async function resolveLocalLink(docPath, href) {
   return app.ResolveLocalLink(docPath ?? '', href ?? '')
 }
 
+/** 按文件类型打开本地相对或 file:// 链接：文本类返回 { action: 'editor', path }，网页/PDF/媒体等交由系统打开并返回 { action: 'external', path }；浏览器预览返回 null。 */
+export async function openLocalLink(docPath, rawHref, preferEditor = false) {
+  const app = goApp()
+  if (!app?.OpenLocalLink) return null
+  const res = await app.OpenLocalLink(docPath ?? '', rawHref ?? '', Boolean(preferEditor))
+  if (!res || typeof res !== 'object') return null
+  return {
+    action: typeof res.action === 'string' ? res.action : '',
+    path: typeof res.path === 'string' ? res.path : '',
+  }
+}
+
 /** 读取软件自己的数据，没有时返回 null。 */
 export async function load(key) {
   const app = goApp()

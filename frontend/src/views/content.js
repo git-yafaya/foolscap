@@ -2,10 +2,10 @@
 import { canRead, replaceContent } from '../core/document.js'
 import { MARKDOWN } from '../core/languages.js'
 import { findMarkdownTaskEdit } from '../core/markdown-tasks.js'
-import { isWinDrivePath, samePath } from '../core/paths.js'
 import { byId } from '../ui/dom.js'
 import { segmented } from '../ui/segmented.js'
 import { guard, toast } from '../ui/toast.js'
+import { createLinkHandler, safeDecodeHash } from './link-handler.js'
 import {
   applyReaderAnnotations,
   filterAnnotationsForPage,
@@ -16,9 +16,6 @@ import {
 
 export { applyReaderAnnotations }
 
-const EXTERNAL_SCHEME_RE = /^(?:https?:|mailto:)/i
-const LOCAL_FILE_SCHEME_RE = /^file:/i
-const ANY_SCHEME_RE = /^[a-z][a-z0-9+.-]*:/i
 const MAX_FULL_PRINT_CHARS = 5_000_000
 const PRINT_READY_TIMEOUT_MS = 10_000
 const VALID_CHECKBOX_RE = /^\[[ xX]\]$/
@@ -40,22 +37,6 @@ async function waitForRenderReady(ready, timeoutMs = PRINT_READY_TIMEOUT_MS) {
   }
 }
 
-const safeDecodeHash = (hash) => {
-  const raw = String(hash ?? '').replace(/^#/, '')
-  try {
-    return decodeURIComponent(raw)
-  } catch {
-    return raw
-  }
-}
-
-/** 将链接拆分为路径部分与可选 #hash 片段（保留 # 前缀）。 */
-function splitHash(href) {
-  const index = href.indexOf('#')
-  if (index < 0) return { pathPart: href.trim(), hashPart: '' }
-  return { pathPart: href.slice(0, index).trim(), hashPart: href.slice(index) }
-}
-
 const nextFrame = () =>
   new Promise((resolve) =>
     typeof requestAnimationFrame === 'function' ? requestAnimationFrame(() => resolve()) : setTimeout(resolve, 0),
@@ -69,6 +50,7 @@ export function createContent({
   printPage,
   openLink,
   readLocalImage,
+  openLocalLink,
   resolveLocalLink,
   openLocalFile,
   getAnnotations,
@@ -191,6 +173,17 @@ export function createContent({
     return false
   }
 
+  const linkHandler = createLinkHandler({
+    workspace,
+    editor,
+    openLink,
+    openLocalLink,
+    resolveLocalLink,
+    openLocalFile,
+    jumpToReaderHeading: jumpToHeading,
+    waitForReaderRender: () => renderTask,
+  })
+
   const followLink = guard(async (event) => {
     if (event.type === 'click' && event.button !== 0) return
     if (event.type === 'auxclick' && event.button !== 1) return
@@ -206,52 +199,9 @@ export function createContent({
     // 不能让链接把软件自己的页面换掉。
     event.preventDefault()
 
-    const href = rawHref.trim()
-    if (!href) return
-    if (EXTERNAL_SCHEME_RE.test(href)) return openLink(href)
-    if (href.startsWith('#')) {
-      const doc = workspace.active
-      if (doc) await jumpToHeading(doc, href, { notifyMissing: true })
-      return
-    }
-    if (ANY_SCHEME_RE.test(href) && !LOCAL_FILE_SCHEME_RE.test(href) && !isWinDrivePath(href)) {
-      throw new Error('出于安全考虑，只支持打开网页、邮件或本地文档链接。')
-    }
-
-    const { pathPart, hashPart } = splitHash(href)
-    if (!pathPart) {
-      if (hashPart && workspace.active) {
-        await jumpToHeading(workspace.active, hashPart, { notifyMissing: true })
-      }
-      return
-    }
-    if (!resolveLocalLink || !openLocalFile) {
-      throw new Error('浏览器预览版无法打开本地文件链接。')
-    }
-
-    const sourceDoc = workspace.active
-    const isAbsoluteLocal = LOCAL_FILE_SCHEME_RE.test(pathPart) || isWinDrivePath(pathPart)
-    if (!sourceDoc?.path && !isAbsoluteLocal) {
-      throw new Error('请先保存当前文档，再打开相对路径链接。')
-    }
-
-    const targetPath = await resolveLocalLink(sourceDoc?.path ?? '', pathPart)
-    if (!targetPath) {
-      throw new Error('浏览器预览版无法打开本地文件链接。')
-    }
-
-    await openLocalFile(targetPath)
-    const targetDoc = workspace.active
-    // 单标签模式下若链接已在新独立窗口打开，当前窗口仍停留在源文档，不应把源文档滚动到目标锚点。
-    const openedHere = targetDoc && (targetDoc !== sourceDoc || samePath(targetPath, sourceDoc?.path))
-    if (!openedHere) return
-    if (canRead(targetDoc)) {
-      if (!targetDoc.reading) workspace.update(targetDoc, { reading: true })
-      await renderTask
-      if (hashPart && targetDoc.language === MARKDOWN && workspace.active === targetDoc && targetDoc.reading) {
-        await jumpToHeading(targetDoc, hashPart, { notifyMissing: false })
-      }
-    }
+    // 阅读模式普通点击按默认体验打开（HTML 交系统浏览器渲染）；Ctrl+Click 改为在稿纸内打开源码。
+    const preferEditor = Boolean(event.ctrlKey || event.metaKey)
+    await linkHandler.openHref(rawHref, { preferEditor, sourceMode: 'read' })
   })
 
   reader.onclick = followLink
@@ -447,6 +397,7 @@ export function createContent({
 
   return {
     print,
+    openHref: (href, options) => linkHandler.openHref(href, options),
     setShortcut(text) {
       modeSwitch.title = text || ''
     },

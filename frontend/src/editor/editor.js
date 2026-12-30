@@ -9,8 +9,9 @@ import {
   rectangularSelection,
 } from '@codemirror/view'
 import { highlightStyle } from '../core/highlight.js'
-import { findLanguage } from '../core/languages.js'
+import { MARKDOWN, findLanguage } from '../core/languages.js'
 import { fencedCode } from './fences.js'
+import { editorLinks } from './links.js'
 import { markdownDecorations } from './markdown-decorations.js'
 import {
   redPenExtension, redPenState, removeAnnotationEffect, restoreAnnotationsEffect, setAnnotationsEffect,
@@ -82,7 +83,7 @@ function detectIndent(content) {
  * 编辑状态（光标、撤销记录、滚动位置）都留在本模块里，文档数据里不放。
  * copy(text) 写入剪贴板；onCursor 在光标或内容变化后收到位置和字数。
  */
-export function createEditor(parent, { workspace, copy, onCursor, onError, onAnnotationAction, onAnnotationsMapped, getShortcutHint }) {
+export function createEditor(parent, { workspace, copy, onCursor, onError, onOpenLink, onAnnotationAction, onAnnotationsMapped, getShortcutHint }) {
   const languageSlot = new Compartment()
   const heavySlot = new Compartment()
   const wrapSlot = new Compartment()
@@ -119,6 +120,7 @@ export function createEditor(parent, { workspace, copy, onCursor, onError, onAnn
     highlightActiveLine(),
     syntaxHighlighting(highlightStyle),
     searchPanel(),
+    editorLinks({ onOpenLink, isMarkdown: () => current?.language === MARKDOWN }),
     redPenExtension({ copy, onAnnotationAction, getShortcutHint }),
     EditorView.contentAttributes.of({ 'aria-label': '正文' }),
     keymap.of([

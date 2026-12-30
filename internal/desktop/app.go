@@ -40,6 +40,7 @@ const (
 	errLocalLinkIsDir        = "暂不支持直接打开文件夹链接。"
 	errLocalLinkNonRegular   = "暂不支持打开该类型的本地链接。"
 	errLocalLinkExecutable   = "不支持在稿纸中打开可执行程序文件。"
+	errLocalLinkDangerous    = "出于安全考虑，不允许从文档链接打开可执行程序或系统快捷方式。"
 	errLocalLinkBinary       = "该链接指向图片或二进制文件，无法作为文本编辑。"
 )
 
@@ -71,6 +72,79 @@ var (
 		".msu": true,
 		".lnk": true,
 		".pif": true,
+	}
+	// OpenLocalLink 严禁从文档链接直接启动或打开的高危二进制可执行程序、安装包、系统快捷方式与帮助容器。
+	blockedDangerousLinkExts = map[string]bool{
+		".exe":         true,
+		".msi":         true,
+		".msp":         true,
+		".msu":         true,
+		".dll":         true,
+		".sys":         true,
+		".drv":         true,
+		".ocx":         true,
+		".scr":         true,
+		".com":         true,
+		".cpl":         true,
+		".pif":         true,
+		".lnk":         true,
+		".url":         true,
+		".chm":         true,
+		".hta":         true,
+		".appx":        true,
+		".msix":        true,
+		".application": true,
+		".gadget":      true,
+		".scf":         true,
+		".msc":         true,
+		".jar":         true,
+	}
+	// htmlWebpageExts 默认在系统浏览器中渲染打开，按住修饰键（preferEditor=true）时可切回稿纸编辑源码。
+	htmlWebpageExts = map[string]bool{
+		".html":  true,
+		".htm":   true,
+		".xhtml": true,
+	}
+	// externalOnlyExts 仅允许通过系统查看器/播放器外部打开的安全非文本文件白名单。
+	externalOnlyExts = map[string]bool{
+		".pdf":  true,
+		".epub": true,
+		".xps":  true,
+		".djvu": true,
+		".mobi": true,
+		".png":  true,
+		".jpg":  true,
+		".jpeg": true,
+		".gif":  true,
+		".webp": true,
+		".bmp":  true,
+		".ico":  true,
+		".avif": true,
+		".tif":  true,
+		".tiff": true,
+		".heic": true,
+		".heif": true,
+		".doc":  true,
+		".docx": true,
+		".xls":  true,
+		".xlsx": true,
+		".ppt":  true,
+		".pptx": true,
+		".odt":  true,
+		".ods":  true,
+		".odp":  true,
+		".rtf":  true,
+		".mp3":  true,
+		".wav":  true,
+		".flac": true,
+		".ogg":  true,
+		".m4a":  true,
+		".aac":  true,
+		".mp4":  true,
+		".mkv":  true,
+		".avi":  true,
+		".mov":  true,
+		".webm": true,
 	}
 	// 屏蔽常见光栅图片、压缩包、字体与二进制文档后缀，保留 .svg 等纯文本格式以便在编辑器中打开。
 	blockedBinaryExts = map[string]bool{
@@ -212,6 +286,12 @@ type SaveResult struct {
 	OldFileName         string `json:"oldFileName,omitempty"`
 }
 
+// LocalLinkResult 表示解析或外部启动本地文档链接后的动作与目标路径。
+type LocalLinkResult struct {
+	Action string `json:"action"`
+	Path   string `json:"path,omitempty"`
+}
+
 // App 持有窗口上下文、启动参数队列、多窗口会话、窗口状态、更新与字体配置。
 type App struct {
 	mu                  sync.Mutex
@@ -262,6 +342,7 @@ type App struct {
 	pendingInstallerAssetURL string
 	updateNowFn              func() time.Time
 	openBrowser         func(ctx context.Context, url string)
+	openExternalLocalFn func(targetPath, query, fragment string, preferBrowser bool) error
 	setAlwaysOnTopFn    func(ctx context.Context, pinned bool)
 	updateProxyFunc           func(*http.Request) (*url.URL, error)
 	envProxyFunc              func(*http.Request) (*url.URL, error)
@@ -936,6 +1017,80 @@ func (a *App) ResolveLocalLink(markdownPath string, rawHref string) (string, err
 	return filepath.Clean(targetPath), nil
 }
 
+// OpenLocalLink 按安全策略路由文档中的本地相对路径或 file:// 链接：
+// 危险可执行/快捷方式一律拦截，HTML 按 preferEditor 决定浏览器渲染或编辑器打开，PDF/图片/办公/音视频保留 #fragment 外部打开，其余文本/脚本严格在编辑器内以纯文本打开。
+func (a *App) OpenLocalLink(docPath string, rawHref string, preferEditor bool) (*LocalLinkResult, error) {
+	targetPath, query, fragment, err := parseLocalLinkHref(docPath, rawHref)
+	if err != nil {
+		return nil, err
+	}
+
+	info, err := os.Stat(targetPath)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, errors.New(errLocalLinkNotFound)
+		}
+		return nil, errors.New("无法访问链接指向的文件，请检查权限。")
+	}
+	if info.IsDir() {
+		return nil, errors.New(errLocalLinkIsDir)
+	}
+	if !info.Mode().IsRegular() {
+		return nil, errors.New(errLocalLinkNonRegular)
+	}
+
+	cleanPath := filepath.Clean(targetPath)
+	ext := strings.ToLower(filepath.Ext(cleanPath))
+
+	if blockedDangerousLinkExts[ext] {
+		return nil, errors.New(errLocalLinkDangerous)
+	}
+	// 防御符号链接伪装扩展名（例如 benign.pdf -> payload.exe），对真实目标后缀同样执行危险拦截。
+	if realPath, evalErr := filepath.EvalSymlinks(cleanPath); evalErr == nil {
+		if blockedDangerousLinkExts[strings.ToLower(filepath.Ext(realPath))] {
+			return nil, errors.New(errLocalLinkDangerous)
+		}
+	}
+
+	launchExternal := a.openExternalLocalFn
+	if launchExternal == nil {
+		launchExternal = openLocalFileExternal
+	}
+
+	if htmlWebpageExts[ext] {
+		if preferEditor {
+			if info.Size() > maxFileBytes {
+				return nil, errors.New(errFileTooLarge)
+			}
+			return &LocalLinkResult{Action: "editor", Path: cleanPath}, nil
+		}
+		if err := launchExternal(cleanPath, query, fragment, true); err != nil {
+			return nil, err
+		}
+		return &LocalLinkResult{Action: "external"}, nil
+	}
+
+	if externalOnlyExts[ext] {
+		if err := launchExternal(cleanPath, query, fragment, false); err != nil {
+			return nil, err
+		}
+		return &LocalLinkResult{Action: "external"}, nil
+	}
+
+	// 非白名单二进制（压缩包、字体、编译产物、数据库等）仍禁止作为文本打开，避免误打开乱码或损坏内容。
+	if blockedBinaryExts[ext] {
+		return nil, errors.New(errLocalLinkBinary)
+	}
+	if info.Size() > maxFileBytes {
+		return nil, errors.New(errFileTooLarge)
+	}
+	if looksLikeBinaryFile(cleanPath) {
+		return nil, errors.New(errLocalLinkBinary)
+	}
+
+	return &LocalLinkResult{Action: "editor", Path: cleanPath}, nil
+}
+
 // ReadLocalImage 按 Markdown 文档所在目录解析相对图片路径，校验扩展名与文件头后返回 Data URL。
 func (a *App) ReadLocalImage(docPath string, relSrc string) (string, error) {
 	trimmedDoc := strings.TrimSpace(docPath)
@@ -1307,6 +1462,130 @@ func validateExternalURL(rawURL string) (string, error) {
 		return trimmed, nil
 	default:
 		return "", errors.New(errInvalidLinkURL)
+	}
+}
+
+// parseLocalLinkHref 解析本地链接路径，同时独立提取并校验可选的 ?query 与 #fragment 供外部查看器或浏览器定位。
+func parseLocalLinkHref(docPath string, rawHref string) (targetPath, query, fragment string, err error) {
+	trimmedHref := strings.TrimSpace(rawHref)
+	if trimmedHref == "" {
+		return "", "", "", errors.New(errEmptyLocalLink)
+	}
+	if strings.ContainsRune(trimmedHref, 0) {
+		return "", "", "", errors.New(errUnsafeLocalLink)
+	}
+
+	beforeHash, rawFrag, _ := strings.Cut(trimmedHref, "#")
+	beforeQuery, rawQuery, _ := strings.Cut(beforeHash, "?")
+	if hasASCIIControlChar(rawFrag) || hasASCIIControlChar(rawQuery) {
+		return "", "", "", errors.New(errUnsafeLocalLink)
+	}
+
+	targetPath, err = resolveLocalLinkTarget(docPath, beforeQuery)
+	if err != nil {
+		return "", "", "", err
+	}
+	return targetPath, strings.TrimSpace(rawQuery), strings.TrimSpace(rawFrag), nil
+}
+
+// hasASCIIControlChar 判断字符串是否包含控制字符（含换行、制表与 NUL），防止向外部命令或 URI 注入非法参数。
+func hasASCIIControlChar(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] < 0x20 || s[i] == 0x7F {
+			return true
+		}
+	}
+	return false
+}
+
+// looksLikeBinaryFile 对未知后缀文件采样前 8 KB 检测 NUL 字节，放行带 UTF-16 BOM 的合法文本文件。
+func looksLikeBinaryFile(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+
+	var buf [8192]byte
+	n, err := f.Read(buf[:])
+	if (err != nil && !errors.Is(err, io.EOF)) || n == 0 {
+		return false
+	}
+	head := buf[:n]
+	// UTF-16 LE/BE 带 BOM 的纯文本天然包含 NUL 字节，允许交由编辑器按编码解码打开。
+	if n >= 2 && ((head[0] == 0xFF && head[1] == 0xFE) || (head[0] == 0xFE && head[1] == 0xFF)) {
+		return false
+	}
+	return bytes.IndexByte(head, 0) >= 0
+}
+
+// buildLocalFileURL 将规范化本机绝对路径与可选 query/fragment 编码为标准 RFC 3986 file:/// URI。
+func buildLocalFileURL(cleanPath, query, fragment string) string {
+	slashed := filepath.ToSlash(filepath.Clean(cleanPath))
+	if !strings.HasPrefix(slashed, "/") {
+		slashed = "/" + slashed
+	}
+	segments := strings.Split(slashed, "/")
+	for i, seg := range segments {
+		if i == 1 && len(seg) == 2 && isASCIILetter(seg[0]) && seg[1] == ':' {
+			continue
+		}
+		segments[i] = url.PathEscape(seg)
+	}
+
+	var b strings.Builder
+	b.WriteString("file://")
+	b.WriteString(strings.Join(segments, "/"))
+	if q := encodeURISuffix(query); q != "" {
+		b.WriteByte('?')
+		b.WriteString(q)
+	}
+	if f := encodeURISuffix(fragment); f != "" {
+		b.WriteByte('#')
+		b.WriteString(f)
+	}
+	return b.String()
+}
+
+// encodeURISuffix 按 RFC 3986 对 query/fragment 中的非安全字符与 UTF-8 字节做百分号编码，保留既有合法 %XX 避免双重转义。
+func encodeURISuffix(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	const hexDigits = "0123456789ABCDEF"
+	var b strings.Builder
+	b.Grow(len(raw))
+	for i := 0; i < len(raw); i++ {
+		c := raw[i]
+		if c == '%' && i+2 < len(raw) && isASCIIHex(raw[i+1]) && isASCIIHex(raw[i+2]) {
+			b.WriteString(raw[i : i+3])
+			i += 2
+			continue
+		}
+		if isURISuffixSafe(c) {
+			b.WriteByte(c)
+			continue
+		}
+		b.WriteByte('%')
+		b.WriteByte(hexDigits[c>>4])
+		b.WriteByte(hexDigits[c&0x0F])
+	}
+	return b.String()
+}
+
+func isASCIIHex(c byte) bool {
+	return (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')
+}
+
+func isURISuffixSafe(c byte) bool {
+	if (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') {
+		return true
+	}
+	switch c {
+	case '-', '.', '_', '~', '!', '$', '&', '\'', '(', ')', '*', '+', ',', ';', '=', ':', '@', '/', '?':
+		return true
+	default:
+		return false
 	}
 }
 

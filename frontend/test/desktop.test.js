@@ -62,6 +62,7 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
   assert.deepEqual(await platform.readFilesByPaths(['C:\\a.txt']), [])
   assert.equal(await platform.readLocalImage('C:\\a.md', './a.png'), null)
   assert.equal(await platform.resolveLocalLink('C:\\a.md', './b.md'), null)
+  assert.equal(await platform.openLocalLink('C:\\a.md', './b.pdf'), null)
   assert.equal(platform.canRevealInExplorer(), false)
   assert.equal(await platform.revealInExplorer('C:\\a.txt'), false)
   assert.deepEqual(await platform.statFiles(['C:\\a.txt']), [])
@@ -132,6 +133,12 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     OpenLink: async (url) => { openedLinks.push(`go:${url}`) },
     ReadLocalImage: async (_doc, src) => (src.endsWith('.png') ? 'data:image/png;base64,AAAA' : 'javascript:bad'),
     ResolveLocalLink: async (_doc, href) => `C:\\resolved\\${href}`,
+    OpenLocalLink: async (docPath, rawHref, preferEditor) => {
+      if (rawHref.endsWith('.exe')) throw new Error('出于安全考虑，不允许从文档链接打开可执行程序或系统快捷方式。')
+      if (rawHref.includes('.html') && !preferEditor) return { action: 'external' }
+      if (rawHref.includes('.pdf')) return { action: 'external', path: `C:\\resolved\\${rawHref.split('#')[0]}` }
+      return { action: 'editor', path: `${docPath ? 'C:\\resolved\\' : ''}${rawHref.split('#')[0]}` }
+    },
     RevealInExplorer: async (filePath) => { openedLinks.push(`reveal:${filePath}`) },
     StatFiles: async (paths) => paths.map((p) => ({ path: p, exists: true, modTime: 888, size: 42 })),
     ConsumeStartupFiles: async () => [{ name: 'cli.md', path: 'C:\\cli.md', bytes: sampleB64, modTime: 321 }],
@@ -274,6 +281,19 @@ test('platform 在 Wails 桌面环境与浏览器回退下的桥接行为与协�
     assert.equal(await platform.readLocalImage('C:\\a.md', './ok.png'), 'data:image/png;base64,AAAA')
     assert.equal(await platform.readLocalImage('C:\\a.md', './bad.html'), null)
     assert.equal(await platform.resolveLocalLink('C:\\a.md', 'README_en.md'), 'C:\\resolved\\README_en.md')
+    assert.deepEqual(await platform.openLocalLink('C:\\a.md', '../00_离线阅读.html#N01'), { action: 'external', path: '' })
+    assert.deepEqual(await platform.openLocalLink('C:\\a.md', '../00_离线阅读.html#N01', true), {
+      action: 'editor',
+      path: 'C:\\resolved\\../00_离线阅读.html',
+    })
+    assert.deepEqual(await platform.openLocalLink('C:\\a.md', 'foo.pdf#page=22', false), {
+      action: 'external',
+      path: 'C:\\resolved\\foo.pdf',
+    })
+    await assert.rejects(
+      platform.openLocalLink('C:\\a.md', './setup.exe'),
+      /不允许从文档链接打开可执行程序或系统快捷方式/,
+    )
     assert.equal(platform.canRevealInExplorer(), true)
     assert.equal(await platform.revealInExplorer('C:\\a.md'), true)
     assert.deepEqual(await platform.statFiles(['C:\\a.md']), [{ path: 'C:\\a.md', exists: true, modTime: 888, size: 42 }])

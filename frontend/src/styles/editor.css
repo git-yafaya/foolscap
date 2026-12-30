@@ -74,6 +74,16 @@ main { position: relative; flex: 1; min-height: 0; }
 .cm-editor .cm-md-link-label { padding: 0 2px; border-radius: 3px; background: var(--md-label-bg); }
 .cm-editor :is(.cm-md-link-label, .cm-md-link-label span) { color: var(--md-label); font-weight: 500; }
 .cm-editor .cm-md-link-title { font-style: italic; }
+/* 编辑区按住 Ctrl 悬停链接时的可点击反馈（保持半透明以免遮挡选区）。 */
+.cm-editor .cm-ctrl-link-hover {
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: color-mix(in oklab, transparent, var(--accent) 72%);
+  text-underline-offset: 3px;
+  background: color-mix(in oklab, transparent, var(--accent) 10%);
+  border-radius: 3px;
+}
+.cm-editor .cm-ctrl-link-hover span { cursor: pointer; }
 .cm-editor .cm-md-html-tag { padding: 0 2px; border-radius: 3px; background: var(--md-html-bg); }
 .cm-editor .cm-md-sup, .cm-md-sub { font-size: calc(var(--font-size) * 0.9); }
 .cm-editor .cm-md-table-header { background-color: var(--md-table-header-bg); }
