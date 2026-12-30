@@ -1,6 +1,6 @@
 // 本模块提供版本比较、内置更新日志与 GitHub Release / NOTICE Markdown 的结构化解析。
 
-export const CURRENT_VERSION = '0.8.4'
+export const CURRENT_VERSION = '0.8.5'
 
 const REPO_RELEASES_TAG_BASE = 'https://github.com/git-yafaya/foolscap/releases/tag/v'
 
@@ -96,6 +96,51 @@ export function tokenizeInlineCode(text) {
 
 /** 内置发布日志，按版本从新到旧排列。 */
 export const RELEASES = [
+  {
+    version: '0.8.5',
+    previousVersion: '0.8.4',
+    date: '2026-12-30',
+    releaseUrl: `${REPO_RELEASES_TAG_BASE}0.8.5`,
+    summary: [
+      '稿纸 0.8.5 修复 WebView2 下开源与本地导入字体回退至系统字体的问题，并解决阅读模式边界重复文本定位偏差、卸载日志清理范围与自动测试及 CI 构建速度问题。',
+    ],
+    sections: [
+      {
+        kind: 'notice',
+        label: '升级提示',
+        layout: 'list',
+        items: [
+          {
+            title: '草稿、红笔标注、快捷键与字体缓存自动保留',
+            body: '覆盖安装或应用内更新升级后，未保存草稿、红笔标注、主题配色、双字体搭配及本地字体缓存均自动兼容并原样保留；此前已缓存的开源与导入字体升级后无需重新下载即可立即生效。',
+          },
+          {
+            title: 'SmartScreen 安全提示',
+            body: '安装包目前未做代码签名；若 Windows 弹出安全提示，点击“更多信息”后选择“仍要运行”即可。',
+          },
+        ],
+      },
+      {
+        kind: 'fix',
+        label: '安全与修复',
+        layout: 'cards',
+        items: [
+          {
+            title: '自定义字体与双槽混搭渲染修复',
+            body: '修复 WebView2 下 `FontFace` 字体名重复包裹引号导致已下载开源字体（霞鹜文楷等宽、霞鹜新致宋、JetBrains Mono、IBM Plex Mono）与本地导入字体回退至系统字体的问题，同步修正导入字体预览条别名并消除字体就绪检测误判，已缓存字体无需重新下载即可立即生效。',
+          },
+          {
+            title: '阅读模式重复文本精确定位',
+            body: '消除纯空白换行与 Markdown 无格式子串偏置，使列表、标题与段落边界的重复词划词标注及一键采纳更改精准命中当前所选位置，冲突时显式提示而不误改他处。',
+          },
+          {
+            title: '卸载日志精准清理与自动测试构建加速',
+            body: '卸载勾选清除个人数据时仅按需删除 `update.log` 并在目录为空时移除目录（保留同目录其他文件且不中断卸载）；拆分大文件本机性能基准 `npm run test:perf`，并优化 Windows CI 缓存与 Go 并发构建速度、消除发布标签重复运行。',
+          },
+        ],
+      },
+    ],
+  },
   {
     version: '0.8.4',
     previousVersion: '0.8.3',
