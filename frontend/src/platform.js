@@ -617,6 +617,76 @@ export async function spawnWindowWithDraft({ draftJson, screenX = 0, screenY = 0
   return true
 }
 
+/** 启动原生桌面标签拖拽会话（记录标签外观与抓手偏移）；浏览器预览为无操作并返回 false。 */
+export async function startTabDrag(info = {}) {
+  const app = goApp()
+  if (!app?.StartTabDrag) return false
+  await app.StartTabDrag({
+    title: String(info?.title ?? ''),
+    dirty: Boolean(info?.dirty),
+    grabOffsetX: Math.round(Number(info?.grabOffsetX) || 0),
+    grabOffsetY: Math.round(Number(info?.grabOffsetY) || 0),
+    tabWidth: Math.round(Number(info?.tabWidth) || 0),
+    paperHex: String(info?.paperHex ?? ''),
+    inkHex: String(info?.inkHex ?? ''),
+    accentHex: String(info?.accentHex ?? ''),
+  })
+  return true
+}
+
+/** 切换标签拖拽是否已脱离标签栏（显示/隐藏随光标移动的原生悬浮标签并探测目标窗口）。 */
+export async function setTabDragDetached(detached) {
+  const app = goApp()
+  if (!app?.SetTabDragDetached) return { hasTarget: false }
+  const res = await app.SetTabDragDetached(Boolean(detached))
+  return { hasTarget: Boolean(res?.hasTarget) }
+}
+
+/** 结束标签拖拽会话并执行跨窗口停靠、单开新窗口或移动自身窗口；浏览器预览返回 { action: 'none' }。 */
+export async function endTabDrag(req = {}) {
+  const app = goApp()
+  if (!app?.EndTabDrag) return { action: 'none' }
+  const res = await app.EndTabDrag({
+    detached: Boolean(req?.detached),
+    cancel: Boolean(req?.cancel),
+    isSingleDocSource: Boolean(req?.isSingleDocSource),
+    draftJson: typeof req?.draftJson === 'string' ? req.draftJson : '',
+  })
+  return { action: typeof res?.action === 'string' && res.action ? res.action : 'none' }
+}
+
+/** 订阅跨窗口标签拖拽悬停事件，用于绘制或清除目标标签栏插入线；返回取消订阅函数。 */
+export function onTabDragHover(handler) {
+  const runtime = wailsRuntime()
+  if (!runtime?.EventsOn || typeof handler !== 'function') return () => {}
+  const off = runtime.EventsOn('foolscap:tab-drag-hover', (payload) => {
+    if (!payload || typeof payload !== 'object') {
+      handler({ active: false, clientX: 0 })
+      return
+    }
+    handler({
+      active: Boolean(payload.active),
+      clientX: Number.isFinite(Number(payload.clientX)) ? Number(payload.clientX) : 0,
+    })
+  })
+  return typeof off === 'function' ? off : () => {}
+}
+
+/** 订阅其他窗口拖入标签的接收事件，返回取消订阅函数。 */
+export function onAcceptTab(handler) {
+  const runtime = wailsRuntime()
+  if (!runtime?.EventsOn || typeof handler !== 'function') return () => {}
+  const off = runtime.EventsOn('foolscap:accept-tab', (payload) => {
+    if (!payload || typeof payload !== 'object') return
+    handler({
+      token: typeof payload.token === 'string' ? payload.token.trim() : '',
+      draftJson: typeof payload.draftJson === 'string' ? payload.draftJson : '',
+      clientX: payload.clientX == null || !Number.isFinite(Number(payload.clientX)) ? null : Number(payload.clientX),
+    })
+  })
+  return typeof off === 'function' ? off : () => {}
+}
+
 /** 将当前窗口激活至系统前台（保留置顶状态）。 */
 export async function bringWindowToFront() {
   await goApp()?.BringWindowToFront?.()

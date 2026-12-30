@@ -364,6 +364,27 @@ type App struct {
 	hasOtherInstancesFn func() bool
 	selfExecutableFn    func() (string, error)
 	spawnProcessFn      func(exePath string, args []string) error
+
+	// 标签页脱离拖拽幽灵窗口、跨窗口停靠子类化与有序事件投递状态。
+	tabDragMu              sync.Mutex
+	tabDragHwnd            uintptr
+	tabDragSubclassed      bool
+	tabDragClosing         bool
+	tabDragSession         *tabDragSession
+	tabDragEventMu         sync.Mutex
+	tabDragEventQueue      []tabDragQueuedEvent
+	tabDragEventDraining   bool
+	tabDragCursorPosFn     func() (int32, int32, bool)
+	tabDragFindTargetFn    func(x, y int32, selfHwnd, ghostHwnd uintptr) (uintptr, uint32, int, bool)
+	tabDragSendDropFn      func(targetHwnd, senderHwnd uintptr, token string, clientX int) bool
+	tabDragBringTargetFn   func(targetHwnd uintptr, targetPID uint32)
+	tabDragMoveSelfFn      func(selfHwnd uintptr, targetX, targetY, cursorX, cursorY int32)
+}
+
+type tabDragQueuedEvent struct {
+	ctx     context.Context
+	name    string
+	payload map[string]any
 }
 
 // NewApp 创建 App 实例并登记启动时的命令行文件路径。
@@ -375,11 +396,17 @@ func NewApp(startupPaths []string) *App {
 	}
 }
 
-// Startup 在窗口初始化完成时记录上下文。
+// Startup 在窗口初始化完成时记录上下文并同步窗口拖拽标记与跨窗口停靠接收器。
 func (a *App) Startup(ctx context.Context) {
 	a.mu.Lock()
 	a.ctx = ctx
 	a.mu.Unlock()
+	a.initTabDragWindow()
+}
+
+// Shutdown 在应用退出前停止标签拖拽会话并卸载窗口子类化与属性标记。
+func (a *App) Shutdown(_ context.Context) {
+	a.shutdownTabDragWindow()
 }
 
 // BeforeClose 在前端就绪后拦截直接关闭，通知前端先刷写草稿再调用 ConfirmClose。
@@ -389,6 +416,7 @@ func (a *App) BeforeClose(ctx context.Context) (prevent bool) {
 	a.mu.Unlock()
 
 	if !shouldIntercept {
+		a.markWindowClosing()
 		return false
 	}
 	if ctx != nil {
@@ -955,13 +983,18 @@ func (a *App) Store(key string, rawJSON string) error {
 	}
 
 	a.storeMu.Lock()
-	defer a.storeMu.Unlock()
-
 	if err := os.MkdirAll(filepath.Dir(filePath), 0o755); err != nil {
+		a.storeMu.Unlock()
 		return errors.New("无法创建应用数据目录。")
 	}
 	if _, err := writeFileAtomic(filePath, []byte(rawJSON)); err != nil {
+		a.storeMu.Unlock()
 		return errors.New("无法保存应用数据，磁盘空间可能不足。")
+	}
+	a.storeMu.Unlock()
+
+	if key == "preferences" {
+		a.syncWindowTabModeProp()
 	}
 	return nil
 }
@@ -1150,8 +1183,10 @@ func (a *App) ConsumeStartupFilesBatch() (*BatchFilesResult, error) {
 	return a.ReadFilesBatch(paths)
 }
 
-// ConfirmClose 在前端刷写草稿完毕后放行窗口关闭并退出应用。
+// ConfirmClose 在前端刷写草稿完毕后标记关闭状态、放行窗口关闭并退出应用。
 func (a *App) ConfirmClose() {
+	a.markWindowClosing()
+
 	a.mu.Lock()
 	a.allowClose = true
 	ctx := a.ctx
@@ -1159,6 +1194,57 @@ func (a *App) ConfirmClose() {
 
 	if ctx != nil {
 		runtime.Quit(ctx)
+	}
+}
+
+// dispatchTabDragEvent 按严格 FIFO 顺序向前端投递跨窗口标签拖拽事件，避免在 Win32 WM_COPYDATA 同步回调内重入 WebView2 COM。
+func (a *App) dispatchTabDragEvent(name string, payload map[string]any) bool {
+	a.mu.Lock()
+	ctx := a.ctx
+	ready := a.frontendReady
+	emitFn := a.emitEventFn
+	a.mu.Unlock()
+
+	if emitFn != nil {
+		emitFn(ctx, name, payload)
+		return true
+	}
+	if ctx == nil || !ready {
+		return false
+	}
+
+	a.tabDragEventMu.Lock()
+	a.tabDragEventQueue = append(a.tabDragEventQueue, tabDragQueuedEvent{
+		ctx:     ctx,
+		name:    name,
+		payload: payload,
+	})
+	shouldStart := !a.tabDragEventDraining
+	if shouldStart {
+		a.tabDragEventDraining = true
+	}
+	a.tabDragEventMu.Unlock()
+
+	if shouldStart {
+		go a.drainTabDragEvents()
+	}
+	return true
+}
+
+func (a *App) drainTabDragEvents() {
+	for {
+		a.tabDragEventMu.Lock()
+		if len(a.tabDragEventQueue) == 0 {
+			a.tabDragEventDraining = false
+			a.tabDragEventMu.Unlock()
+			return
+		}
+		ev := a.tabDragEventQueue[0]
+		a.tabDragEventQueue[0] = tabDragQueuedEvent{}
+		a.tabDragEventQueue = a.tabDragEventQueue[1:]
+		a.tabDragEventMu.Unlock()
+
+		runtime.EventsEmit(ev.ctx, ev.name, ev.payload)
 	}
 }
 

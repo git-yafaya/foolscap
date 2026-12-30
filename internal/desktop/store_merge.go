@@ -142,6 +142,7 @@ func (a *App) LoadPreferencesStore() (*PreferencesLoadResult, error) {
 	if err != nil {
 		return nil, err
 	}
+	a.syncWindowTabModeProp()
 	return result, nil
 }
 
@@ -334,6 +335,7 @@ func (a *App) PatchPreferences(patchJSON string) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	a.syncWindowTabModeProp()
 	return string(mergedBytes), nil
 }
 

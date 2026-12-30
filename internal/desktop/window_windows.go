@@ -84,6 +84,8 @@ var (
 	procMonitorFromPoint           = modUser32.NewProc("MonitorFromPoint")
 	procGetMonitorInfoW            = modUser32.NewProc("GetMonitorInfoW")
 	procGetCursorPos               = modUser32.NewProc("GetCursorPos")
+	procGetDpiForWindow            = modUser32.NewProc("GetDpiForWindow")
+	procGetDpiForSystem            = modUser32.NewProc("GetDpiForSystem")
 	procDwmGetWindowAttribute      = modDwmapi.NewProc("DwmGetWindowAttribute")
 	procShellExecuteW              = modShell32.NewProc("ShellExecuteW")
 	procILCreateFromPathW          = modShell32.NewProc("ILCreateFromPathW")
@@ -123,10 +125,11 @@ var (
 	enumWindowMu       sync.Mutex
 	enumWindowOnce     sync.Once
 	enumWindowCallback uintptr
-	enumWindowState    struct {
-		targetPID  uint32
-		exactMatch uintptr
-		fallback   uintptr
+	enumWindowState struct {
+		targetPID   uint32
+		allowHidden bool
+		exactMatch  uintptr
+		fallback    uintptr
 	}
 )
 
@@ -206,6 +209,18 @@ func sideName(nearRight bool) string {
 
 // findMainWindowHandle 枚举当前进程的顶层可见窗口，优先匹配 Wails 主窗口类名。
 func findMainWindowHandle(targetPID uint32) uintptr {
+	return findProcessWindowHandle(targetPID, false)
+}
+
+// findOwnWailsWindowHandle 查找当前进程的 Wails 主窗口句柄，若窗口尚在启动未显示则回退匹配隐藏中的 wailsWindow。
+func findOwnWailsWindowHandle(targetPID uint32) uintptr {
+	if hwnd := findProcessWindowHandle(targetPID, false); hwnd != 0 {
+		return hwnd
+	}
+	return findProcessWindowHandle(targetPID, true)
+}
+
+func findProcessWindowHandle(targetPID uint32, allowHidden bool) uintptr {
 	enumWindowOnce.Do(func() {
 		enumWindowCallback = syscall.NewCallback(enumWindowsProc)
 	})
@@ -214,6 +229,7 @@ func findMainWindowHandle(targetPID uint32) uintptr {
 	defer enumWindowMu.Unlock()
 
 	enumWindowState.targetPID = targetPID
+	enumWindowState.allowHidden = allowHidden
 	enumWindowState.exactMatch = 0
 	enumWindowState.fallback = 0
 
@@ -221,13 +237,18 @@ func findMainWindowHandle(targetPID uint32) uintptr {
 	if enumWindowState.exactMatch != 0 {
 		return enumWindowState.exactMatch
 	}
+	if allowHidden {
+		return 0
+	}
 	return enumWindowState.fallback
 }
 
 func enumWindowsProc(hwnd uintptr, _ uintptr) uintptr {
-	visible, _, _ := procIsWindowVisible.Call(hwnd)
-	if visible == 0 {
-		return 1
+	if !enumWindowState.allowHidden {
+		visible, _, _ := procIsWindowVisible.Call(hwnd)
+		if visible == 0 {
+			return 1
+		}
 	}
 
 	var pid uint32
@@ -246,7 +267,7 @@ func enumWindowsProc(hwnd uintptr, _ uintptr) uintptr {
 		}
 	}
 
-	if enumWindowState.fallback == 0 {
+	if !enumWindowState.allowHidden && enumWindowState.fallback == 0 {
 		owner, _, _ := procGetWindow.Call(hwnd, gwOwner)
 		if owner == 0 {
 			var rc winRect
@@ -546,6 +567,15 @@ func AllowAnySetForeground() {
 	_, _, _ = procAllowSetForegroundWindow.Call(asfwAny)
 }
 
+// allowProcessSetForeground 允许指定 PID 的目标进程接管前台焦点，供跨窗口停靠标签后置前目标窗口。
+func allowProcessSetForeground(pid uint32) {
+	if pid == 0 {
+		AllowAnySetForeground()
+		return
+	}
+	_, _, _ = procAllowSetForegroundWindow.Call(uintptr(pid))
+}
+
 // AcquireRunningInstanceMutex 为当前稿纸进程创建共享运行态互斥体，返回启动前是否已有其他稿纸实例在运行及释放函数。
 func AcquireRunningInstanceMutex() (alreadyRunning bool, release func()) {
 	wasRunning := setup.IsAppRunning()
@@ -667,7 +697,18 @@ func bringMainWindowToFrontOS(keepAlwaysOnTop bool) {
 	if hwnd == 0 {
 		return
 	}
+	bringWindowHandleToFrontWithTopmost(hwnd, keepAlwaysOnTop)
+}
 
+// bringWindowHandleToFrontOS 将指定窗口（含跨进程同程序目标窗口）弹出至前台并保留其既有置顶状态。
+func bringWindowHandleToFrontOS(hwnd uintptr) {
+	if hwnd == 0 {
+		return
+	}
+	bringWindowHandleToFrontWithTopmost(hwnd, isWindowTopmost(hwnd))
+}
+
+func bringWindowHandleToFrontWithTopmost(hwnd uintptr, keepAlwaysOnTop bool) {
 	// AttachThreadInput 绑定当前 OS 线程，需锁定线程直至函数结束前成对解绑。
 	runtime.LockOSThread()
 	defer runtime.UnlockOSThread()
@@ -703,7 +744,71 @@ func bringMainWindowToFrontOS(keepAlwaysOnTop bool) {
 	procSetActiveWindow.Call(hwnd)
 }
 
-// positionMainWindowOS 将新拉起的拖出窗口按目标坐标夹紧至对应显示器工作区内，避免超出屏幕边界。
+// getWindowDPI 读取指定窗口的物理 DPI，不可用时回退系统 DPI 与 96。
+func getWindowDPI(hwnd uintptr) uint32 {
+	if hwnd != 0 && procGetDpiForWindow.Find() == nil {
+		if dpi, _, _ := procGetDpiForWindow.Call(hwnd); dpi > 0 {
+			return uint32(dpi)
+		}
+	}
+	if procGetDpiForSystem.Find() == nil {
+		if dpi, _, _ := procGetDpiForSystem.Call(); dpi > 0 {
+			return uint32(dpi)
+		}
+	}
+	return 96
+}
+
+// getWindowVisibleFrame 优先读取 DWM 可见边框，失败时回退 GetWindowRect。
+func getWindowVisibleFrame(hwnd uintptr) (winRect, bool) {
+	var frame winRect
+	hr, _, _ := procDwmGetWindowAttribute.Call(
+		hwnd,
+		dwmwaExtendedFrameBounds,
+		uintptr(unsafe.Pointer(&frame)),
+		unsafe.Sizeof(frame),
+	)
+	if hr == 0 && frame.Right > frame.Left && frame.Bottom > frame.Top {
+		return frame, true
+	}
+	if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&frame))); ok != 0 && frame.Right > frame.Left && frame.Bottom > frame.Top {
+		return frame, true
+	}
+	return winRect{}, false
+}
+
+// clampWindowPosToMonitorWorkArea 将窗口按指定物理坐标夹紧至锚点所在显示器的工作区内。
+func clampWindowPosToMonitorWorkArea(x, y, winW, winH, anchorX, anchorY int32) (int32, int32) {
+	workRc, ok := getMonitorWorkRectAtPoint(anchorX, anchorY)
+	if !ok {
+		workRc, ok = getMonitorWorkRectAtPoint(x, y)
+		if !ok {
+			return x, y
+		}
+	}
+	return clampWindowOrigin(x, y, winW, winH, workRc)
+}
+
+// clampPointToMonitorWorkArea 将目标起始点夹紧至光标所在显示器工作区，防止负偏移把新窗口误判到相邻显示器。
+func clampPointToMonitorWorkArea(x, y, anchorX, anchorY int32) (int32, int32) {
+	workRc, ok := getMonitorWorkRectAtPoint(anchorX, anchorY)
+	if !ok {
+		return x, y
+	}
+	if x < workRc.Left {
+		x = workRc.Left
+	} else if workRc.Right > workRc.Left && x >= workRc.Right {
+		x = workRc.Right - 1
+	}
+	if y < workRc.Top {
+		y = workRc.Top
+	} else if workRc.Bottom > workRc.Top && y >= workRc.Bottom {
+		y = workRc.Bottom - 1
+	}
+	return x, y
+}
+
+// positionMainWindowOS 将新拉起的拖出窗口按物理像素目标坐标夹紧至对应显示器工作区内，并在跨 DPI 缩放后二次校验边界。
 func positionMainWindowOS(targetX, targetY int) {
 	hwnd := findMainWindowHandle(uint32(os.Getpid()))
 	if hwnd == 0 {
@@ -733,6 +838,29 @@ func positionMainWindowOS(targetX, targetY int) {
 		0,
 		swpNoSize|swpNoZOrder|swpNoActivate,
 	)
+
+	// 跨不同 DPI 屏幕移动可能触发 WM_DPICHANGED 导致窗口尺寸变化，按最新尺寸再夹紧一次防止溢出屏幕。
+	var rcAfter winRect
+	if ok, _, _ := procGetWindowRect.Call(hwnd, uintptr(unsafe.Pointer(&rcAfter))); ok != 0 {
+		winW2 := rcAfter.Right - rcAfter.Left
+		winH2 := rcAfter.Bottom - rcAfter.Top
+		if winW2 != winW || winH2 != winH {
+			if workAfter, okWork := getMonitorWorkRect(hwnd); okWork {
+				clampedX2, clampedY2 := clampWindowOrigin(int32(targetX), int32(targetY), winW2, winH2, workAfter)
+				if clampedX2 != rcAfter.Left || clampedY2 != rcAfter.Top {
+					procSetWindowPos.Call(
+						hwnd,
+						0,
+						uintptr(clampedX2),
+						uintptr(clampedY2),
+						0,
+						0,
+						swpNoSize|swpNoZOrder|swpNoActivate,
+					)
+				}
+			}
+		}
+	}
 }
 
 func getMonitorWorkRectAtPoint(x, y int32) (winRect, bool) {

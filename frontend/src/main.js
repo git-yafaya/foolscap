@@ -46,9 +46,20 @@ const getViewState = (doc) => {
   return { cursor: ed.cursor, scrollTop: doc.reading ? rd.scrollTop : ed.scrollTop, readerPage: rd.readerPage }
 }
 const applyViewState = (doc, state) => { editor?.restoreViewState?.(doc, state); contentView?.restoreViewState?.(doc, state) }
-const files = createFiles({ workspace, platform, preferences, confirm: confirmDialog, notify: toast, getViewState, applyViewState })
 const drafts = createDrafts({ workspace, platform, preferences, notify: toast, session, getViewState, applyViewState })
 const annotations = createAnnotations({ workspace, platform, notify: toast })
+const files = createFiles({
+  workspace,
+  platform,
+  preferences,
+  confirm: confirmDialog,
+  notify: toast,
+  getViewState,
+  applyViewState,
+  onBeforeTabTransfer: () => annotations.flush(),
+  onTabAccepted: () => drafts.flush(),
+  onLastTabDocked: async () => { await annotations.flush(); await drafts.cleanup(); await platform.confirmClose() },
+})
 await guard(annotations.init)()
 
 const showReleaseNotes = (previousVersion = '') =>
@@ -73,6 +84,11 @@ const tabs = createTabs({
   canRevealInExplorer: platform.canRevealInExplorer,
   onDetachTab: guard((doc, pos) => files.detachTab(doc, pos)),
   canSpawnWindow: platform.canSpawnWindow,
+  onDragStart: (info) => platform.startTabDrag(info),
+  onDragDetached: (detached) => platform.setTabDragDetached(detached),
+  onDragCancel: ({ detached }) => platform.endTabDrag({ detached, cancel: true, isSingleDocSource: false, draftJson: '' }),
+  onDragEndInBar: () => platform.endTabDrag({ detached: false, cancel: false, isSingleDocSource: false, draftJson: '' }),
+  onCompleteTabDrag: guard((doc) => files.completeTabDrag(doc)),
   getShortcutHint,
 })
 const statusbar = createStatusbar({
@@ -179,6 +195,12 @@ preferences.subscribe(({ tabMode, keybindings }) => {
 
 await drafts.restore()
 platform.onOpenPaths(guard(async (paths) => { await files.openPaths(paths); if (!workspace.active?.reading) editor.focus() }))
+platform.onTabDragHover((info) => tabs.setDropHover(info))
+platform.onAcceptTab(guard(async ({ token, draftJson, clientX }) => {
+  const index = tabs.getDropInsertIndex(clientX)
+  tabs.setDropHover({ active: false, clientX: 0 })
+  if (await files.acceptDroppedTab({ token, draftJson, index }) && !workspace.active?.reading) editor.focus()
+}))
 await guard(files.openStartup)()
 if (preferences.get('tabMode') === 'single' && workspace.docs.length > 1 && platform.canSpawnWindow()) await guard(() => files.setTabMode('single'))()
 if (!session.isSecondary) {

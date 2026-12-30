@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { Text } from '@codemirror/state'
+import { createAnnotations } from '../src/app/annotations.js'
 import { createCommands } from '../src/app/commands.js'
 import { createDrafts } from '../src/app/drafts.js'
 import { createFiles } from '../src/app/files.js'
@@ -8,6 +9,7 @@ import { loadPreferences } from '../src/app/preferences.js'
 import { isDirty, toDraft } from '../src/core/document.js'
 import { encode } from '../src/core/encoding.js'
 import { createWorkspace } from '../src/core/workspace.js'
+import * as platform from '../src/platform.js'
 import { closeMenu } from '../src/ui/menu.js'
 import { createMainMenu } from '../src/views/main-menu.js'
 import { createTabs } from '../src/views/tabs.js'
@@ -1123,4 +1125,725 @@ test('#46 超过 1600 万字符的未保存交接文档：崩溃前保留交接�
     assert.equal(await drafts.flush(), true)
     assert.deepEqual(acked, [token], '存盘后草稿落盘成功，立即清理交接文件')
   }
+})
+
+test('platform 实时标签拖拽与跨窗口停靠契约：浏览器回退与 Wails Go 桥接及取消订阅', async () => {
+  const prevWin = globalThis.window
+  try {
+    delete globalThis.window
+    assert.equal(await platform.startTabDrag({ title: 'a.md' }), false)
+    assert.deepEqual(await platform.setTabDragDetached(true), { hasTarget: false })
+    assert.deepEqual(await platform.endTabDrag({ detached: true, cancel: false }), { action: 'none' })
+    const noopOffHover = platform.onTabDragHover(() => {})
+    const noopOffAccept = platform.onAcceptTab(() => {})
+    assert.equal(typeof noopOffHover, 'function')
+    assert.equal(typeof noopOffAccept, 'function')
+    noopOffHover()
+    noopOffAccept()
+
+    const calls = []
+    const events = new Map()
+    const unsubscribed = []
+    globalThis.window = {
+      go: {
+        desktop: {
+          App: {
+            StartTabDrag: async (info) => { calls.push(['start', info]) },
+            SetTabDragDetached: async (detached) => {
+              calls.push(['detached', detached])
+              return { hasTarget: detached }
+            },
+            EndTabDrag: async (req) => {
+              calls.push(['end', req])
+              return { action: req.cancel ? 'none' : 'docked' }
+            },
+          },
+        },
+      },
+      runtime: {
+        EventsOn: (name, cb) => {
+          events.set(name, cb)
+          return () => {
+            unsubscribed.push(name)
+            events.delete(name)
+          }
+        },
+      },
+    }
+
+    assert.equal(
+      await platform.startTabDrag({
+        title: 'notes.md',
+        dirty: true,
+        grabOffsetX: 32.4,
+        grabOffsetY: 14.6,
+        tabWidth: 160.2,
+        paperHex: '#f3f6f1',
+        inkHex: '#1d2b2a',
+        accentHex: '#2f7a5c',
+      }),
+      true,
+    )
+    assert.deepEqual(calls[0], [
+      'start',
+      {
+        title: 'notes.md',
+        dirty: true,
+        grabOffsetX: 32,
+        grabOffsetY: 15,
+        tabWidth: 160,
+        paperHex: '#f3f6f1',
+        inkHex: '#1d2b2a',
+        accentHex: '#2f7a5c',
+      },
+    ])
+    assert.deepEqual(await platform.setTabDragDetached(1), { hasTarget: true })
+    assert.deepEqual(
+      await platform.endTabDrag({ detached: true, cancel: false, isSingleDocSource: true, draftJson: '{"name":"notes.md"}' }),
+      { action: 'docked' },
+    )
+    assert.deepEqual(calls[2], [
+      'end',
+      { detached: true, cancel: false, isSingleDocSource: true, draftJson: '{"name":"notes.md"}' },
+    ])
+
+    const hovers = []
+    const accepted = []
+    const offHover = platform.onTabDragHover((info) => hovers.push(info))
+    const offAccept = platform.onAcceptTab((info) => accepted.push(info))
+
+    events.get('foolscap:tab-drag-hover')({ active: true, clientX: 245 })
+    events.get('foolscap:tab-drag-hover')({ active: false, clientX: 0 })
+    events.get('foolscap:accept-tab')({ token: ' 0123456789abcdef0123456789abcdef ', draftJson: '{"name":"a.md"}', clientX: 180 })
+    events.get('foolscap:accept-tab')({ token: 'fedcba9876543210fedcba9876543210', draftJson: '{"name":"b.md"}' })
+
+    assert.deepEqual(hovers, [
+      { active: true, clientX: 245 },
+      { active: false, clientX: 0 },
+    ])
+    assert.deepEqual(accepted, [
+      { token: '0123456789abcdef0123456789abcdef', draftJson: '{"name":"a.md"}', clientX: 180 },
+      { token: 'fedcba9876543210fedcba9876543210', draftJson: '{"name":"b.md"}', clientX: null },
+    ])
+
+    offHover()
+    offAccept()
+    assert.deepEqual(unsubscribed, ['foolscap:tab-drag-hover', 'foolscap:accept-tab'])
+  } finally {
+    if (prevWin === undefined) delete globalThis.window
+    else globalThis.window = prevWin
+  }
+})
+
+test('workspace.add({ index }) 精确按插槽插入、越界钳制与零选项向后兼容', () => {
+  const ws = createWorkspace()
+  const added = []
+  ws.on('add', (doc, meta) => added.push([doc.name, meta.index]))
+
+  const mk = (name) => ({ name, path: null, content: Text.empty, encoding: 'utf-8', eol: '\n', saved: null })
+  const a = mk('a.md')
+  const b = mk('b.md')
+  const c = mk('c.md')
+  const d = mk('d.md')
+  const e = mk('e.md')
+
+  ws.add(a)
+  ws.add(b, null)
+  ws.add(c, { index: 1 })
+  ws.add(d, { index: -10 })
+  ws.add(e, { index: 99 })
+
+  assert.deepEqual(ws.docs.map((doc) => doc.name), ['d.md', 'a.md', 'c.md', 'b.md', 'e.md'])
+  assert.deepEqual(added, [
+    ['a.md', 0],
+    ['b.md', 1],
+    ['c.md', 1],
+    ['d.md', 0],
+    ['e.md', 4],
+  ])
+})
+
+test('createTabs 实时拖拽跟手位、1 标签跨窗口拖出、Escape/pointercancel 取消与目标插入线定位', async () => {
+  const prevWin = globalThis.window
+  const prevDoc = globalThis.document
+  const prevEl = globalThis.Element
+  const prevRaf = globalThis.requestAnimationFrame
+  const prevW = globalThis.innerWidth
+  const prevH = globalThis.innerHeight
+
+  class DragFakeNode {
+    constructor(tag) {
+      this.tagName = tag.toUpperCase()
+      this.id = ''
+      this.className = ''
+      this.textContent = ''
+      this.innerHTML = ''
+      this.title = ''
+      this.hidden = false
+      this.disabled = false
+      this.children = []
+      this.parentElement = null
+      this.dataset = {}
+      this.attrs = new Map()
+      this.style = {
+        transform: '',
+        _props: new Map(),
+        setProperty(k, v) { this._props.set(k, String(v)) },
+        getPropertyValue(k) { return this._props.get(k) ?? '' },
+      }
+      this._rect = { left: 0, top: 0, right: 120, bottom: 42, width: 120, height: 42 }
+      this.offsetLeft = 0
+      this.offsetWidth = 120
+      this.offsetHeight = 36
+      this.scrollWidth = 360
+      this.clientWidth = 360
+      this.scrollLeft = 0
+      this.classList = {
+        add: (...names) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean))
+          names.forEach((n) => set.add(n))
+          this.className = [...set].join(' ')
+        },
+        remove: (...names) => {
+          const set = new Set(this.className.split(/\s+/).filter(Boolean))
+          names.forEach((n) => set.delete(n))
+          this.className = [...set].join(' ')
+        },
+        toggle: (name, force) => {
+          const has = this.className.split(/\s+/).includes(name)
+          const next = force === undefined ? !has : Boolean(force)
+          if (next) this.classList.add(name)
+          else this.classList.remove(name)
+          return next
+        },
+        contains: (name) => this.className.split(/\s+/).includes(name),
+      }
+    }
+    setAttribute(k, v) { this.attrs.set(k, String(v)) }
+    getAttribute(k) { return this.attrs.get(k) ?? null }
+    removeAttribute(k) { this.attrs.delete(k) }
+    append(...nodes) {
+      for (const n of nodes) {
+        if (typeof n === 'string') continue
+        n.parentElement?.removeChild(n)
+        n.parentElement = this
+        this.children.push(n)
+      }
+    }
+    insertBefore(node, ref) {
+      node.parentElement?.removeChild(node)
+      node.parentElement = this
+      const idx = ref ? this.children.indexOf(ref) : -1
+      if (idx < 0) this.children.push(node)
+      else this.children.splice(idx, 0, node)
+    }
+    removeChild(node) {
+      const i = this.children.indexOf(node)
+      if (i >= 0) this.children.splice(i, 1)
+      node.parentElement = null
+    }
+    remove() { this.parentElement?.removeChild(this) }
+    matches(sel) {
+      return sel.split(',').some((part) => {
+        const s = part.trim()
+        if (s.startsWith('.')) return this.classList.contains(s.slice(1))
+        if (s.startsWith('#')) return this.id === s.slice(1)
+        return this.tagName === s.toUpperCase()
+      })
+    }
+    closest(sel) {
+      for (let cur = this; cur; cur = cur.parentElement) if (cur.matches(sel)) return cur
+      return null
+    }
+    querySelectorAll(sel) {
+      const out = []
+      const walk = (n) => {
+        for (const c of n.children) {
+          if (c.matches(sel)) out.push(c)
+          walk(c)
+        }
+      }
+      walk(this)
+      return out
+    }
+    querySelector(sel) { return this.querySelectorAll(sel)[0] ?? null }
+    getBoundingClientRect() { return this._rect }
+    scrollIntoView() {}
+  }
+
+  const winListeners = new Map()
+  const body = new DragFakeNode('body')
+  const titlebar = new DragFakeNode('header')
+  titlebar.className = 'titlebar'
+  titlebar._rect = { left: 0, top: 0, right: 1000, bottom: 42, width: 1000, height: 42 }
+  const tabsBar = new DragFakeNode('nav')
+  tabsBar.id = 'tabs'
+  tabsBar.className = 'tabs'
+  tabsBar._rect = { left: 70, top: 6, right: 310, bottom: 42, width: 240, height: 36 }
+  const indicator = new DragFakeNode('span')
+  indicator.className = 'indicator'
+  tabsBar.append(indicator)
+  const newBtn = new DragFakeNode('button')
+  newBtn.id = 'new'
+  const docTitle = new DragFakeNode('div')
+  docTitle.id = 'doc-title'
+  docTitle.hidden = true
+  titlebar.append(tabsBar, newBtn, docTitle)
+  body.append(titlebar)
+
+  const rootStyleProps = new Map([
+    ['--paper', 'light-dark(#f3f6f1, #171d1c)'],
+    ['--ink', 'light-dark(#1d2b2a, #dbe4df)'],
+    ['--accent', 'light-dark(#2f7a5c, #56bb8e)'],
+  ])
+  const docEl = {
+    clientWidth: 1000,
+    clientHeight: 700,
+    dataset: { theme: 'dark', palette: 'foolscap' },
+    style: { getPropertyValue: (k) => rootStyleProps.get(k) ?? '' },
+  }
+  const fakeDoc = {
+    body,
+    title: '',
+    documentElement: docEl,
+    createElement: (tag) => new DragFakeNode(tag),
+    getElementById: (id) => ({ tabs: tabsBar, new: newBtn, 'doc-title': docTitle }[id] ?? null),
+    querySelector: (sel) => body.querySelector(sel),
+    querySelectorAll: (sel) => body.querySelectorAll(sel),
+  }
+  const fakeWin = {
+    innerWidth: 1000,
+    innerHeight: 700,
+    getComputedStyle: () => ({ getPropertyValue: (k) => rootStyleProps.get(k) ?? '' }),
+    matchMedia: () => ({ matches: false }),
+    addEventListener: (type, fn) => { (winListeners.get(type) ?? winListeners.set(type, new Set()).get(type)).add(fn) },
+    removeEventListener: (type, fn) => { winListeners.get(type)?.delete(fn) },
+  }
+  const emitWin = (type, event) => { for (const fn of [...(winListeners.get(type) ?? [])]) fn(event) }
+  const flushMicrotasks = () => new Promise((resolve) => setTimeout(resolve, 0))
+
+  globalThis.window = fakeWin
+  globalThis.document = fakeDoc
+  globalThis.Element = DragFakeNode
+  globalThis.requestAnimationFrame = (cb) => cb()
+  globalThis.innerWidth = 1000
+  globalThis.innerHeight = 700
+
+  try {
+    const workspace = createWorkspace()
+    const dragEvents = []
+    const tabs = createTabs({
+      workspace,
+      onClose: () => {},
+      canSpawnWindow: () => true,
+      onDragStart: (info) => { dragEvents.push(['start', info]) },
+      onDragDetached: (d) => { dragEvents.push(['detached', d]) },
+      onDragCancel: (info) => { dragEvents.push(['cancel', info]) },
+      onDragEndInBar: () => { dragEvents.push(['endInBar']) },
+      onCompleteTabDrag: (doc) => { dragEvents.push(['complete', doc.name]) },
+    })
+
+    const syncRects = () => {
+      const nodes = tabsBar.querySelectorAll('.tab')
+      nodes.forEach((node, idx) => {
+        const left = 70 + idx * 120
+        node.offsetLeft = idx * 120
+        node.offsetWidth = 120
+        node._rect = { left, top: 6, right: left + 120, bottom: 42, width: 120, height: 36 }
+      })
+      tabsBar._rect = { left: 70, top: 6, right: 70 + nodes.length * 120, bottom: 42, width: nodes.length * 120, height: 36 }
+    }
+    workspace.on('reorder', syncRects)
+
+    const doc1 = {
+      name: 'one.md',
+      path: 'C:\\docs\\one.md',
+      encoding: 'utf-8',
+      eol: '\n',
+      content: Text.of(['1']),
+      saved: null, // dirty
+    }
+    workspace.add(doc1)
+    workspace.activate(doc1)
+    syncRects()
+
+    // 1. 单标签在多标签模式下也可拖拽：横向拖出 #tabs (>=26px) 触发 detached，移回栏内取消，再拖出松手触发 complete
+    const tab1 = tabsBar.querySelectorAll('.tab')[0]
+    tab1.onpointerdown({ button: 0, clientX: 110, clientY: 20, pointerId: 1, target: tab1 })
+    emitWin('pointermove', { clientX: 114, clientY: 20 }) // <= 5px 不触发
+    assert.equal(tab1.classList.contains('dragging'), false)
+    emitWin('pointermove', { clientX: 125, clientY: 20 }) // +15px > 5px -> 开始拖拽并跟手平移
+    assert.equal(tab1.classList.contains('dragging'), true)
+    assert.equal(tab1.style.transform, 'translateX(15px)')
+    // 横向拖出 1-tab #tabs 右边缘 (190 + 26 = 216) -> 脱离并清零 translateX
+    emitWin('pointermove', { clientX: 225, clientY: 20 })
+    assert.equal(tab1.classList.contains('detaching'), true)
+    assert.equal(tab1.style.transform, '')
+    // 移回 #tabs 内部 -> 退出 detaching 并恢复跟手位移
+    emitWin('pointermove', { clientX: 130, clientY: 22 })
+    assert.equal(tab1.classList.contains('detaching'), false)
+    assert.equal(tab1.style.transform, 'translateX(20px)')
+    // 垂向拖出 >= 26px (42 + 26 = 68) 并松手 -> 触发 onCompleteTabDrag
+    emitWin('pointermove', { clientX: 130, clientY: 70 })
+    assert.equal(tab1.classList.contains('detaching'), true)
+    emitWin('pointerup', { type: 'pointerup', clientX: 130, clientY: 70 })
+    await flushMicrotasks()
+
+    assert.equal(tab1.classList.contains('dragging'), false)
+    assert.equal(tab1.classList.contains('detaching'), false)
+    assert.equal(tab1.style.transform, '')
+    assert.deepEqual(dragEvents[0], [
+      'start',
+      {
+        title: 'one.md',
+        dirty: true,
+        grabOffsetX: 40,
+        grabOffsetY: 14,
+        tabWidth: 120,
+        paperHex: '#171d1c',
+        inkHex: '#dbe4df',
+        accentHex: '#56bb8e',
+      },
+    ])
+    assert.deepEqual(dragEvents.slice(1), [
+      ['detached', true],
+      ['detached', false],
+      ['detached', true],
+      ['complete', 'one.md'],
+    ])
+
+    // 2. 双标签栏内重排：跨越邻居中心触发 workspace.move 且平滑修正 anchorX，栏内松手调用 onDragEndInBar
+    dragEvents.length = 0
+    const doc2 = {
+      name: 'two.md',
+      path: 'C:\\docs\\two.md',
+      encoding: 'utf-8',
+      eol: '\n',
+      content: Text.of(['2']),
+      saved: { content: Text.of(['2']), encoding: 'utf-8', eol: '\n' },
+    }
+    workspace.add(doc2)
+    syncRects()
+
+    const firstTab = tabsBar.querySelectorAll('.tab')[0]
+    firstTab.onpointerdown({ button: 0, clientX: 110, clientY: 20, pointerId: 2, target: firstTab })
+    // two.md 位于 [190..310]，中点 250；拖到 260 触发换位，firstTab 槽位右移 +120px，dx 应从 +150 修正为 +30（零跳动）
+    emitWin('pointermove', { clientX: 260, clientY: 20 })
+    assert.deepEqual(workspace.docs.map((d) => d.name), ['two.md', 'one.md'])
+    assert.equal(firstTab.style.transform, 'translateX(30px)')
+    emitWin('pointerup', { type: 'pointerup', clientX: 260, clientY: 20 })
+    await flushMicrotasks()
+    assert.equal(firstTab.style.transform, '')
+    assert.deepEqual(dragEvents.map((e) => e[0]), ['start', 'endInBar'])
+
+    // 3. Escape 与 pointercancel 立即清理样式并触发 onDragCancel({ detached })
+    dragEvents.length = 0
+    firstTab.onpointerdown({ button: 0, clientX: 230, clientY: 20, pointerId: 3, target: firstTab })
+    emitWin('pointermove', { clientX: 230, clientY: 80 }) // detaching = true
+    let escapedPrevented = false
+    emitWin('keydown', { key: 'Escape', preventDefault: () => { escapedPrevented = true }, stopPropagation: () => {} })
+    await flushMicrotasks()
+    assert.equal(escapedPrevented, true)
+    assert.equal(firstTab.classList.contains('dragging'), false)
+    assert.equal(firstTab.classList.contains('detaching'), false)
+    assert.deepEqual(dragEvents.at(-1), ['cancel', { detached: true }])
+
+    dragEvents.length = 0
+    firstTab.onpointerdown({ button: 0, clientX: 230, clientY: 20, pointerId: 4, target: firstTab })
+    emitWin('pointermove', { clientX: 245, clientY: 20 }) // in-bar dragging
+    emitWin('pointercancel', { type: 'pointercancel' })
+    await flushMicrotasks()
+    assert.equal(firstTab.classList.contains('dragging'), false)
+    assert.equal(firstTab.style.transform, '')
+    assert.deepEqual(dragEvents.at(-1), ['cancel', { detached: false }])
+
+    // 4. 目标窗口插入线指示器 setDropHover & getDropInsertIndex（[70..190], [190..310] -> 中点 130, 250）
+    syncRects()
+    const dropIndicator = tabsBar.querySelector('.tab-drop-indicator')
+    assert.ok(dropIndicator)
+    assert.equal(dropIndicator.hidden, true)
+
+    assert.equal(tabs.getDropInsertIndex(100), 0)
+    assert.equal(tabs.getDropInsertIndex(180), 1)
+    assert.equal(tabs.getDropInsertIndex(290), 2)
+    assert.equal(tabs.getDropInsertIndex(null), 2)
+
+    tabs.setDropHover({ active: true, clientX: 100 })
+    assert.equal(dropIndicator.hidden, false)
+    assert.equal(dropIndicator.dataset.index, '0')
+    assert.equal(dropIndicator.style.transform, 'translateX(0px)')
+    assert.equal(tabsBar.classList.contains('drop-target-active'), true)
+
+    tabs.setDropHover({ active: true, clientX: 180 })
+    assert.equal(dropIndicator.dataset.index, '1')
+    assert.equal(dropIndicator.style.transform, 'translateX(119px)')
+
+    tabs.setDropHover({ active: true, clientX: 290 })
+    assert.equal(dropIndicator.dataset.index, '2')
+    assert.equal(dropIndicator.style.transform, 'translateX(238px)')
+
+    tabs.setDropHover({ active: false, clientX: 0 })
+    assert.equal(dropIndicator.hidden, true)
+    assert.equal(tabsBar.classList.contains('drop-target-active'), false)
+
+    // 5. 单标签模式下禁用拖拽并拒绝激活 drop hover
+    tabs.setTabMode('single')
+    tabs.setDropHover({ active: true, clientX: 100 })
+    assert.equal(dropIndicator.hidden, true)
+    dragEvents.length = 0
+    firstTab.onpointerdown({ button: 0, clientX: 230, clientY: 20, pointerId: 5, target: firstTab })
+    emitWin('pointermove', { clientX: 230, clientY: 100 })
+    emitWin('pointerup', { type: 'pointerup', clientX: 230, clientY: 100 })
+    await flushMicrotasks()
+    assert.deepEqual(dragEvents, [])
+  } finally {
+    globalThis.window = prevWin
+    globalThis.document = prevDoc
+    globalThis.Element = prevEl
+    globalThis.requestAnimationFrame = prevRaf
+    globalThis.innerWidth = prevW
+    globalThis.innerHeight = prevH
+  }
+})
+
+test('createFiles.completeTabDrag：超大脏文档拦截、moved_self 保留、单标签停靠无提示清草稿关窗与多标签移除', async () => {
+  const fileA = makeFile('a.md', '# A')
+  const fileB = makeFile('b.md', '# B')
+  const mock = createDesktopMock({ diskFiles: [fileA, fileB] })
+  const endRequests = []
+  let nextAction = 'none'
+  let closeConfirmed = 0
+  let dockClosed = 0
+  mock.platform.endTabDrag = async (req) => {
+    endRequests.push(req)
+    return { action: nextAction }
+  }
+  mock.platform.confirmClose = async () => { closeConfirmed++ }
+
+  const preferences = await loadPreferences({ platform: mock.platform, onError: assert.fail })
+
+  // 1. 超过 1600 万字符的未保存文档禁止跨窗口拖拽，立即取消并 toast 提示
+  {
+    const ws = createWorkspace()
+    const files = createFiles({
+      workspace: ws,
+      platform: mock.platform,
+      preferences,
+      notify: (m) => mock.notices.push(m),
+    })
+    ws.addBlank()
+    const huge = ws.active
+    huge.content = { length: 16_000_001, eq: () => false, toString: () => { throw new Error('不应序列化超大脏文档') } }
+    huge.saved = null
+    const res = await files.completeTabDrag(huge)
+    assert.deepEqual(res, { action: 'none' })
+    assert.equal(endRequests.at(-1).cancel, true)
+    assert.equal(endRequests.at(-1).draftJson, '')
+    assert.ok(mock.notices.some((m) => m.includes('超大未保存文档暂不支持跨窗口拖拽')))
+    assert.equal(ws.docs.length, 1)
+  }
+
+  // 2. 1 标签窗口：moved_self 保持文档不变；docked 时调用 onLastTabDocked（清理草稿 + confirmClose），不补空白页
+  {
+    const ws = createWorkspace()
+    const drafts = createDrafts({
+      workspace: ws,
+      platform: mock.platform,
+      preferences,
+      notify: () => {},
+      session: { isSecondary: true, sessionId: 'sec_drag', handoffDraft: '' },
+    })
+    const files = createFiles({
+      workspace: ws,
+      platform: mock.platform,
+      preferences,
+      notify: () => {},
+      onLastTabDocked: async () => {
+        dockClosed++
+        await drafts.cleanup()
+        await mock.platform.confirmClose()
+      },
+    })
+    files.openLoaded([fileA])
+    ws.update(ws.active, { content: Text.of(['# A 拖回前未保存改动']) })
+    await drafts.flush()
+    assert.ok(mock.storage.has('drafts_sec_drag'))
+
+    // 2a. moved_self
+    nextAction = 'moved_self'
+    const movedRes = await files.completeTabDrag(ws.active)
+    assert.deepEqual(movedRes, { action: 'moved_self' })
+    assert.equal(endRequests.at(-1).isSingleDocSource, true)
+    assert.equal(ws.docs.length, 1)
+    assert.equal(closeConfirmed, 0)
+
+    // 2b. docked -> 清理独立草稿并绕过未保存弹窗直接关闭窗口
+    nextAction = 'docked'
+    const dockedRes = await files.completeTabDrag(ws.active)
+    assert.deepEqual(dockedRes, { action: 'docked' })
+    assert.equal(dockClosed, 1)
+    assert.equal(closeConfirmed, 1)
+    assert.equal(mock.storage.has('drafts_sec_drag'), false, '单标签停靠关闭前应清理当前窗口草稿')
+    assert.equal(ws.docs.length, 1, '不应调用 workspace.remove 触发补空白页写脏主草稿')
+    assert.equal(ws.docs[0].name, 'a.md')
+  }
+
+  // 3. 多标签窗口：torn_off 与 docked 均移除源标签；等待期间发生编辑则保留原标签
+  {
+    const ws = createWorkspace()
+    const notices = []
+    const files = createFiles({
+      workspace: ws,
+      platform: mock.platform,
+      preferences,
+      notify: (m) => notices.push(m),
+    })
+    files.openLoaded([fileA, fileB])
+    nextAction = 'torn_off'
+    const torn = await files.completeTabDrag(ws.docs[1])
+    assert.deepEqual(torn, { action: 'torn_off' })
+    assert.equal(endRequests.at(-1).isSingleDocSource, false)
+    assert.deepEqual(ws.docs.map((d) => d.name), ['a.md'])
+
+    files.openLoaded([fileB])
+    let releaseEnd
+    mock.platform.endTabDrag = async (req) => {
+      endRequests.push(req)
+      await new Promise((resolve) => { releaseEnd = resolve })
+      return { action: 'docked' }
+    }
+    const targetDoc = ws.docs.find((d) => d.name === 'b.md')
+    const p = files.completeTabDrag(targetDoc)
+    ws.update(targetDoc, { content: Text.of(['# B 移出中途输入']) })
+    releaseEnd()
+    const kept = await p
+    assert.deepEqual(kept, { action: 'kept_modified' })
+    assert.ok(ws.docs.includes(targetDoc))
+    assert.ok(notices.some((m) => m.includes('保留原标签')))
+  }
+})
+
+test('createFiles.acceptDroppedTab：按插槽恢复磁盘文件/草稿红笔与视图位置，及同路径干净/脏/双脏合并策略', async () => {
+  const fileA = makeFile('a.md', '# A 磁盘正文\n第二行')
+  const fileB = makeFile('b.md', '# B 磁盘正文')
+  const fileC = makeFile('c.md', '# C 磁盘正文')
+  const mock = createDesktopMock({ diskFiles: [fileA, fileB, fileC] })
+  const acked = []
+  const appliedViews = []
+  const notices = []
+  mock.platform.ackHandoff = async (token) => { acked.push(token) }
+
+  const preferences = await loadPreferences({ platform: mock.platform, onError: assert.fail })
+  const ws = createWorkspace()
+  const annotations = createAnnotations({ workspace: ws, platform: mock.platform, notify: () => {} })
+  await annotations.init()
+  const files = createFiles({
+    workspace: ws,
+    platform: mock.platform,
+    preferences,
+    notify: (m) => notices.push(m),
+    applyViewState: (doc, state) => appliedViews.push({ name: doc.name, ...state }),
+  })
+
+  files.openLoaded([fileA, fileC])
+
+  // 1. 干净有路径文件（omitCleanText -> text:""）按指定 index=1 重读磁盘并恢复阅读状态与视图位置
+  const cleanPayload = JSON.stringify({
+    name: 'b.md',
+    path: fileB.path,
+    modTime: fileB.modTime,
+    encoding: 'utf-8',
+    encodingPinned: false,
+    eol: '\n',
+    language: 'Markdown',
+    languagePinned: false,
+    reading: true,
+    text: '',
+    dirty: false,
+    cursor: 7,
+    scrollTop: 210,
+    readerPage: 2,
+  })
+  assert.equal(await files.acceptDroppedTab({ token: 'tok-clean-1', draftJson: cleanPayload, index: 1 }), true)
+  assert.deepEqual(ws.docs.map((d) => d.name), ['a.md', 'b.md', 'c.md'])
+  assert.equal(ws.active.name, 'b.md')
+  assert.equal(ws.active.content.toString(), '# B 磁盘正文')
+  assert.equal(ws.active.reading, true)
+  assert.deepEqual(appliedViews.at(-1), { name: 'b.md', cursor: 7, scrollTop: 210, readerPage: 2 })
+  assert.equal(acked.at(-1), 'tok-clean-1')
+
+  // 2. 未存盘草稿携带未保存正文与 draftAnnotations 拖入 index=0 -> 完整恢复并同步红笔标注
+  const draftPayload = JSON.stringify({
+    name: '未命名',
+    path: null,
+    encoding: 'utf-8',
+    eol: '\n',
+    language: 'Markdown',
+    reading: false,
+    text: '这是一段带有红笔批注的草稿文字',
+    dirty: true,
+    cursor: 4,
+    scrollTop: 50,
+    readerPage: 0,
+    annotations: [
+      { id: 'rp-1', from: 4, to: 8, quote: '带有红笔', prefix: '这是一段', suffix: '批注的草', kind: 'note', replacement: '', note: '核对措辞', createdAt: 1000 },
+    ],
+  })
+  assert.equal(await files.acceptDroppedTab({ token: 'tok-draft-2', draftJson: draftPayload, index: 0 }), true)
+  assert.equal(ws.docs[0].name, '未命名')
+  assert.equal(ws.active, ws.docs[0])
+  assert.equal(ws.active.content.toString(), '这是一段带有红笔批注的草稿文字')
+  assert.equal(annotations.forDoc(ws.active).length, 1)
+  assert.equal(annotations.forDoc(ws.active)[0].note, '核对措辞')
+  assert.equal(acked.at(-1), 'tok-draft-2')
+
+  // 3. 同路径冲突 A：目标已打开干净 a.md，拖入干净 a.md -> 移动到指定位置并激活，不重复建标签
+  const dupClean = JSON.stringify({ name: 'a.md', path: fileA.path, encoding: 'utf-8', eol: '\n', text: '', dirty: false })
+  const countBefore = ws.docs.length
+  assert.equal(await files.acceptDroppedTab({ token: 'tok-same-clean', draftJson: dupClean, index: 4 }), true)
+  assert.equal(ws.docs.length, countBefore)
+  assert.equal(ws.active.name, 'a.md')
+  assert.equal(ws.docs.at(-1).name, 'a.md')
+  assert.equal(acked.at(-1), 'tok-same-clean')
+
+  // 4. 同路径冲突 B：目标干净 c.md，拖入脏 c.md -> 通过 workspace.update 同步脏内容与视图位置
+  const dupDirtyOntoClean = JSON.stringify({
+    name: 'c.md',
+    path: fileC.path,
+    encoding: 'utf-8',
+    eol: '\n',
+    text: '# C 来自另一窗口的未保存编辑',
+    dirty: true,
+    cursor: 9,
+    scrollTop: 120,
+    readerPage: 0,
+  })
+  assert.equal(await files.acceptDroppedTab({ token: 'tok-dirty-onto-clean', draftJson: dupDirtyOntoClean, index: 0 }), true)
+  assert.equal(ws.docs.length, countBefore)
+  assert.equal(ws.docs[0].name, 'c.md')
+  assert.equal(ws.active.name, 'c.md')
+  assert.equal(ws.active.content.toString(), '# C 来自另一窗口的未保存编辑')
+  assert.equal(isDirty(ws.active), true)
+  assert.deepEqual(appliedViews.at(-1), { name: 'c.md', cursor: 9, scrollTop: 120, readerPage: 0 })
+  assert.equal(acked.at(-1), 'tok-dirty-onto-clean')
+
+  // 5. 同路径冲突 C：目标 c.md 已脏，再次拖入脏 c.md -> 保留为独立标签页且双方标记 overwrittenByOtherTab，不丢任何修改
+  const dupBothDirty = JSON.stringify({
+    name: 'c.md',
+    path: fileC.path,
+    encoding: 'utf-8',
+    eol: '\n',
+    text: '# C 第二份独立未保存编辑',
+    dirty: true,
+  })
+  assert.equal(await files.acceptDroppedTab({ token: 'tok-both-dirty', draftJson: dupBothDirty, index: 1 }), true)
+  assert.equal(ws.docs.length, countBefore + 1)
+  const cTabs = ws.docs.filter((d) => d.name === 'c.md')
+  assert.equal(cTabs.length, 2)
+  assert.equal(cTabs[0].content.toString(), '# C 来自另一窗口的未保存编辑')
+  assert.equal(cTabs[1].content.toString(), '# C 第二份独立未保存编辑')
+  assert.equal(cTabs[0].overwrittenByOtherTab, true)
+  assert.equal(cTabs[1].overwrittenByOtherTab, true)
+  assert.ok(notices.some((m) => m.includes('独立标签页')))
+  assert.equal(acked.at(-1), 'tok-both-dirty')
 })

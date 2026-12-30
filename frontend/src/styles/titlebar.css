@@ -12,14 +12,19 @@
 .titlebar .spacer { min-width: 24px; }
 
 .tabs { position: relative; display: flex; align-self: stretch; align-items: flex-end; min-width: 0; overflow-x: auto; scrollbar-width: none; mask-image: linear-gradient(to right, transparent, #000 var(--fade-left, 0px), #000 calc(100% - var(--fade-right, 0px)), transparent); }
+.tabs.drop-target-active { border-radius: 8px 8px 0 0; background: color-mix(in oklab, transparent, var(--accent) 10%); }
 .indicator { position: absolute; left: 0; }
 .indicator.sliding { transition: transform var(--ease), width var(--ease); }
 .tabs .indicator { bottom: 0; height: 36px; border-radius: 8px 8px 0 0; background: var(--paper); }
+.tabs.dragging-active .indicator { opacity: 0; }
+.tab-drop-indicator { position: absolute; bottom: 4px; left: 0; z-index: 5; width: 2px; height: 28px; border-radius: 2px; background: var(--accent); box-shadow: 0 0 0 1px color-mix(in oklab, transparent, var(--paper) 65%), 0 0 8px color-mix(in oklab, transparent, var(--accent) 45%); pointer-events: none; }
+.tab-drop-indicator::before { position: absolute; top: -3px; left: -2px; width: 6px; height: 6px; border-radius: 50%; background: var(--accent); content: ''; }
 
 .tab { position: relative; display: flex; flex: 0 0 auto; align-items: center; height: 36px; max-width: 220px; padding-right: 6px; color: var(--muted); }
 .tab:hover, .tab:has([aria-current]) { color: var(--ink); }
-.tab.dragging { z-index: 2; border-radius: 8px 8px 0 0; background: color-mix(in oklab, var(--paper), var(--ink) 6%); opacity: 0.92; cursor: grabbing; }
-.tab.detaching { z-index: 3; border: 1px dashed color-mix(in oklab, transparent, var(--accent) 70%); border-radius: 8px; background: color-mix(in oklab, var(--paper), var(--accent) 12%); color: var(--accent); box-shadow: 0 6px 18px rgb(0 0 0 / 0.16); opacity: 0.96; transform: translateY(-2px); cursor: copy; }
+.tab.dragging { z-index: 4; border-radius: 8px 8px 0 0; background: color-mix(in oklab, var(--paper), var(--ink) 4%); box-shadow: 0 4px 12px color-mix(in oklab, transparent, var(--ink) 16%); transition: none; cursor: grabbing; }
+.tab.dragging:has([aria-current]) { background: var(--paper); }
+.tab.detaching { z-index: 2; border: 1px dashed color-mix(in oklab, transparent, var(--accent) 55%); border-radius: 8px 8px 0 0; background: color-mix(in oklab, transparent, var(--accent) 8%); box-shadow: none; opacity: 0.42; transition: opacity var(--ease); cursor: copy; }
 .tabs.reordering .tab-label { cursor: grabbing; }
 .tab-label { height: 100%; min-width: 64px; overflow: hidden; padding: 0 6px 0 14px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
 .tab-close { position: relative; display: grid; flex: none; place-items: center; width: 22px; height: 22px; }

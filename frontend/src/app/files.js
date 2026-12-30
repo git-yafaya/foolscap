@@ -8,6 +8,8 @@ const MAX_RECENT_FILES = 10
 const MAX_CLOSED_TABS = 20
 // 关闭超大脏/无路径文档时拒绝把整篇字符串留在撤回栈里，防止关掉 100 MiB 标签后内存不释放。
 const MAX_CLOSED_TAB_TEXT_LENGTH = 4_000_000
+// 与 drafts.js 保持一致：超过 1600 万字符的未保存文档不可直接走跨窗口 JSON 交接，防止丢稿或卡死。
+const MAX_HANDOFF_TEXT_LENGTH = 16_000_000
 const hasExtension = (name) => /\.[^./\\]+$/.test(name)
 
 const nonNegativeInt = (value) => {
@@ -34,7 +36,18 @@ function resolveSaveName(doc, { saveAs }) {
   return doc.name
 }
 
-export function createFiles({ workspace, platform, preferences, confirm, notify, getViewState, applyViewState }) {
+export function createFiles({
+  workspace,
+  platform,
+  preferences,
+  confirm,
+  notify,
+  getViewState,
+  applyViewState,
+  onBeforeTabTransfer,
+  onTabAccepted,
+  onLastTabDocked,
+}) {
   const closedTabs = []
   const inFlightSaves = new WeakMap()
   let syncingExternal = false
@@ -289,13 +302,38 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
     workspace.addBlank()
   }
 
+  /** 构造跨窗口移交的完整草稿载荷（含实时光标/滚动/阅读页码及未存盘红笔标注）。 */
+  function createTabHandoffPayload(doc) {
+    return toDraft(withCurrentViewState(doc), { omitCleanText: canReadDisk() })
+  }
+
+  /** 判断文档是否因超出未保存文本上限而拒绝跨窗口移交，避免序列化失败或丢失正文。 */
+  function isOversizedUnsavedForHandoff(doc) {
+    const needsText = !canReadDisk() || isDirty(doc) || !doc.path
+    return needsText && (doc.content?.length ?? 0) > MAX_HANDOFF_TEXT_LENGTH
+  }
+
+  /** 将已打开的同路径标签移动到跨窗口拖入指定的插槽位置。 */
+  function moveExistingToSlot(existing, slotIndex) {
+    const currentIndex = workspace.docs.indexOf(existing)
+    if (currentIndex < 0 || slotIndex == null || !Number.isFinite(Number(slotIndex))) return
+    const raw = Math.max(0, Math.min(workspace.docs.length, Math.trunc(Number(slotIndex))))
+    const dest = raw > currentIndex ? raw - 1 : raw
+    if (dest !== currentIndex) workspace.move(existing, dest)
+  }
+
   /** 将指定标签页完整草稿（含实时光标/滚动/阅读页码）转移到新独立窗口；等待期间若有新编辑则保留原标签避免丢稿。 */
   async function detachTab(doc, { screenX, screenY, hasPos = false } = {}) {
     if (!doc || workspace.docs.length < 2 || !canSpawn() || !workspace.docs.includes(doc)) return false
+    if (isOversizedUnsavedForHandoff(doc)) {
+      notify('超大未保存文档暂不支持跨窗口拖拽，请先保存后再移动。')
+      return false
+    }
     const snapContent = doc.content
     const snapEncoding = doc.encoding
     const snapEol = doc.eol
-    const draftJson = JSON.stringify(toDraft(withCurrentViewState(doc), { omitCleanText: canReadDisk() }))
+    if (typeof onBeforeTabTransfer === 'function') await onBeforeTabTransfer(doc)
+    const draftJson = JSON.stringify(createTabHandoffPayload(doc))
     const ok = await platform.spawnWindowWithDraft({ draftJson, screenX, screenY, hasPos })
     if (!ok || !workspace.docs.includes(doc)) return false
     if (doc.content !== snapContent || doc.encoding !== snapEncoding || doc.eol !== snapEol) {
@@ -303,6 +341,209 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
       return false
     }
     workspace.remove(doc)
+    doc.bytes = null
+    return true
+  }
+
+  /** 完成脱离标签栏的拖拽释放：处理跨窗口停靠、单开新窗口与单标签窗口随鼠标移动。 */
+  async function completeTabDrag(doc) {
+    if (!doc || !workspace.docs.includes(doc)) {
+      await platform.endTabDrag?.({ detached: true, cancel: true, isSingleDocSource: false, draftJson: '' })
+      return { action: 'none' }
+    }
+    if (isOversizedUnsavedForHandoff(doc)) {
+      await platform.endTabDrag?.({ detached: true, cancel: true, isSingleDocSource: false, draftJson: '' })
+      notify('超大未保存文档暂不支持跨窗口拖拽，请先保存后再移动。')
+      return { action: 'none' }
+    }
+    const snapContent = doc.content
+    const snapEncoding = doc.encoding
+    const snapEol = doc.eol
+    const isSingleDocSource = workspace.docs.length === 1
+    if (typeof onBeforeTabTransfer === 'function') await onBeforeTabTransfer(doc)
+    const draftJson = JSON.stringify(createTabHandoffPayload(doc))
+    const res = (await platform.endTabDrag?.({
+      detached: true,
+      cancel: false,
+      isSingleDocSource,
+      draftJson,
+    })) ?? { action: 'none' }
+    const action = typeof res?.action === 'string' && res.action ? res.action : 'none'
+
+    if (action === 'moved_self' || action === 'none' || !workspace.docs.includes(doc)) {
+      return { action }
+    }
+    if (doc.content !== snapContent || doc.encoding !== snapEncoding || doc.eol !== snapEol) {
+      notify(`“${doc.name}”在移出期间有新的修改，已保留原标签页以免丢失内容。`)
+      return { action: 'kept_modified' }
+    }
+    if (action === 'docked' && workspace.docs.length === 1 && workspace.docs[0] === doc) {
+      if (typeof onLastTabDocked === 'function') await onLastTabDocked(doc)
+      else await platform.confirmClose?.()
+      return { action }
+    }
+    if (action === 'docked' || action === 'torn_off') {
+      workspace.remove(doc)
+      doc.bytes = null
+    }
+    return { action }
+  }
+
+  /** 接收其他窗口拖入的标签页草稿并按目标插槽插入或安全合并，落盘后两阶段确认清理 handoff 文件。 */
+  async function acceptDroppedTab({ token = '', draftJson = '', index } = {}) {
+    if (!draftJson || typeof draftJson !== 'string') return false
+    let parsed
+    try {
+      parsed = JSON.parse(draftJson)
+    } catch (error) {
+      console.error(error)
+      notify('无法读取拖入的标签页内容。')
+      return false
+    }
+    const entry = Array.isArray(parsed?.docs) ? parsed.docs[0] : Array.isArray(parsed) ? parsed[0] : parsed
+    if (!entry || typeof entry !== 'object') {
+      notify('无法读取拖入的标签页内容。')
+      return false
+    }
+
+    const finalizeAccept = async () => {
+      try {
+        await onTabAccepted?.()
+      } catch (error) {
+        console.error(error)
+      }
+      if (token) await platform.ackHandoff?.(token)
+    }
+
+    const incomingDirty = Boolean(entry.dirty)
+    const existing = entry.path ? workspace.docs.find((doc) => doc.path && samePath(doc.path, entry.path)) : null
+
+    if (existing) {
+      if (!incomingDirty) {
+        moveExistingToSlot(existing, index)
+        workspace.activate(existing)
+        recordRecent(existing.path)
+        await finalizeAccept()
+        return true
+      }
+      let incomingDoc
+      try {
+        incomingDoc = fromDraft(entry)
+      } catch (error) {
+        console.error(error)
+        notify(`无法恢复拖入的标签页“${entry.name ?? '未命名'}”。`)
+        return false
+      }
+      if (!isDirty(existing)) {
+        workspace.update(existing, {
+          content: incomingDoc.content,
+          bytes: null,
+          encoding: incomingDoc.encoding,
+          encodingPinned: incomingDoc.encodingPinned,
+          eol: incomingDoc.eol,
+          saved: null,
+          modTime: incomingDoc.modTime ?? existing.modTime,
+          language: incomingDoc.languagePinned ? incomingDoc.language : existing.language,
+          languagePinned: incomingDoc.languagePinned || existing.languagePinned,
+          reading: incomingDoc.reading,
+          cursor: incomingDoc.cursor,
+          scrollTop: incomingDoc.scrollTop,
+          readerPage: incomingDoc.readerPage,
+          overwrittenByOtherTab: Boolean(incomingDoc.overwrittenByOtherTab),
+        })
+        moveExistingToSlot(existing, index)
+        workspace.activate(existing)
+        if (typeof applyViewState === 'function' && (existing.cursor > 0 || existing.scrollTop > 0 || existing.readerPage > 0)) {
+          applyViewState(existing, { cursor: existing.cursor, scrollTop: existing.scrollTop, readerPage: existing.readerPage })
+        }
+        recordRecent(existing.path)
+        await finalizeAccept()
+        return true
+      }
+      // 源与目标两个同路径标签均有未保存更改：保留为独立标签页并双方标记冲突，杜绝静默覆盖丢稿。
+      applyChange(incomingDoc, { overwrittenByOtherTab: true })
+      workspace.update(existing, { overwrittenByOtherTab: true })
+      const targetIndex =
+        index != null && Number.isFinite(Number(index))
+          ? Math.max(0, Math.min(workspace.docs.length, Math.trunc(Number(index))))
+          : workspace.docs.length
+      workspace.add(incomingDoc, { index: targetIndex })
+      workspace.activate(incomingDoc)
+      if (typeof applyViewState === 'function' && (incomingDoc.cursor > 0 || incomingDoc.scrollTop > 0 || incomingDoc.readerPage > 0)) {
+        applyViewState(incomingDoc, {
+          cursor: incomingDoc.cursor,
+          scrollTop: incomingDoc.scrollTop,
+          readerPage: incomingDoc.readerPage,
+        })
+      }
+      recordRecent(incomingDoc.path)
+      notify(`“${incomingDoc.name}”在当前窗口已有未保存的更改，已保留为独立标签页以免丢失内容。`)
+      await finalizeAccept()
+      return true
+    }
+
+    let doc = null
+    let mixedEol = false
+    if (!incomingDirty && entry.path && canReadDisk()) {
+      let diskFile = null
+      try {
+        diskFile = await readSingleDiskFile(entry.path)
+      } catch (error) {
+        console.error(error)
+        notify(error?.message || `无法读取“${entry.name ?? fileBaseName(entry.path)}”。`)
+        return false
+      }
+      if (!diskFile) {
+        if (typeof entry.text === 'string' && entry.text.length > 0) {
+          doc = fromDraft({ ...entry, dirty: true })
+        } else {
+          notify(`找不到“${entry.name ?? fileBaseName(entry.path)}”，文件可能已被移动或删除。`)
+          if (token) await platform.ackHandoff?.(token)
+          return false
+        }
+      } else {
+        const preferredEncoding =
+          entry.encodingPinned === true ||
+          (entry.encodingPinned === undefined && entry.encoding && entry.encoding !== 'utf-8' && entry.encoding !== 'gbk')
+            ? entry.encoding
+            : null
+        const opened = openDocument(diskFile, { preferredEncoding })
+        doc = opened.doc
+        releaseLargeRawBytes(doc)
+        mixedEol = opened.mixedEol
+        applyChange(doc, {
+          ...(entry.languagePinned ? { language: entry.language, languagePinned: true } : {}),
+          encodingPinned: Boolean((entry.encodingPinned || preferredEncoding) && doc.encoding === entry.encoding && !doc.lossy),
+          reading: Boolean(entry.reading),
+          cursor: nonNegativeInt(entry.cursor),
+          scrollTop: nonNegativeScroll(entry.scrollTop),
+          readerPage: nonNegativeInt(entry.readerPage),
+        })
+        recordRecent(doc.path)
+      }
+    } else {
+      try {
+        doc = fromDraft(entry)
+      } catch (error) {
+        console.error(error)
+        notify(`无法恢复拖入的标签页“${entry.name ?? '未命名'}”。`)
+        return false
+      }
+      if (doc.path) recordRecent(doc.path)
+    }
+
+    const targetIndex =
+      index != null && Number.isFinite(Number(index))
+        ? Math.max(0, Math.min(workspace.docs.length, Math.trunc(Number(index))))
+        : workspace.docs.length
+    workspace.add(doc, { index: targetIndex })
+    workspace.activate(doc)
+    if (typeof applyViewState === 'function' && (doc.cursor > 0 || doc.scrollTop > 0 || doc.readerPage > 0)) {
+      applyViewState(doc, { cursor: doc.cursor, scrollTop: doc.scrollTop, readerPage: doc.readerPage })
+    }
+    if (doc.lossy) notify(`无法识别“${doc.name}”的编码，已设为只读。可在右下角更换编码。`)
+    else if (mixedEol) notify(`“${doc.name}”混用了多种换行符，保存时会统一为 ${labelOf(LINE_ENDINGS, doc.eol)}。`)
+    await finalizeAccept()
     return true
   }
 
@@ -774,6 +1015,8 @@ export function createFiles({ workspace, platform, preferences, confirm, notify,
   return {
     newDocument,
     detachTab,
+    completeTabDrag,
+    acceptDroppedTab,
     setTabMode,
     openLoaded: openAll,
     openFromDialog,

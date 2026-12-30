@@ -32,6 +32,12 @@ const (
 	tabModeMulti          = "multi"
 	tabModeSingle         = "single"
 	preferencesFileName   = "preferences.json"
+	eventTabDragHover     = "foolscap:tab-drag-hover"
+	eventAcceptTab        = "foolscap:accept-tab"
+	tabDragActionNone     = "none"
+	tabDragActionDocked   = "docked"
+	tabDragActionTorn     = "torn_off"
+	tabDragActionMoved    = "moved_self"
 	errEmptyHandoffDraft  = "拖出的文档草稿为空。"
 	errSpawnWindowFailed  = "无法打开新的稿纸窗口。"
 	errWriteHandoffFailed = "无法准备新窗口草稿数据。"
@@ -60,6 +66,36 @@ type SpawnDraftWindowRequest struct {
 	ScreenX   int    `json:"screenX"`
 	ScreenY   int    `json:"screenY"`
 	HasPos    bool   `json:"hasPos"`
+}
+
+// TabDragStart 描述前端开始拖拽标签页时的视觉参数与抓取偏移（CSS 像素）。
+type TabDragStart struct {
+	Title       string `json:"title"`
+	Dirty       bool   `json:"dirty"`
+	GrabOffsetX int    `json:"grabOffsetX"` // CSS px
+	GrabOffsetY int    `json:"grabOffsetY"` // CSS px
+	TabWidth    int    `json:"tabWidth"`    // CSS px
+	PaperHex    string `json:"paperHex"`
+	InkHex      string `json:"inkHex"`
+	AccentHex   string `json:"accentHex"`
+}
+
+// TabDragTarget 描述脱离标签栏拖拽时光标下是否存在可接收标签的同程序多标签窗口。
+type TabDragTarget struct {
+	HasTarget bool `json:"hasTarget"`
+}
+
+// TabDragEndRequest 描述前端结束或取消标签页拖拽时的状态与待交接草稿内容。
+type TabDragEndRequest struct {
+	Detached          bool   `json:"detached"`
+	Cancel            bool   `json:"cancel"`
+	IsSingleDocSource bool   `json:"isSingleDocSource"`
+	DraftJSON         string `json:"draftJson"`
+}
+
+// TabDragEndResult 描述标签页拖拽结束后的最终落地动作（none / docked / torn_off / moved_self）。
+type TabDragEndResult struct {
+	Action string `json:"action"` // "none" | "docked" | "torn_off" | "moved_self"
 }
 
 // LaunchOptions 表示从命令行解析出的多窗口启动标志、初始位置与文件路径。
@@ -181,7 +217,7 @@ func NewAppWithLaunch(opts LaunchOptions, isSecondary bool, alreadyRunning bool)
 	return app
 }
 
-// DomReady 在窗口完成首次展示与 DOM 就绪后执行待应用的拖出位置贴合与前台弹出激活。
+// DomReady 在窗口完成首次展示与 DOM 就绪后执行待应用的拖出位置贴合、跨窗口拖拽标记与前台弹出激活。
 func (a *App) DomReady(_ context.Context) {
 	a.mu.Lock()
 	hasPos := a.hasInitialWinPos
@@ -194,6 +230,7 @@ func (a *App) DomReady(_ context.Context) {
 	if hasPos {
 		positionMainWindowOS(winX, winY)
 	}
+	a.initTabDragWindow()
 	if bringFront {
 		a.BringWindowToFront()
 	}
@@ -446,6 +483,38 @@ func (a *App) SpawnNewWindow(paths []string) error {
 	return nil
 }
 
+// writeHandoffDraft 将文档草稿原子写入 %AppData%\Foolscap\handoffs\<token>.json，供新窗口或跨窗口停靠两阶段消费。
+func (a *App) writeHandoffDraft(draftJSON string) (token string, handoffPath string, err error) {
+	if strings.TrimSpace(draftJSON) == "" {
+		return "", "", errors.New(errEmptyHandoffDraft)
+	}
+	baseDir, err := a.resolveDataBaseDir()
+	if err != nil {
+		return "", "", errors.New(errWriteHandoffFailed)
+	}
+	handoffDir := filepath.Join(baseDir, handoffsDirName)
+	if err := os.MkdirAll(handoffDir, 0o755); err != nil {
+		return "", "", errors.New(errWriteHandoffFailed)
+	}
+
+	token = generateRandomHex(handoffTokenByteLen)
+	handoffPath = filepath.Join(handoffDir, token+".json")
+	if _, err := writeFileAtomic(handoffPath, []byte(draftJSON)); err != nil {
+		return "", "", errors.New(errWriteHandoffFailed)
+	}
+	return token, handoffPath, nil
+}
+
+// spawnWindowWithDraftAtPhysicalPos 按 Win32 物理屏幕像素坐标拉起承载指定草稿的新独立窗口。
+func (a *App) spawnWindowWithDraftAtPhysicalPos(draftJSON string, physX, physY int) error {
+	return a.SpawnWindowWithDraft(SpawnDraftWindowRequest{
+		DraftJSON: draftJSON,
+		ScreenX:   physX,
+		ScreenY:   physY,
+		HasPos:    true,
+	})
+}
+
 // SpawnWindowWithDraft 将当前文档草稿原子写入临时交接文件，再拉起定位到指定屏幕坐标的独立新窗口。
 func (a *App) SpawnWindowWithDraft(req SpawnDraftWindowRequest) error {
 	if strings.TrimSpace(req.DraftJSON) == "" {
@@ -456,19 +525,9 @@ func (a *App) SpawnWindowWithDraft(req SpawnDraftWindowRequest) error {
 		return errors.New(errSpawnWindowFailed)
 	}
 
-	baseDir, err := a.resolveDataBaseDir()
+	token, handoffPath, err := a.writeHandoffDraft(req.DraftJSON)
 	if err != nil {
-		return errors.New(errWriteHandoffFailed)
-	}
-	handoffDir := filepath.Join(baseDir, handoffsDirName)
-	if err := os.MkdirAll(handoffDir, 0o755); err != nil {
-		return errors.New(errWriteHandoffFailed)
-	}
-
-	token := generateRandomHex(handoffTokenByteLen)
-	handoffPath := filepath.Join(handoffDir, token+".json")
-	if _, err := writeFileAtomic(handoffPath, []byte(req.DraftJSON)); err != nil {
-		return errors.New(errWriteHandoffFailed)
+		return err
 	}
 
 	args := []string{flagNewWindow, flagHandoffPrefix + token}

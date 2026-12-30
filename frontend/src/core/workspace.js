@@ -18,8 +18,9 @@ export function createWorkspace() {
 
   const emit = (event, ...args) => listeners[event].forEach((listener) => listener(...args))
 
-  /** 添加文档；传入合法 index 时按该位置插入，用于按原位恢复关闭的标签页。 */
-  function add(doc, { index } = {}) {
+  /** 添加文档；传入合法 index 时按该位置插入，用于按原位恢复关闭的标签页与跨窗口停靠。 */
+  function add(doc, options) {
+    const index = options?.index
     const at = Number.isFinite(index) ? Math.max(0, Math.min(docs.length, Math.trunc(index))) : docs.length
     docs.splice(at, 0, doc)
     emit('add', doc, { index: at })
