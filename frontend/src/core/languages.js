@@ -1,6 +1,9 @@
 // 本模块负责按文件名选择语法高亮；新增后缀或语言都加在这里。
+import { insertNewlineAndIndent } from '@codemirror/commands'
 import { LanguageDescription, LanguageSupport, StreamLanguage } from '@codemirror/language'
 import { languages as bundled } from '@codemirror/language-data'
+import { Prec } from '@codemirror/state'
+import { keymap } from '@codemirror/view'
 
 /** 现成语言包没有批处理，这里补一个只管上色的简单版本。 */
 const batch = StreamLanguage.define({
@@ -23,13 +26,50 @@ const batch = StreamLanguage.define({
 
 export const MARKDOWN = 'Markdown'
 
+// 行尾只有“2024.”“1)”这类标记、后面没有空格，前面可以有引用符号或上层列表标记。
+const BARE_ORDERED_MARKER_RE = /(?:^|[ \t>])\d+[.)]$/
+
+/**
+ * 包装自带的 Markdown 回车：标记后没有空格时按正文处理，避免把“2024.”当成空列表项删掉。
+ * 先在副本里把末尾的点或括号换成等长字母，算出正文该如何换行，再把同一处改动用到原文。
+ */
+const keepBareMarkerOnEnter = (continueMarkup) => (view) => {
+  const { state } = view
+  const changes = state.selection.ranges.flatMap(({ empty, head }) => {
+    const line = state.doc.lineAt(head)
+    return empty && head === line.to && BARE_ORDERED_MARKER_RE.test(line.text)
+      ? [{ from: head - 1, to: head, insert: 'x' }]
+      : []
+  })
+  if (!changes.length) return continueMarkup(view)
+  if (state.readOnly) return false
+  const asText = state.update({ changes }).state
+  const continued = continueMarkup({
+    state: asText,
+    dispatch: (tr) => view.dispatch(state.update({
+      changes: tr.changes,
+      selection: tr.newSelection,
+      scrollIntoView: true,
+      userEvent: 'input',
+    })),
+  })
+  return continued || insertNewlineAndIndent(view)
+}
+
 // 自带的 Markdown 不认任务清单和表格，代码块也不上色，这里换成完整配置。
 const markdown = LanguageDescription.of({
   name: MARKDOWN,
   extensions: ['md', 'markdown', 'mkd', 'mdx'],
   async load() {
-    const { markdown, markdownLanguage } = await import('@codemirror/lang-markdown')
-    return markdown({ base: markdownLanguage, codeLanguages: matchCodeLanguage })
+    const { deleteMarkupBackward, insertNewlineContinueMarkup, markdown, markdownLanguage } =
+      await import('@codemirror/lang-markdown')
+    const support = markdown({ base: markdownLanguage, codeLanguages: matchCodeLanguage, addKeymap: false })
+    // 按键与优先级同自带的 markdownKeymap，只换掉回车。
+    const keys = Prec.high(keymap.of([
+      { key: 'Enter', run: keepBareMarkerOnEnter(insertNewlineContinueMarkup) },
+      { key: 'Backspace', run: deleteMarkupBackward },
+    ]))
+    return new LanguageSupport(support.language, [support.support, keys])
   },
 })
 

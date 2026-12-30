@@ -2,9 +2,10 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { closeBrackets, insertBracket } from '@codemirror/autocomplete'
-import { history, undo } from '@codemirror/commands'
+import { defaultKeymap, history, undo } from '@codemirror/commands'
 import { ensureSyntaxTree } from '@codemirror/language'
 import { EditorSelection, EditorState } from '@codemirror/state'
+import { keymap, runScopeHandlers } from '@codemirror/view'
 import { findLanguage } from '../src/core/languages.js'
 import {
   COMPOSITION_GRACE_MS,
@@ -31,6 +32,8 @@ function createHarness(doc, { support = markdownSupport, selection = null, readO
       smartInput(),
       smartPairing(),
       closeBrackets(),
+      keymap.of(defaultKeymap),
+      EditorState.allowMultipleSelections.of(true),
       EditorState.readOnly.of(readOnly),
     ],
   })
@@ -67,6 +70,8 @@ function createHarness(doc, { support = markdownSupport, selection = null, readO
 
   const enter = () => handleSmartEnter({ state, dispatch })
   const backspace = () => handleBacktickBackspace({ state, dispatch })
+  /** 按编辑器实际的按键优先级派发，经过语言包自带按键与默认按键。 */
+  const press = (key, keyCode) => runScopeHandlers(view, { key, keyCode }, 'editor')
   const paste = (text) => {
     let prevented = false
     const event = {
@@ -87,6 +92,7 @@ function createHarness(doc, { support = markdownSupport, selection = null, readO
     type,
     enter,
     backspace,
+    press,
     paste,
     undo: runUndo,
   }
@@ -382,4 +388,61 @@ test('#45 只有数字加点/孤立符号的行按回车绝不误删，嵌套空
   const imeFence = createHarness('```js')
   assert.equal(handleSmartEnter({ state: imeFence.state, dispatch: imeFence.view.dispatch, composing: true }), false)
   assert.equal(imeFence.text, '```js')
+})
+
+test('#45 完整按键链路：标记后没有空格的行按回车保留内容，列表续写、退出与退格行为不变', () => {
+  const pressEnter = (doc, options) => {
+    const h = createHarness(doc, options)
+    h.press('Enter', 13)
+    return h
+  }
+  const cases = [
+    // 标记后没有空格：保留内容并换行，外层引用和列表照常续写
+    ['2024.', '2024.\n'],
+    ['12.', '12.\n'],
+    ['1)', '1)\n'],
+    ['-', '-\n'],
+    ['# 题\n\n2024.', '# 题\n\n2024.\n'],
+    ['- a\n\n12.', '- a\n\n12.\n'],
+    ['价格\n2024.', '价格\n2024.\n'],
+    ['1. a\n2. b\n3.', '1. a\n2. b\n3.\n'],
+    ['- 2024.', '- 2024.\n- '],
+    ['1. 2024.', '1. 2024.\n2. '],
+    ['> 2024.', '> 2024.\n> '],
+    ['```\n2024.', '```\n2024.\n'],
+    // 正常续写
+    ['- a', '- a\n- '],
+    ['1. a', '1. a\n2. '],
+    ['1) a', '1) a\n2) '],
+    ['> 引用', '> 引用\n> '],
+    ['- [x] a', '- [x] a\n- [ ] '],
+    ['```js', '```js\n\n```'],
+    // 带空格的空列表项逐级退出
+    ['1. ', ''],
+    ['1. a\n2. ', '1. a\n'],
+    ['- a\n  - ', '- a\n- '],
+  ]
+  for (const [before, after] of cases) {
+    assert.equal(pressEnter(before).text, after, JSON.stringify(before))
+  }
+
+  // 光标落在新行，一次撤销即可还原
+  const undone = pressEnter('2024.')
+  assert.equal(undone.cursor, 6)
+  undone.undo()
+  assert.equal(undone.text, '2024.')
+
+  // 多光标各自换行
+  const multi = pressEnter('2024.\n\n12.', {
+    selection: EditorSelection.create([EditorSelection.cursor(5), EditorSelection.cursor(10)]),
+  })
+  assert.equal(multi.text, '2024.\n\n\n12.\n')
+
+  // 只读文件不改动
+  assert.equal(pressEnter('2024.', { readOnly: true }).text, '2024.')
+
+  // 退格仍能删除列表标记
+  const back = createHarness('- ')
+  back.press('Backspace', 8)
+  assert.equal(back.text, '')
 })
